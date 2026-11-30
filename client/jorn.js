@@ -33,6 +33,8 @@ const XHTML = "http://www.w3.org/1999/xhtml";
 /**
  * Take over `container` and return the patcher for it. The container's
  * contents belong to Jorn from here on: its only child is the root node.
+ * Whatever it holds before the first mount, like server-rendered HTML, is
+ * adopted: kept where it fits the view and replaced where it doesn't.
  *
  * @param {Element} container
  * `effects` holds the functions Elm can call by name with `Effect.client`.
@@ -59,6 +61,7 @@ export function connect(container, { send, decide, raw = false, effects = {} } =
   const reported = new WeakMap(); // element -> { value: [...], checked: [...] } the user sent, not yet echoed
   const held = new WeakMap(); // element -> Map(event name -> debounce and throttle state)
   const rawHtml = new WeakSet(); // elements whose content is raw HTML, opaque to Jorn
+  const assigned = new WeakMap(); // element -> Set of property names Jorn assigned
   let echoed = new Map(); // element -> { name: value } echoes skipped in the current batch
   let changing = false; // true while mount, patch or unmount is changing the DOM
 
@@ -131,6 +134,9 @@ export function connect(container, { send, decide, raw = false, effects = {} } =
 
   function setProperty(el, name, value) {
     if (isPrototypeKey(name)) return;
+    let names = assigned.get(el);
+    if (!names) assigned.set(el, (names = new Set()));
+    names.add(name);
     if (isLive(el, name)) writeLive(el, name, value);
     else el[name] = value;
   }
@@ -139,12 +145,14 @@ export function connect(container, { send, decide, raw = false, effects = {} } =
   // an attribute of the same name now says otherwise.
   function resetProperty(el, name) {
     if (isPrototypeKey(name)) return;
+    assigned.get(el)?.delete(name);
     const fresh = el.localName.includes("-") ? null : defaultsFor(el);
     if (fresh && name in fresh) {
       const value = el.hasAttribute(name)
         ? typeof fresh[name] === "boolean" ? true : el.getAttribute(name)
         : fresh[name];
       setProperty(el, name, value);
+      assigned.get(el)?.delete(name);
     } else {
       delete el[name];
       if (name in el) el[name] = undefined; // A setter on a custom element's prototype.
@@ -159,6 +167,118 @@ export function connect(container, { send, decide, raw = false, effects = {} } =
       pristine.set(key, fresh);
     }
     return fresh;
+  }
+
+  // ---- Adopting what's there ----------------------------------------------
+
+  // A mount keeps the nodes the container already holds wherever they fit
+  // the view, whether they came from server-rendered HTML, a static page or
+  // an earlier mount, and makes whatever doesn't fit right. Nodes that are
+  // kept keep their focus, selection, scroll position and anything the user
+  // typed. The HTML can be anything: a node that doesn't fit is replaced, so
+  // the result is always exactly what `create` would have built.
+
+  // Make the children of `parent` into `children`.
+  function adoptChildren(parent, children) {
+    let at = parent.firstChild;
+    for (let i = 0; i < children.length; i++) {
+      const node = children[i];
+      const isText = typeof node.text === "string";
+      // Comments aren't Jorn's, and whitespace between elements is only
+      // formatting, unless text belongs here.
+      while (at && (!isTextOrElement(at) || (!isText && isBlank(at)))) at = drop(at);
+      if (!at) {
+        parent.appendChild(create(node));
+        continue;
+      }
+      if (isText) {
+        // The HTML parser joins adjacent text into one node, and makes no
+        // node for empty text, so put them back.
+        if (at.nodeType !== 3 || node.text === "") {
+          parent.insertBefore(create(node), at);
+          continue;
+        }
+        if (typeof children[i + 1]?.text === "string" && at.data.length > node.text.length && at.data.startsWith(node.text)) {
+          at.splitText(node.text.length);
+        }
+      }
+      at = adopt(at, node).nextSibling;
+    }
+    while (at) at = drop(at);
+  }
+
+  // Make `dom` into `node`, and return what's in its place now: `dom`, or a
+  // new node if `dom` couldn't be kept.
+  function adopt(dom, node) {
+    if (typeof node.text === "string") {
+      if (dom.nodeType !== 3) return replace(dom, node);
+      if (dom.data !== node.text) dom.data = node.text;
+      return dom;
+    }
+    const namespace = node.namespace || XHTML;
+    const tag = namespace === XHTML ? node.tag.toLowerCase() : node.tag;
+    if (dom.nodeType !== 1 || dom.namespaceURI !== namespace || dom.localName !== tag) return replace(dom, node);
+
+    // Attributes. HTML elements' attribute names are case-insensitive.
+    const html = namespace === XHTML;
+    const wanted = new Set(Object.keys(node.attrs).map((name) => (html ? name.toLowerCase() : name)));
+    const live = new Set();
+    for (const { name } of [...dom.attributes]) {
+      if (wanted.has(html ? name.toLowerCase() : name)) continue;
+      dom.removeAttribute(name);
+      live.add(name);
+    }
+    for (const [name, value] of Object.entries(node.attrs)) {
+      if (attributeIs(dom, name, value)) continue;
+      dom.setAttribute(name, value);
+      live.add(name);
+    }
+
+    // Content.
+    if (typeof node.html === "string") {
+      rawHtml.add(dom);
+      if (dom.innerHTML !== reparsed(dom, node.html)) dom.innerHTML = node.html;
+    } else {
+      rawHtml.delete(dom);
+      // A textarea's value is its content in HTML, and an attribute in a view.
+      if (!(html && tag === "textarea" && node.children.length === 0)) adoptChildren(dom, node.children);
+    }
+
+    // Live state only where the attribute changed, so what the user typed or
+    // clicked before the app started stays. Then properties and handlers,
+    // which HTML can't carry.
+    for (const name of live) syncLive(dom, name);
+    for (const name of [...(assigned.get(dom) ?? [])]) if (!Object.hasOwn(node.props, name)) resetProperty(dom, name);
+    for (const [name, value] of Object.entries(node.props)) setProperty(dom, name, value);
+    for (const name of [...(handlers.get(dom)?.keys() ?? [])]) if (!Object.hasOwn(node.events, name)) removeEvent(dom, name);
+    for (const [name, options] of Object.entries(node.events)) setEvent(dom, name, options);
+    return dom;
+  }
+
+  function replace(dom, node) {
+    const fresh = create(node);
+    dom.parentNode.replaceChild(fresh, dom);
+    return fresh;
+  }
+
+  function drop(dom) {
+    const next = dom.nextSibling;
+    dom.parentNode.removeChild(dom);
+    return next;
+  }
+
+  // A textarea's `value` attribute is its content in server-rendered HTML.
+  function attributeIs(el, name, value) {
+    if (el.getAttribute(name) === value) return true;
+    return name === "value" && el.namespaceURI === XHTML && el.localName === "textarea" && !el.hasAttribute(name) && el.defaultValue === value;
+  }
+
+  // Raw HTML as the browser would serialize it in this element, to compare
+  // with what's there without rewriting content that's the same.
+  function reparsed(el, html) {
+    const scratch = doc.createElementNS(el.namespaceURI, el.localName);
+    scratch.innerHTML = html;
+    return scratch.innerHTML;
   }
 
   // ---- Events --------------------------------------------------------------
@@ -461,11 +581,15 @@ export function connect(container, { send, decide, raw = false, effects = {} } =
   }
 
   return {
-    /** Render a whole tree, replacing whatever the container held. */
+    /**
+     * Render a whole tree. The nodes the container already holds are kept
+     * where they fit, so server-rendered HTML, or an earlier mount, comes to
+     * life without being rebuilt, and the rest is replaced.
+     */
     mount(node) {
       changing = true;
       try {
-        container.replaceChildren(create(node));
+        adoptChildren(container, [node]);
       } finally {
         changing = false;
       }
@@ -984,6 +1108,14 @@ function formFields(event) {
   const fields = [];
   for (const [name, value] of data) if (typeof value === "string") fields.push([name, value]);
   return fields;
+}
+
+function isTextOrElement(node) {
+  return node.nodeType === 1 || node.nodeType === 3;
+}
+
+function isBlank(node) {
+  return node.nodeType === 3 && !/[^ \t\n\f\r]/.test(node.data);
 }
 
 function isPrototypeKey(key) {

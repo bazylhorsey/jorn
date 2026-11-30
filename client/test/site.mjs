@@ -1,7 +1,7 @@
 // Checks the example site (examples/site) that `jorn build` wrote: the files
 // it has, the hashes in its pages' URLs, and each page in jsdom, where the
-// app has to mount over the page's HTML without changing a thing, then take
-// over its links.
+// app has to adopt the page's HTML without changing or replacing a single
+// node, then take over its links.
 //
 // Usage: node client/test/site.mjs
 // Build first: cd examples/site && node ../../cli/jorn.mjs build
@@ -27,6 +27,28 @@ function check(condition, what, detail = {}) {
 }
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// The app, with a way to tell when it has sent its first view.
+function program() {
+  const state = { mounted: false };
+  return {
+    state,
+    init(options) {
+      const app = Elm.Main.init(options);
+      app.ports.toJorn.subscribe((message) => {
+        if (message.mount) state.mounted = true;
+      });
+      return app;
+    },
+  };
+}
+
+function nodesIn(container) {
+  const nodes = [];
+  const walker = container.ownerDocument.createTreeWalker(container);
+  while (walker.nextNode()) nodes.push(walker.currentNode);
+  return nodes;
+}
 
 async function until(condition, what, detail = () => ({}), ms = 2000) {
   const end = Date.now() + ms;
@@ -113,22 +135,30 @@ for (const page of pages) {
   }
 }
 
-// In the browser, each page's app starts at the page's address and mounts
-// the same view over the HTML, so nothing changes.
+// In the browser, each page's app starts at the page's address with the same
+// view as the HTML, so it adopts every node as it is.
 for (const page of pages) {
   const { window } = new JSDOM(read(page.file), { url: `https://example.com${page.at}` });
   const { document } = window;
   const container = document.getElementById("app");
   const html = container.innerHTML;
   const title = document.title;
-  const prerendered = container.firstChild;
+  const prerendered = nodesIn(container);
   check(container.childElementCount === 1, `${page.file} has the app's view in #app`);
   if (page.h1) check(document.querySelector("h1")?.textContent === page.h1, `${page.file} shows ${page.h1} before the app starts`);
   if (page.title) check(title === page.title, `${page.file} has its title`, { title });
 
-  const app = start(Elm.Main, container);
-  await until(() => container.firstChild !== prerendered, `the app mounts over ${page.file}`);
+  const main = program();
+  const app = start(main, container);
+  await until(() => main.state.mounted, `the app mounts over ${page.file}`);
+  await wait(0);
   check(container.innerHTML === html, `mounting over ${page.file} changes nothing`, { before: html, after: container.innerHTML });
+  const after = nodesIn(container);
+  check(
+    after.length === prerendered.length && after.every((node, i) => node === prerendered[i]),
+    `the app adopts every node of ${page.file}, replacing none`,
+    { before: prerendered.length, after: after.length },
+  );
   check(document.title === title, `the app keeps ${page.file}'s title`, { title: document.title });
   app.shutdown();
   window.close();
@@ -140,9 +170,10 @@ for (const page of pages) {
   const { window } = new JSDOM(read("index.html"), { url: "https://example.com/" });
   const { document } = window;
   const container = document.getElementById("app");
-  const prerendered = container.firstChild;
-  start(Elm.Main, container);
-  await until(() => container.firstChild !== prerendered, "the app mounts over the front page");
+  const main = program();
+  start(main, container);
+  await until(() => main.state.mounted, "the app mounts over the front page");
+  await wait(0);
 
   const click = (element) => element.dispatchEvent(new window.MouseEvent("click", { bubbles: true, cancelable: true, button: 0 }));
   const h1 = () => document.querySelector("h1")?.textContent;
@@ -178,4 +209,4 @@ if (failed > 0) {
   console.log(`${failed} check(s) failed`);
   process.exit(1);
 }
-console.log("The example site builds, every page mounts without a change, and the app takes over.");
+console.log("The example site builds, the app adopts every page's HTML without replacing a node, and takes over.");

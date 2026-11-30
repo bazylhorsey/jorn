@@ -51,8 +51,10 @@ A page's HTML is what someone sees before the app's script has loaded, and
 what search engines and link previews read. Each page's function gets the
 page's URL, so its `<head>` can have its own description, canonical link and
 Open Graph tags, and `file` can make a sitemap from the same list as the
-pages. In the browser, `start` mounts the app over the page's HTML, from the
-same view, so nothing changes on screen.
+pages. In the browser, `start` adopts the page's HTML as the app starts:
+every node that fits the app's first view stays as it is and gets its
+handlers, so nothing on screen is rebuilt, and anything the visitor typed
+before the script loaded stays too.
 
 
 # Sites
@@ -288,8 +290,12 @@ the page's `<title>`:
             ]
 
 `body` is the view as `start` mounts it, so the page and the app agree on
-every node. Commands from `init` don't run: anything a page needs at build
-time comes from the flags or from Elm code the site shares with the app.
+every node, and `start` adopts the page's HTML instead of rebuilding it.
+For that, the page has to start the app with the same flags as here, and it
+starts at the same URL. Commands from `init` don't run: anything a page needs
+at build time comes from the flags or from Elm code the site shares with the
+app. If the app's first view in the browser differs anyway, say because it
+reads the time, only the nodes that differ change.
 
 Give it your app's `init` and `view`, not the record you give
 `Navigation.application`, since the site has a port called `toJorn` of its

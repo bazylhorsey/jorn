@@ -12,6 +12,10 @@
 //   attach(server, { path: "/app", program: Elm.Main });
 //   server.listen(8000);
 //
+// `render` gives a program's first view as HTML, for the page that holds it,
+// so it shows before any script has loaded. The page's `start` or `stream`
+// adopts that HTML instead of rebuilding it.
+//
 // `session` is the part underneath: one running program and no transport,
 // for hosts that move the messages themselves.
 //
@@ -23,6 +27,7 @@
 
 import { randomUUID } from "node:crypto";
 import { WebSocketServer } from "ws";
+import { toHtml } from "./html.js";
 import { XMLHttpRequest } from "./http.js";
 
 export { XMLHttpRequest };
@@ -34,6 +39,58 @@ const PROTOCOL = 0;
 // At most one render per frame's worth of time, as in a browser. A lone event
 // still renders right away, and a `beforePaint` loop can't spin the server.
 const FRAME_MS = 16;
+
+/**
+ * Run `program` just long enough to get its first view, and give it back as
+ * HTML, for the first load of a page. Put `html` in the element the app will
+ * run in, and `title` in the page's `<title>` if the app sets one. When the
+ * app starts in the page, with `start` or `stream`, it adopts this HTML:
+ * every node that fits the view is kept, and only what differs is changed.
+ *
+ * Give it the same `flags` and `url` the app will start with in the page, so
+ * its first view there is the same. For a client app, the page has to pass
+ * those flags to `start`, for example from JSON in a
+ * `<script type="application/json">` that the server writes next to the
+ * HTML. For a server app, `attach`'s `flags` sees the same request.
+ *
+ * Effects `init` starts, like HTTP requests, are dropped with the program,
+ * so the HTML is the view before any of them answer. Rejects if the program
+ * won't start, or has no view within `timeout` milliseconds.
+ *
+ * @param {{ init: (options: { flags?: unknown }) => { ports: Record<string, any> } }} program
+ * @param {{ flags?: unknown, url?: string, ports?: { toJorn?: string, fromJorn?: string }, timeout?: number, log?: Pick<Console, "warn"> }} options
+ * @returns {Promise<{ html: string, title?: string }>}
+ */
+export function render(program, { flags, url, ports, timeout = 5000, log = console } = {}) {
+  return new Promise((resolve, reject) => {
+    let running = null;
+    let done = false;
+    const finish = (settle) => {
+      if (done) return;
+      done = true;
+      clearTimeout(timer);
+      running?.close();
+      settle();
+    };
+    const timer = setTimeout(() => finish(() => reject(new Error(`Jorn: the program had no view within ${timeout} ms`))), timeout);
+    try {
+      running = session(program, {
+        flags,
+        url,
+        ports,
+        log,
+        send(message) {
+          if (!message.mount) return;
+          const title = typeof message.title === "string" ? { title: message.title } : {};
+          finish(() => resolve({ html: toHtml(message.mount), ...title }));
+        },
+      });
+      if (done) running.close();
+    } catch (error) {
+      finish(() => reject(error));
+    }
+  });
+}
 
 /**
  * Start one instance of `program` and connect it to `send`. Hand everything

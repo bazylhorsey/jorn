@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- Server-side rendering and hydration (#31). `start` and `stream` adopt the HTML already in their element instead of replacing it: the first view keeps every node that fits it, adds its handlers, and changes only what differs, so a page from `jorn build` or a server comes to life without being rebuilt, and what the user typed before the script loaded stays. Any HTML works, including HTML Jorn didn't render: the client mends what the HTML parser did differently, like adjacent text it joined, empty text it dropped and the `tbody` it adds, and replaces what doesn't fit. No markers in the HTML and no change to Elm code. A remount after a reconnect adopts the page's DOM the same way, so focus and scroll stay. `render` in `server/jorn.js` gives a program's first view as HTML, for servers that render pages. Jorn doesn't serialize the model: an app passes the flags its first view came from, for example as JSON in the page. PROTOCOL.md describes adoption. The randomized client tests now start a third of their cases from a view's own HTML and a third from another view's HTML, and check the server's HTML reads the same as `Element.toString`'s. The example site's test checks every page is adopted without a node replaced, and the todos test on a server starts from `render`'s HTML.
+
 ## v0.4 (2026-10-22)
 
 Routing and static sites: URL routing, static site builds, and talking to a running app through its own ports.

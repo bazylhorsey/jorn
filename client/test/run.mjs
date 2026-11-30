@@ -9,7 +9,12 @@
 //    elements with a handler report it, with the right preventDefault, and
 //    that the event router sends each report back to the handler on that element.
 //    And each of A, B and C as an HTML string must be exactly what the
-//    browser's innerHTML gives once it's mounted.
+//    browser's innerHTML gives once it's mounted, and the server's HTML for
+//    it (server/html.js) has to read the same.
+// 3. Hydration: a third of the cases start from A's HTML string, parsed by
+//    the browser, and a third from B's, so A is mounted over HTML that fits
+//    it and over HTML that doesn't. The mount has to adopt what's there and
+//    end up exactly as A, and everything after it has to work the same.
 //
 // Usage: node client/test/run.mjs [cases] [seed]
 // Build first: cd client/test/elm && elm make src/ClientSpec.elm --optimize --output=build/spec.js
@@ -17,6 +22,7 @@
 import { JSDOM } from "jsdom";
 import { createRequire } from "node:module";
 import { connect } from "../jorn.js";
+import { toHtml } from "../../server/html.js";
 
 const CASES = Number(process.argv[2] ?? 2000);
 const SEED = Number(process.argv[3] ?? 42);
@@ -449,6 +455,102 @@ unit("formFields finds the form of an event's target", () => {
   check(sent.length === 1 && JSON.stringify(sent[0].event.formFields) === JSON.stringify(submitted.slice(0, -1)), "the fields, with no button", { sent });
 });
 
+// ---- Adopting existing HTML ---------------------------------------------------
+
+function hydrated(html) {
+  const { container, sent, jorn } = setup();
+  container.innerHTML = html;
+  return { container, sent, jorn, nodes: [...container.querySelectorAll("*")] };
+}
+
+unit("mounting over the view's own HTML keeps every node and wires up handlers", () => {
+  const { container, sent, jorn, nodes } = hydrated('<div class="app"><button>Go</button></div>');
+  jorn.mount(el("div", { attrs: { class: "app" } }, [el("button", { events: { click: opts() } }, [text("Go")])]));
+  const now = [...container.querySelectorAll("*")];
+  check(now.length === 2 && now.every((node, i) => node === nodes[i]), "nodes kept");
+  container.querySelector("button").dispatchEvent(new window.Event("click"));
+  check(sent.length === 1 && JSON.stringify(sent[0].path) === "[0]", "the adopted button reports clicks", { sent });
+});
+
+unit("adjacent and empty text the parser merged or dropped is put back", () => {
+  const { container, jorn } = hydrated("<p>ab</p>");
+  const p = container.firstChild;
+  jorn.mount(el("p", {}, [text("a"), text(""), text("b")]));
+  check(container.firstChild === p, "kept the p");
+  check(JSON.stringify([...p.childNodes].map((n) => n.data)) === '["a","","b"]', "three text nodes", { got: [...p.childNodes].map((n) => n.data) });
+  jorn.patch([{ op: "set-text", path: [2], text: "c" }]);
+  check(p.textContent === "ac", "paths fit afterwards", { got: p.textContent });
+});
+
+unit("comments and formatting whitespace are dropped, text that belongs is kept", () => {
+  const { container, jorn } = hydrated("\n  <!-- built --><ul>\n  <li>a</li>\n  <li> b </li>\n</ul>\n");
+  const ul = container.querySelector("ul");
+  jorn.mount(el("ul", {}, [el("li", {}, [text("a")]), el("li", {}, [text(" b ")])]));
+  check(container.childNodes.length === 1 && container.firstChild === ul, "only the root is left, and it's the same", { html: container.innerHTML });
+  check(container.innerHTML === "<ul><li>a</li><li> b </li></ul>", "html", { got: container.innerHTML });
+});
+
+unit("HTML that doesn't fit is replaced, like the tbody the parser adds", () => {
+  const { container, jorn } = hydrated("<table><tr><td>1</td></tr></table>");
+  const table = container.firstChild;
+  check(table.firstChild.localName === "tbody", "the parser added a tbody");
+  jorn.mount(el("table", {}, [el("tr", {}, [el("td", {}, [text("1")])])]));
+  check(container.firstChild === table, "kept the table");
+  check(container.innerHTML === "<table><tr><td>1</td></tr></table>", "the tr is the table's child", { got: container.innerHTML });
+});
+
+unit("attributes are made to match, whatever their case", () => {
+  const { container, jorn } = hydrated('<div ID="x" data-old="1" title="a"></div>');
+  jorn.mount(el("div", { attrs: { id: "x", title: "b" } }));
+  check(container.innerHTML === '<div id="x" title="b"></div>', "html", { got: container.innerHTML });
+});
+
+unit("what the user typed or clicked before the app started stays", () => {
+  const again = hydrated('<form><input value="a"><input type="checkbox"><textarea>t</textarea></form>');
+  const [f2, b2, a2] = again.container.firstChild.children;
+  f2.value = "typed";
+  b2.checked = true;
+  a2.value = "notes";
+  again.jorn.mount(
+    el("form", {}, [el("input", { attrs: { value: "a" } }), el("input", { attrs: { type: "checkbox" } }), el("textarea", { attrs: { value: "t" } })]),
+  );
+  const [f3, b3, a3] = again.container.firstChild.children;
+  check(f3 === f2 && f3.value === "typed", "the field keeps its typing", { value: f3.value });
+  check(b3 === b2 && b3.checked === true, "the box stays ticked");
+  check(a3 === a2 && a3.value === "notes", "the textarea keeps its typing", { value: a3.value });
+});
+
+unit("a view that disagrees with the HTML wins", () => {
+  const { container, jorn } = hydrated('<form><input value="a"><input type="checkbox" checked=""></form>');
+  const [field, box] = container.firstChild.children;
+  field.value = "typed";
+  jorn.mount(el("form", {}, [el("input", { attrs: { value: "b" } }), el("input", { attrs: { type: "checkbox" } })]));
+  check(field.value === "b", "the field shows the view's value", { value: field.value });
+  check(box.checked === false, "the box is unticked");
+});
+
+unit("raw HTML that's the same is left alone", () => {
+  const { container, jorn } = hydrated("<article><p>a<br>b</p></article>");
+  const p = container.querySelector("p");
+  jorn.mount(rawEl("article", {}, "<p>a<br/>b</p>"));
+  check(container.querySelector("p") === p, "content kept although it's written differently");
+  jorn.mount(rawEl("article", {}, "<p>c</p>"));
+  check(container.innerHTML === "<article><p>c</p></article>", "different content replaced", { got: container.innerHTML });
+});
+
+unit("a second mount keeps nodes and drops old properties and handlers", () => {
+  const { container, sent, jorn } = setup();
+  jorn.mount(el("div", { props: { config: 1 }, events: { click: opts() } }, [text("a")]));
+  const div = container.firstChild;
+  jorn.mount(el("div", { events: { input: opts() } }, [text("b")]));
+  check(container.firstChild === div && div.textContent === "b", "same div, new text");
+  check(!("config" in div), "the old property is gone");
+  div.dispatchEvent(new window.Event("click"));
+  check(sent.length === 0, "the old handler is gone");
+  div.dispatchEvent(new window.Event("input"));
+  check(sent.length === 1, "the new handler reports");
+});
+
 unit("protocol violations throw", () => {
   const { jorn } = setup();
   jorn.mount(el("div", {}, [text("t")]));
@@ -783,12 +885,30 @@ const t0 = performance.now();
 const cases = await ask("generate", { seed: SEED, count: CASES });
 let patches = 0;
 let events = 0;
+let adopted = 0;
+let adoptable = 0;
 
 for (let caseId = 0; caseId < cases.length; caseId++) {
   const c = cases[caseId];
   try {
     const { container, sent, jorn } = setup();
+    const start = caseId % 3; // 0: empty, 1: A's HTML, 2: B's HTML
+    if (start) container.innerHTML = c.html[start - 1];
+    const parsed = container.firstChild;
     jorn.mount(c.a);
+    if (start) {
+      const wantA = JSON.stringify(expected(c.a));
+      const afterA = JSON.stringify(actual(container.firstChild, expected(c.a)));
+      if (afterA !== wantA) fail(`mounting A over ${"AB"[start - 1]}'s HTML differs from A`, { caseId, html: c.html[start - 1], got: afterA, want: wantA });
+      if (container.childNodes.length !== 1) fail("container holds more than the root after adopting", { caseId });
+      // The parser can only give back A's root if it's an element it reads
+      // the same way in a div.
+      if (start === 1 && parsed?.nodeType === 1 && parsed.namespaceURI === (c.a.namespace || XHTML) && parsed.localName === c.a.tag?.toLowerCase()) {
+        adoptable++;
+        if (container.firstChild === parsed) adopted++;
+        else fail("mounting A over its own HTML replaced the root", { caseId, html: c.html[0] });
+      }
+    }
     const keptAB = c.keepAB.map(([from]) => jorn.nodeAt(from));
     jorn.patch(c.ab);
     patches += c.ab.length;
@@ -811,6 +931,10 @@ for (let caseId = 0; caseId < cases.length; caseId++) {
       mounted.jorn.mount(node);
       if (c.html[i] !== mounted.container.innerHTML) {
         fail("an HTML string isn't what the browser serializes once mounted", { caseId, view: "ABC"[i], string: c.html[i], mounted: mounted.container.innerHTML });
+      }
+      // The server's HTML for the view from the wire reads the same.
+      if (serialized(toHtml(node)) !== serialized(c.html[i])) {
+        fail("the server's HTML reads differently from Element.toString's", { caseId, view: "ABC"[i], server: toHtml(node), elm: c.html[i] });
       }
       mounted.container.remove();
     }
@@ -849,10 +973,10 @@ for (let caseId = 0; caseId < cases.length; caseId++) {
 
 const seconds = ((performance.now() - t0) / 1000).toFixed(1);
 console.log(`unit tests: ${unitFailures ? `${unitFailures} problems` : "passed"}`);
-console.log(`${cases.length} random cases, ${patches} patches applied, ${kept} nodes checked for keeping, ${events} events fired, seed ${SEED}, ${seconds}s`);
+console.log(`${cases.length} random cases, ${patches} patches applied, ${kept} nodes checked for keeping, ${events} events fired, ${adopted} of ${adoptable} roots adopted from their HTML, seed ${SEED}, ${seconds}s`);
 if (failed) {
   console.log(`FAILED: ${failed} problems`);
   for (const f of failures) console.log(JSON.stringify(f, null, 2).slice(0, 3000));
   process.exit(1);
 }
-console.log("PASSED: the patcher turns every A into C exactly, every event routes home, and every view's HTML string is what the page serializes.");
+console.log("PASSED: the patcher turns every A into C exactly, every event routes home, every view's HTML string is what the page serializes, and mounting over HTML adopts it.");

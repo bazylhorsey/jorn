@@ -1,7 +1,9 @@
 // Runs examples/todos the way its page does, in jsdom, and uses it like a
 // person would: add, tick, edit, filter, delete. With `server`, the app runs
 // on a server and the page streams it over a websocket, the way
-// server.html does, and the same checks have to pass.
+// server.html does, and the same checks have to pass. On a server, the page
+// also starts from the HTML `render` gives for the first view, the way a
+// server-rendered page would, and the page has to adopt every node of it.
 //
 // Usage: node client/test/example.mjs [server]
 // Build first: cd examples/todos && elm make src/Main.elm --output=build/main.js
@@ -19,8 +21,10 @@ const { Elm } = require("../../examples/todos/build/main.js");
 
 let server = null;
 let origin = "http://localhost/";
+let render = null;
 if (onServer) {
-  const { attach } = await import("../../server/jorn.js");
+  const { attach, render: renderOnServer } = await import("../../server/jorn.js");
+  render = renderOnServer;
   server = createServer((request, response) => response.writeHead(404).end());
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   origin = `http://127.0.0.1:${server.address().port}/`;
@@ -80,8 +84,30 @@ const options = {
   flags: [{ id: 1, title: "Read the docs", done: true }],
   effects: { save: (todos) => saved.push(todos) },
 };
+let rendered = [];
+if (onServer) {
+  const first = await render(Elm.Main, { flags: options.flags });
+  $("#app").innerHTML = first.html;
+  rendered = [...$("#app").querySelectorAll("*")];
+  check(rendered.length > 5 && $("li label")?.textContent === "Read the docs", "render gives the first view as HTML", { html: first.html });
+  let refused = null;
+  await render({ init: () => { throw new Error("bad flags"); } }).catch((error) => (refused = error));
+  check(refused?.message === "bad flags", "render passes on a program that won't start", { error: refused?.message });
+  let slow = null;
+  await render({ init: () => ({ ports: { toJorn: { subscribe() {}, unsubscribe() {} }, fromJorn: { send() {} } } }) }, { timeout: 20 }).catch((error) => (slow = error));
+  check(/no view within 20 ms/.test(slow?.message), "render gives up on a program with no view", { error: slow?.message });
+}
+
 const app = onServer ? stream($("#app"), "/socket", options) : start(Elm.Main, $("#app"), options);
 await settle();
+if (onServer) {
+  const adopted = [...$("#app").querySelectorAll("*")];
+  check(
+    adopted.length === rendered.length && adopted.every((node, i) => node === rendered[i]),
+    "the page adopts the server's HTML, replacing no element",
+    { before: rendered.length, after: adopted.length },
+  );
+}
 
 check(JSON.stringify(titles()) === '["Read the docs"]', "starts from the saved list", { titles: titles() });
 check($("[role=progressbar]").getAttribute("aria-valuenow") === "1", "progress counts the saved todo");
