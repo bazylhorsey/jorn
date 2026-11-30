@@ -22,7 +22,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm install --no-save elm@0.19.1-6
+      - run: npm install --no-save elm@0.19.1-6 terser@5.31.6
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/ClientSpec.elm --optimize --output=build/spec.js
         working-directory: client/test/elm
       - run: npm ci

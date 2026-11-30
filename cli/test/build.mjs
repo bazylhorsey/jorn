@@ -1,22 +1,27 @@
 // Tests for `jorn build` (cli/build.mjs), with small sites in a project of
 // their own in a temporary folder: where each kind of path and asset goes,
 // the hashes in pages' URLs, a site served from a folder, replacing the last
-// build, and every mistake it should stop at without touching the last build.
+// build, minifying, and every mistake it should stop at without touching the
+// last build.
 //
 // Usage: node cli/test/build.mjs
-// Needs elm, from `npm install elm` at the repository's root or on the PATH.
+// Needs elm and terser, from `npm install elm terser` at the repository's
+// root or on the PATH.
 
 import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
 import { existsSync, readFileSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { build } from "../build.mjs";
 
 const jorn = fileURLToPath(new URL("../../", import.meta.url));
 const installed = join(jorn, "node_modules", ".bin", "elm");
 const elm = existsSync(installed) ? installed : "elm";
+const installedTerser = join(jorn, "node_modules", ".bin", "terser");
+const terser = existsSync(installedTerser) ? installedTerser : "terser";
 
 let failed = 0;
 function check(condition, what, detail = {}) {
@@ -212,6 +217,21 @@ await writeFile(join(out, "stale.txt"), "from before\n");
 await build({ cwd: project, site: "src/Good.elm", elm, log: { info() {}, warn() {} } });
 check(!existsSync(join(out, "stale.txt")), "a build replaces what was there");
 
+// With minify, the compiled app and jorn.js shrink and still work, and pages
+// get the hash of the files as they're served.
+const plain = { app: read("app.js").length, jorn: read("jorn.js").length };
+await build({ cwd: project, site: "src/Good.elm", elm, minify: true, terser, log: { info() {}, warn() {} } });
+check(read("app.js").length < plain.app / 2, "minify more than halves the compiled app", { before: plain.app, after: read("app.js").length });
+check(read("jorn.js").length < plain.jorn / 2, "and jorn.js", { before: plain.jorn, after: read("jorn.js").length });
+check(read("index.html").includes(`src="/project/app.js?v=${version("app.js")}"`), "a page gets the minified script's hash");
+check(read("style.css") === "body { color: red; }\n", "minify leaves stylesheets alone");
+const { Elm } = createRequire(import.meta.url)(join(out, "app.js"));
+check(typeof Elm?.App?.init === "function", "the minified app still loads");
+const patcher = await import(pathToFileURL(join(out, "jorn.js")).href);
+check(["connect", "start", "stream", "defineServerComponent"].every((name) => typeof patcher[name] === "function"), "the minified jorn.js still exports its functions", {
+  exports: Object.keys(patcher),
+});
+
 // Sites with mistakes. Each one has to fail with a message that says what's
 // wrong, leave the last build as it was, and leave nothing else behind.
 function site(name, { url = "https://example.com", pages = `[ Static.page "/" empty ]`, assets = "[]", extra = "" } = {}) {
@@ -383,6 +403,7 @@ await fails("Building into the project itself", { site: "src/Good.elm", out: "."
 await fails("Building outside the project", { site: "src/Good.elm", out: "../elsewhere" }, /has to go in a folder inside this one/);
 await fails("Building over the site's source", { site: "src/Good.elm", out: "src" }, /src\/Good\.elm is inside src/);
 await fails("Building with no elm", { site: "src/Good.elm", elm: join(project, "no-elm") }, /There's no .*no-elm to compile with/);
+await fails("Minifying with no terser", { site: "src/Good.elm", minify: true, terser: join(project, "no-terser") }, /There's no .*no-terser to minify with/);
 
 await rm(project, { recursive: true, force: true });
 
@@ -390,4 +411,4 @@ if (failed > 0) {
   console.log(`${failed} check(s) failed`);
   process.exit(1);
 }
-console.log(`jorn build writes every kind of page and asset, and stops at ${mistakes.length + 5} kinds of mistake.`);
+console.log(`jorn build writes every kind of page and asset, and stops at ${mistakes.length + 6} kinds of mistake, and minifies.`);

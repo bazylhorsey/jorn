@@ -13,17 +13,18 @@ node path/to/jorn/cli/jorn.mjs build
 Or install the command once with `npm install --save-dev path/to/jorn/cli`, and run `npx jorn build`.
 
 ```
-jorn build [site] [--out folder] [--elm command]
+jorn build [site] [--out folder] [--elm command] [--minify]
 ```
 
 - `site` is the site's Elm file: `src/Site.elm` if you leave it out.
 - `--out` is where the site goes: `build` if you leave it out. It has to be a folder inside this one, since each build replaces it.
 - `--elm` is the `elm` to compile with. By default it's the one npm installed here or in a folder above, or else the one on your PATH.
+- `--minify` minifies the scripts Jorn writes, each compiled Elm program and `jorn.js`, with [terser](https://terser.org), using the settings the [Elm guide recommends](https://elm-lang.org/0.19.1/optimize). That usually takes a compiled program to around a quarter of its size. It uses the `terser` npm installed here or in a folder above, or else the one on your PATH, so `npm install --save-dev terser` first. Stylesheets and pages are left as they are. It's off by default.
 
 It compiles the site with `elm make --optimize` and runs it in Node. The site sends every page, already rendered to HTML, and its assets. Then `jorn build`:
 
 1. Checks every path before it writes anything. Two things can't go in one place, even when only the case of their names differs, since some file systems don't tell those apart. Nothing can go outside the site, and nothing it reads can be inside the folder it replaces.
-2. Copies and compiles the assets, writes each `Static.file`, and copies `client/jorn.js` to `/jorn.js`, from the same checkout as the command, so the page and your Elm code always match.
+2. Copies and compiles the assets, writes each `Static.file`, and copies `client/jorn.js` to `/jorn.js`, from the same checkout as the command, so the page and your Elm code always match. With `--minify`, it minifies the compiled programs and `jorn.js` as it goes.
 3. Writes each page: `"/"` to `index.html`, `"/about/"` or `"/about"` to `about/index.html`, and `"/404.html"` to `404.html`.
 4. Adds `?v=` and a hash of the file's contents to every URL in a page that refers to one of the site's scripts or stylesheets (`.js`, `.mjs` or `.css`) from the root. That covers `src` and `href` attributes, and strings in inline scripts and styles, like the `"/jorn.js"` in `import { start } from "/jorn.js"`. A returning visitor never gets new HTML with an old script. Fonts and images keep their URLs, so a preload and the stylesheet that uses the font still agree. A page that refers to a script or stylesheet the site doesn't have gets a warning.
 
@@ -45,7 +46,7 @@ import { build } from "./jorn/cli/build.mjs";
 const { pages, files, warnings } = await build({ site: "src/Site.elm", out: "build" });
 ```
 
-It takes `cwd` and `log` too, and throws an `Error` whose message says what went wrong.
+It takes `elm`, `minify`, `terser`, `cwd` and `log` too, and throws an `Error` whose message says what went wrong.
 
 ## Tests
 
