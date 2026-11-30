@@ -309,7 +309,8 @@ export function attach(
       const text = JSON.stringify({ seq: ++this.seq, ...message });
       this.sent.push({ seq: this.seq, text });
       if (this.sent.length > replay) this.sent.shift();
-      if (this.socket?.readyState === this.socket?.OPEN) this.socket.send(text);
+      // While the page is away the message waits in `sent` for it to come back.
+      if (this.socket && this.socket.readyState === this.socket.OPEN) this.socket.send(text);
     }
 
     resume(socket, seen, url) {
