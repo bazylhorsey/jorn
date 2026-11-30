@@ -4,7 +4,7 @@
 
 Jorn is an attempt to build the web framework that doesn't make you choose. Today every serious option wins on one axis by giving up another. Jorn's bet is that with the right language, you can have all of them at once.
 
-> **Status: v0.4.** You can build apps with Jorn and run them in the browser, on a Node server, or as a static site: every HTML, SVG and MathML element, attributes and ARIA, keyed lists, fragments, memoized subtrees, raw HTML, handlers that decide `preventDefault` for each event, effects, an app runtime with URL routing, rendering to HTML strings, static site builds, and server components that reconnect, catch up, and talk to your server code through their own ports, on a pure Elm virtual DOM with a tested wire protocol and patcher. Components as custom elements, and server-side rendering with hydration, are next. The rest of this page describes where it's going. See the [roadmap](ROADMAP.md).
+> **Status: v0.5.** You can build apps with Jorn and run them in the browser, on a Node server, or as a static site: every HTML, SVG and MathML element, attributes and ARIA, keyed lists, fragments, memoized subtrees, raw HTML, handlers that decide `preventDefault` for each event, effects, an app runtime with URL routing, rendering to HTML strings, server-side rendering and hydration, static site builds with minified scripts and a dev server that reloads the page, tests that query views and simulate apps without a browser, and server components that reconnect, catch up, and talk to your server code through their own ports, on a pure Elm virtual DOM with a tested wire protocol and patcher. Components as custom elements are next. The rest of this page describes where it's going. See the [roadmap](ROADMAP.md).
 
 ## What v0.2 gives you
 
@@ -97,7 +97,7 @@ Jorn isn't on the Elm package registry yet. To try it, clone this repo, add its 
 
 ## When to use it
 
-As of v0.4, Jorn's strength is running an app on a server, or keeping that choice open. It's a good choice for:
+As of v0.5, Jorn's strength is running an app on a server, or keeping that choice open. It's a good choice for:
 
 - **Internal tools and admin dashboards.** `update` runs on your server, and the program's own ports connect it to your server code and its database, so there's no API to build, and the page needs only a small script.
 - **Widgets inside an existing site.** `<jorn-server-component>` drops a server-run component into a page from any stack: a quote calculator, a booking form, a support panel.
@@ -105,7 +105,7 @@ As of v0.4, Jorn's strength is running an app on a server, or keeping that choic
 - **Live status pages.** Each session fetches from your backends with `elm/http` and sends the page only what changed.
 - **Apps that may move between the browser and the server.** In client mode the program runs in the page, and moving it to a server later changes how it's started, not the program. A client-mode app can also put server components in its view, so one page can mix both.
 - **Live multi-user apps**, like chat. Server code reaches every open session through the program's own ports, so what one person does can reach everyone. [examples/chat](examples/chat) is a chat room with a few lines of server code.
-- **Content sites with interactive parts**, like blogs, docs and portfolios. `jorn build` writes a whole HTML page for every route, for search engines and the first paint, and the app takes over in the browser. [examples/site](examples/site) is a small blog built that way.
+- **Content sites with interactive parts**, like blogs, docs and portfolios. `jorn build` writes a whole HTML page for every route, for search engines and the first paint, and the app adopts that HTML in the browser instead of rebuilding it. `--minify` shrinks the scripts, and `jorn dev` rebuilds and reloads the page as you work. [examples/site](examples/site) is a small blog built that way.
 
 It's not a good choice, yet or at all, for:
 
@@ -115,7 +115,7 @@ It's not a good choice, yet or at all, for:
 
 Later versions widen this (see the [roadmap](#roadmap)):
 
-- **v0.5:** custom elements, for sharing Elm components with teams on React or Vue. Also server-side rendering with hydration, so the HTML from a server or from `jorn build` becomes the running app instead of being replaced by it, and server effects, so `update` can ask your server code for something, like a database query, and get the answer back as a message.
+- **v0.6:** custom elements, for sharing Elm components with teams on React or Vue, and server effects, so `update` can ask your server code for something, like a database query, and get the answer back as a message.
 
 ## The problem, in plain terms
 
@@ -193,8 +193,8 @@ On the server, a small JavaScript runtime runs each connected user's session as 
 | v0.2.1 | MathML elements, raw HTML, rendering to HTML strings, and form submits with their fields | **Done** |
 | v0.3 | The rest of the view layer: memoized subtrees and per-event `preventDefault` | **Done** |
 | v0.4 | URL routing, static site builds, and messaging a running app from JavaScript | **Done** |
-| v0.5 | Components as custom elements (shadow DOM, slots, forms, lifecycle and contexts), server-side rendering with hydration, and calling server code from `update` | Next |
-| v0.6 | A dev server and build command, querying and simulating apps in tests, and the JavaScript written in TypeScript | Planned |
+| v0.5 | Static sites: server-side rendering with hydration, minified builds, a dev server that reloads the page, and querying and simulating apps in tests | **Done** |
+| v0.6 | Components as custom elements (shadow DOM, slots, forms, lifecycle and contexts), calling server code from `update`, a dev server for apps on a server, and the JavaScript written in TypeScript | Next |
 | v1.0 | The full feature set, including server components over server-sent events and polling, published to the Elm package registry | Planned |
 | After 1.0 | Generated encoders for types shared by the browser and the server, sessions kept across deploys with typed migrations, typed SQL queries, and Bun and Deno | Future work |
 

@@ -1,6 +1,8 @@
 # Changelog
 
-## Unreleased
+## v0.5 (2026-11-30)
+
+For static sites: hydration, minified builds, a dev server that reloads the page, and testing views and apps without a browser.
 
 - `Jorn.Dev.Query` finds elements in a view, for tests (#29). Selectors match a tag, a namespaced tag, an attribute, a class, an inline style, an `id`, a `data-*` or `aria-*` attribute, a `data-test-id`, or an element's text, which includes the text of inline children, and `and` combines them. Queries find matching elements anywhere, among the children of what another query finds, or anywhere under it. `find` and `findAll` give elements in page order, `findPath` gives where the first one is as the path the page reports events with, `has` and `matches` answer yes or no, and `toReadableString` writes a query like a CSS selector. A view is searched as the page shows it, with fragments spliced, memos built and keys taken off.
 - `Jorn.Dev.Simulate` runs an app in a test, without a browser (#30). `simple` and `application` take the `init`, `update` and `view` an app gives `Jorn.simple` and `Jorn.application`, and `start` runs one with its flags. `click`, `input`, `submit` and `event` send an event to the first element a query finds, which its handler decodes as it would in the page, and `message` sends a message, standing in for what an effect would bring back, since effects aren't run. `model` and `view` show where the app is, and `history` lists what happened, with a `Problem` for an event that found no element, no handler, or a handler that couldn't decode it.
