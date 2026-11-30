@@ -73,8 +73,8 @@ Statuses: **done** is available today. **partial** is available with a stated di
 
 | Feature | Status | Notes |
 |---|---|---|
-| Query a view (find by tag, class, id, text, ...) | todo | |
-| Simulate an app (send messages and events, inspect model and view) | todo | |
+| Query a view (find by tag, class, id, text, ...) | done | `Jorn.Dev.Query`: selectors for tags, classes, attributes, styles and text, combined with `and`, and queries for children and descendants. `find`, `findAll` and `findPath` search a view as the page shows it, and `toReadableString` prints a query like a CSS selector. |
+| Simulate an app (send messages and events, inspect model and view) | done | `Jorn.Dev.Simulate` runs an app in `elm-test`: clicks, input, submits and any event go to the element a query finds, and its handler decodes them. Effects aren't run, so a test sends what they'd bring back with `message`. |
 | Dev server and build command | partial | `jorn build` builds static sites, and `--minify` minifies their scripts with terser. `jorn dev` serves a static site, rebuilds it on every change and reloads the page. A dev server and production build for apps on a server come later. |
 | JavaScript written in TypeScript, with built files on each release | todo | |
 

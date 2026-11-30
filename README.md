@@ -72,9 +72,10 @@ stream(document.getElementById("app"), "/app");
 | `Jorn.Navigation` | URL routing: `Browser.application` and `Browser.Navigation` for Jorn. |
 | `Jorn.ServerComponent` | Put a server component anywhere in a page, as an element. |
 | `Jorn.Static` | Describe a static site in Elm: pages from your views, and the files that go with them. |
+| `Jorn.Dev.Query`, `Jorn.Dev.Simulate` | Test views and apps with `elm-test`: find elements, then click, type and submit, without a browser. |
 | [`client/jorn.js`](client/jorn.js) | The browser side: apply patches to the DOM and report events back. No dependencies. |
 | [`server/jorn.js`](server/jorn.js) | The server side: run a program on Node, one session per page, over a websocket. |
-| [`cli/jorn.mjs`](cli/jorn.mjs) | `jorn build`: write a `Jorn.Static` site to a folder that any static host serves. |
+| [`cli/jorn.mjs`](cli/jorn.mjs) | `jorn build`: write a `Jorn.Static` site to a folder that any static host serves. `jorn dev`: serve it while you work, rebuilt and reloaded on every change. |
 
 [examples/todos](examples/todos) is a complete app, written the way Jorn apps are meant to be. Underneath, the page and the program only exchange JSON: events go in, and only what changed comes back out. A click and a keystroke look like this:
 
@@ -92,7 +93,7 @@ The wire format is specified in [PROTOCOL.md](PROTOCOL.md).
 
 ### Using it
 
-Jorn isn't on the Elm package registry yet. To try it, clone this repo, add its `src` folder to your application's `source-directories` in `elm.json` alongside a dependency on `elm/json` (and `elm/url`, for URL routing with `Jorn.Navigation`), and load `client/jorn.js` in your page. For server mode, also run `npm install` in `server/`. [examples/todos](examples/todos) shows the wiring, and `examples/serve.mjs` runs it both ways. To build an app as a static site, see [cli/README.md](cli/README.md) and [examples/site](examples/site).
+Jorn isn't on the Elm package registry yet. To try it, clone this repo, add its `src` folder to your application's `source-directories` in `elm.json` alongside a dependency on `elm/json` (and `elm/url`, for URL routing with `Jorn.Navigation`), and load `client/jorn.js` in your page. For server mode, also run `npm install` in `server/`. [examples/todos](examples/todos) shows the wiring, and `examples/serve.mjs` runs it both ways. To build an app as a static site, see [cli/README.md](cli/README.md) and [examples/site](examples/site). To test views and apps with `Jorn.Dev.Query` and `Jorn.Dev.Simulate`, add `elm-explorations/test` to your `test-dependencies` and run `elm-test` as usual.
 
 ## When to use it
 
