@@ -4,6 +4,7 @@
 //   import { build } from "./build.mjs";
 //
 //   await build({ site: "src/Site.elm", out: "build" });
+//   await build({ minify: true }); // smaller scripts, with terser
 //
 // The site is an Elm program, so it's compiled with `elm make` and run here,
 // in Node. It sends its pages, already rendered to HTML, and its assets
@@ -28,20 +29,31 @@ const patcher = fileURLToPath(new URL("../client/jorn.js", import.meta.url));
 // URLs, so a preload and the stylesheet that uses the file still agree.
 const versioned = /\.(?:m?js|css)$/;
 
+// What the Elm guide recommends for minifying `elm make --optimize` output
+// (elm-lang.org/0.19.1/optimize). Elm's own functions have no side effects,
+// so terser can drop calls to them that nothing uses.
+const elmCompress =
+  "pure_funcs=[F2,F3,F4,F5,F6,F7,F8,F9,A2,A3,A4,A5,A6,A7,A8,A9],pure_getters,keep_fargs=false,unsafe_comps,unsafe";
+
 /**
  * Build the site that `site`, a Jorn.Static program, describes into `out`.
  * Paths are relative to `cwd`, which has the elm.json the site compiles
  * with. `elm` is the command to compile with: by default the one npm
  * installed here or in a folder above, or else `elm`.
  *
+ * With `minify`, the scripts Jorn writes, each compiled Elm program and
+ * jorn.js, are minified with terser, found the same way as elm, or given as
+ * `terser`. Hashes are taken after, from the files as they're served.
+ *
  * Throws an Error that says what went wrong, for people.
  *
- * @param {{ site?: string, out?: string, elm?: string, cwd?: string, log?: { info: Function, warn: Function } }} options
+ * @param {{ site?: string, out?: string, elm?: string, minify?: boolean, terser?: string, cwd?: string, log?: { info: Function, warn: Function } }} options
  * @returns {Promise<{ pages: string[], files: string[], warnings: string[] }>}
  */
-export async function build({ site = "src/Site.elm", out = "build", elm, cwd = process.cwd(), log = console } = {}) {
+export async function build({ site = "src/Site.elm", out = "build", elm, minify = false, terser, cwd = process.cwd(), log = console } = {}) {
   cwd = resolve(cwd);
-  elm ??= findElm(cwd);
+  elm ??= findTool(cwd, "elm");
+  terser ??= findTool(cwd, "terser");
   const outDir = resolve(cwd, out);
   if (!existsSync(join(cwd, "elm.json"))) {
     throw new Error(`There's no elm.json in ${cwd}. Run jorn build in the folder with your app's elm.json.`);
@@ -66,9 +78,11 @@ export async function build({ site = "src/Site.elm", out = "build", elm, cwd = p
       await mkdir(dirname(target), { recursive: true });
       if (step.copy) {
         await copyFile(step.copy, target);
+        if (minify && step.copy === patcher) await minifyScript(terser, target, ["--module", "--compress", "--mangle"]);
       } else if (step.compile) {
-        log.info(`Compiling ${step.compile} to /${step.to.join("/")}`);
+        log.info(`Compiling ${step.compile} to /${step.to.join("/")}${minify ? ", minified" : ""}`);
         await elmMake(elm, cwd, step.compile, target);
+        if (minify) await minifyScript(terser, target, ["--compress", elmCompress, "--mangle"]);
       } else {
         await writeFile(target, step.text);
       }
@@ -318,14 +332,32 @@ function findProgram(scope) {
   return null;
 }
 
-// The elm that npm installed here or in a folder above, like `npx elm`
-// would find, or the one on the PATH.
-function findElm(cwd) {
+// The command npm installed here or in a folder above, like `npx` would
+// find, or the one on the PATH.
+function findTool(cwd, name) {
   for (let folder = cwd; ; folder = dirname(folder)) {
-    const elm = join(folder, "node_modules", ".bin", "elm");
-    if (existsSync(elm)) return elm;
-    if (dirname(folder) === folder) return "elm";
+    const tool = join(folder, "node_modules", ".bin", name);
+    if (existsSync(tool)) return tool;
+    if (dirname(folder) === folder) return name;
   }
+}
+
+// Minify a script in place with terser, showing its errors.
+function minifyScript(terser, file, args) {
+  const minified = `${file}.min`;
+  return new Promise((resolve, reject) => {
+    const child = spawn(terser, [file, ...args, "--output", minified], { stdio: ["ignore", "ignore", "inherit"] });
+    child.on("error", (error) =>
+      reject(
+        new Error(
+          error.code === "ENOENT"
+            ? `There's no ${terser} to minify with. Install it with npm install terser, or build without --minify.`
+            : `Couldn't run ${terser}: ${error.message}`,
+        ),
+      ),
+    );
+    child.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`terser couldn't minify /${basename(file)}.`))));
+  }).then(() => rename(minified, file));
 }
 
 // elm make, showing its errors and not its progress.
