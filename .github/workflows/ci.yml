@@ -59,6 +59,9 @@ jobs:
       - name: jorn build
         run: node build.mjs
         working-directory: cli/test
+      - name: jorn dev
+        run: node dev.mjs
+        working-directory: cli/test
 
   server:
     runs-on: ubuntu-latest

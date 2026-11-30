@@ -1,6 +1,6 @@
 # cli/jorn.mjs
 
-The `jorn` command. For now it does one thing: build a static site. It runs a site written with `Jorn.Static`, an Elm program that lists pages and files, and writes the site to a folder that any static host serves as it is, like GitHub Pages.
+The `jorn` command, for static sites: `jorn build` writes one, and `jorn dev` serves it while you work on it. It runs a site written with `Jorn.Static`, an Elm program that lists pages and files, and writes the site to a folder that any static host serves as it is, like GitHub Pages.
 
 ## Building a site
 
@@ -32,22 +32,33 @@ The site is put together next to the output folder, and replaces it only once it
 
 To look at it, serve the folder with any static file server, such as `python3 -m http.server --directory build 8080`.
 
+## Working on a site
+
+```
+jorn dev [site] [--out folder] [--elm command] [--host name] [--port number]
+```
+
+`jorn dev` builds the site the way `jorn build` does, serves the folder at http://localhost:1234/, and builds it again whenever a file in the project, or in a source folder its `elm.json` lists, changes. Open pages reload once the new build is in place. A change that doesn't compile shows Elm's error in the terminal, and the last good build stays up until the next change.
+
+It serves the folder the way a static host does: a folder's `index.html`, a redirect to add the slash a folder needs, and `404.html` for anything missing. Pages get a small script that listens for new builds. Scripts aren't minified, so errors in the browser point at readable code. `--host` and `--port` say where it listens.
+
 ## A site in a folder
 
 For a site served from a folder of its domain, like a GitHub project page at `https://you.github.io/project/`, give `Static.site` that URL. Pages and assets still have paths from the site's root, like `"/about/"`, and each page gets its whole URL. The URLs in your pages need the folder in front, like `"/project/main.js"`, and that's where `jorn build` looks for the files to hash.
 
 ## From code
 
-`build` in [build.mjs](build.mjs) does the same thing, for scripts and tests:
+`build` in [build.mjs](build.mjs) and `dev` in [dev.mjs](dev.mjs) do the same things, for scripts and tests:
 
 ```js
 import { build } from "./jorn/cli/build.mjs";
 
 const { pages, files, warnings } = await build({ site: "src/Site.elm", out: "build" });
+const server = await dev({ site: "src/Site.elm", port: 1234 }); // server.url, server.close()
 ```
 
 It takes `elm`, `minify`, `terser`, `cwd` and `log` too, and throws an `Error` whose message says what went wrong.
 
 ## Tests
 
-[test/build.mjs](test/build.mjs) builds small sites in a project of their own: every kind of page path and asset, hashes, a site in a folder, and the mistakes `jorn build` has to stop at without touching the last build. CI runs it, and builds [examples/site](../examples/site), which [client/test/site.mjs](../client/test/site.mjs) opens in jsdom.
+[test/dev.mjs](test/dev.mjs) runs `jorn dev` on a copy of the example site: what it serves, that it stays inside the site, and rebuilding and reloading after a change, and after a change that doesn't compile. [test/build.mjs](test/build.mjs) builds small sites in a project of their own: every kind of page path and asset, hashes, a site in a folder, and the mistakes `jorn build` has to stop at without touching the last build. CI runs it, and builds [examples/site](../examples/site), which [client/test/site.mjs](../client/test/site.mjs) opens in jsdom.
