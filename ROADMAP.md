@@ -75,7 +75,7 @@ Statuses: **done** is available today. **partial** is available with a stated di
 |---|---|---|
 | Query a view (find by tag, class, id, text, ...) | todo | |
 | Simulate an app (send messages and events, inspect model and view) | todo | |
-| Dev server and build command | partial | `jorn build` builds static sites, and `--minify` minifies their scripts with terser. A dev server, and a production build for apps on a server, come later. |
+| Dev server and build command | partial | `jorn build` builds static sites, and `--minify` minifies their scripts with terser. `jorn dev` serves a static site, rebuilds it on every change and reloads the page. A dev server and production build for apps on a server come later. |
 | JavaScript written in TypeScript, with built files on each release | todo | |
 
 ## After 1.0

@@ -2,14 +2,13 @@
 
 A small blog, built as a static site. `src/Main.elm` is an ordinary app with URL routing, made with `Jorn.Navigation`. `src/Site.elm` describes the site with `Jorn.Static`: a page for each of the app's routes, holding the app's view at that address, and the files that go with them. `jorn build` writes it all to `build/`, ready for any static host.
 
-Build it in this folder and serve the result:
+Work on it in this folder with:
 
 ```
-node ../../cli/jorn.mjs build
-python3 -m http.server --directory build 8080
+node ../../cli/jorn.mjs dev
 ```
 
-Then open http://localhost:8080/.
+Then open http://localhost:1234/. Every change rebuilds the site and reloads the page. `node ../../cli/jorn.mjs build` writes the same site to `build/` for a static host.
 
 ## What it shows
 
