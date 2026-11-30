@@ -37,6 +37,18 @@ The client sets `html` as the element's `innerHTML`, without checking it. Its co
 
 `namespace` is `""` for HTML. `attrs` are strings set with `setAttribute`. `props` are JSON values assigned to the DOM object; the client ignores the names `__proto__`, `constructor` and `prototype`, so a property can't change what kind of object an element is. `events` tell the client which listeners to install and how; the handlers themselves never leave Elm. An event's options can also have `debounce` and `throttle`, in milliseconds, and `"advanced": true`, all of which are left out when they're not used (below).
 
+## Mounting over existing HTML
+
+A `mount` doesn't throw away what the container holds. Server-rendered HTML, a page from `jorn build`, or the view from an earlier mount is adopted: the client walks the node and the DOM together, keeps every DOM node that fits, and makes the rest match, so the result is exactly what building the node from scratch would give. Kept nodes keep their focus, selection and scroll position.
+
+- A text node fits a DOM text node, whose text is set if it differs. An element fits a DOM element with the same namespace and tag (HTML tags ignore case). Anything else is replaced by a new node.
+- The HTML parser joins adjacent text into one node and makes no node for empty text, so the client splits a DOM text node when the node's text and the next sibling's text are both in it, and adds empty ones.
+- Comments are removed, and so is text that's only whitespace where the node has an element, since that's formatting. The DOM's extra children are removed, and missing ones added.
+- On a kept element, attributes are set and removed to match. `value`, `checked` and `selected` are copied onto the live state only when their attribute changed, so what the user typed or clicked before the app started stays, unless the view says otherwise. A `textarea`'s content counts as its `value` attribute, since that's where HTML keeps it. Then properties are set, ones the client set before and the node doesn't have are reset, and listeners are installed and removed to match.
+- A raw HTML element keeps its content if it reads the same as the node's `html`, and has it replaced otherwise.
+
+Markers aren't needed in the HTML: fragments and memos never reach the wire, and the walk mends whatever the parser did differently, like the `tbody` it puts in a `table`. HTML that Jorn didn't render is adopted the same way.
+
 ## Patches
 
 A patch message is a JSON array of patches. **Apply them strictly in order.** The diff guarantees every path is valid at the moment its patch is applied.
@@ -170,7 +182,7 @@ Anything else from the page is ignored. Server to page, each with a `seq` that c
 | Message | Page behavior |
 |---|---|
 | `{ "seq": 1, "session": "..." }` | First in every new session. Keep the id, to resume with it |
-| `{ "seq": n, "mount": node, "painted": bool }` | Render the whole view, replacing what's there. If `painted` is `true`, send `{ "painted": true }` back |
+| `{ "seq": n, "mount": node, "painted": bool }` | Render the whole view, adopting what's there (below). If `painted` is `true`, send `{ "painted": true }` back |
 | `{ "seq": n, "patches": [...], "instructions": [...], "painted": bool }` | As in client mode: apply, run, and send `{ "painted": true }` back if asked |
 | `{ "seq": n, "navigate": instruction }` | As in client mode: change the address, and report it |
 | `{ "pong": true }` | Nothing. It only shows the server is there |

@@ -38,6 +38,23 @@ Or put it anywhere in a page, or in a Jorn app's view, as an element, with `Jorn
 
 Install the one dependency, [ws](https://github.com/websockets/ws), with `npm install` in this folder. It needs Node 22 or newer.
 
+## HTML on first load
+
+`render` runs a program just long enough to get its first view, and gives it back as HTML, so the page shows the app before any script has loaded, and search engines read it. Give it the flags and the address the app will start with:
+
+```js
+import { render } from "./jorn.js";
+
+const { html, title } = await render(Elm.Main, { flags: await loadUser(request), url: pageUrl });
+// <div id="app">${html}</div>, and <title>${title}</title> if your app sets one
+```
+
+When the app starts in the page, `stream` (or `start`, for an app that runs in the page) adopts that HTML: it keeps every node that fits the view, adds the event handlers, and changes only what differs, so nothing on screen is rebuilt and anything the user typed in the meantime stays.
+
+For an app that runs on the server, `attach`'s `flags` sees the same request, so its first view is the same. For an app that runs in the page, write the flags into the page next to the HTML, for example as JSON in a `<script type="application/json">`, and pass them to `start`. Jorn doesn't serialize the model: flags are what makes the first view, so they are what the page needs. Escape `<` in that JSON as `\u003c`, so a value can't close the script tag.
+
+Effects `init` starts, like HTTP requests, are dropped with the program, so the HTML is the view before any of them answer. The page's app starts its own, as usual.
+
 ## What runs where
 
 - `update`, `view`, subscriptions and Elm commands (HTTP, time, random, tasks) run on the server. [Commands on the server](#commands-on-the-server) says what that changes.
@@ -128,6 +145,7 @@ Each session gets a number in the logs. `attach` logs to `log.info` when a sessi
 | | |
 |---|---|
 | `attach(server, { program, path, flags, authorize, origins, ports, onSession, linger, replay, heartbeat, maxSessions, maxMessagesPerSecond, maxPayload, log })` | Serve `program` to pages that connect to `path` on an HTTP server. Leaves other paths alone. Returns `{ sessions, close() }`. |
+| `render(program, { flags, url, ports, timeout, log })` | The program's first view as HTML: a promise of `{ html, title }`, with `title` only for an app that sets one. Rejects if the program won't start, or has no view within `timeout` milliseconds (5000). An app with URL routing needs `url`. |
 | `session(program, { send, flags, url, ports, log })` | Start one instance of `program` with no transport. Hand the page's messages to `.receive(message)` and call `.close()` when it goes away. `url` is the page's address, which an app with URL routing needs to start. `.ports` are the program's own ports. For hosts that move the messages themselves. |
 | `XMLHttpRequest` | The one the first session defines for `elm/http` when the process has none. Set `globalThis.XMLHttpRequest` to it yourself if something needs it before then. |
 

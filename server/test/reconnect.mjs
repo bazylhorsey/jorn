@@ -161,7 +161,7 @@ function page(path, { flags = 3, heartbeat = 100 } = {}) {
   }
   network.cut();
   await until(() => p.$("increment")?.textContent === "6", "a page too far behind gets the whole view");
-  check(p.$("increment") !== button, "by mounting it again");
+  check(p.$("increment") === button, "by mounting it again, which adopts the page's DOM nodes");
   check(lines.some((line) => line.includes("too far behind to catch up")), "the log says why", { lines });
   p.click("increment");
   await until(() => p.$("increment").textContent === "7", "and it keeps working");
