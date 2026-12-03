@@ -122,6 +122,43 @@ function quietLog() {
   check(threw, "bad flags stop the session from starting");
 }
 
+// ---- Events reach the view the page saw ------------------------------------
+
+{
+  const sent = [];
+  const log = quietLog();
+  const s = session(Elm.RuntimeSpec, { flags: 0, replay: 10, send: (message) => sent.push(message), log });
+  await wait(1);
+  check(sent[0]?.seq === 1 && sent[0]?.mount, "the mount is the page's first message", { sent });
+  s.receive({ event: { path: [1], name: "click", event: {} }, seen: 1 });
+  await until(() => sent.some((message) => message.patches), "patches after Open");
+  const opened = sent.find((message) => message.patches);
+  check(opened.seq === 2, "numbered after the mount", { opened });
+
+  // The page hasn't applied Open's patches yet, which put an input before the
+  // div with the keydown handler. On the page, that div is still at [4].
+  s.receive({ event: { path: [4], name: "keydown", event: { key: "x" } }, seen: 1 });
+  await until(() => sent.some((message) => JSON.stringify(message.patches ?? []).includes("bubbled x")), "an event goes to the handler the page showed");
+  check(!log.lines.some((line) => line.includes("keydown")), "not to what's at the same place in the newer view", { lines: log.lines });
+  s.receive({ event: { path: [4], name: "keydown", event: { key: "y" } } });
+  await until(() => log.lines.some((line) => line.includes('No "keydown" handler at path [4]')), "which is where an event with no seen goes");
+
+  // Once an event says the page has a view, older ones are let go.
+  const latest = sent.at(-1).seq;
+  s.receive({ event: { path: [0], name: "click", event: {} }, seen: latest });
+  s.receive({ event: { path: [0], name: "click", event: {} }, seen: 1 });
+  await until(() => log.lines.some((line) => line.includes('Dropped a "click" event from a view the page showed too long ago')), "an event from a view that's gone is dropped");
+
+  // A page that comes back gets what it missed, or the whole view.
+  const caughtUp = await s.resume(2);
+  check(caughtUp.remounted === false && caughtUp.messages.map((message) => message.seq).join() === sent.filter((message) => message.seq > 2).map((message) => message.seq).join(), "a page a few messages behind gets them again", { caughtUp, sent });
+  const upToDate = await s.resume(sent.at(-1).seq);
+  check(upToDate.remounted === false && upToDate.messages.length === 0, "a page that's up to date gets nothing", { upToDate });
+  const lost = await s.resume(-1);
+  check(lost.remounted === true && lost.messages.length === 1 && lost.messages[0].mount && lost.messages[0].seq > sent.at(-1).seq, "a page too far behind gets the whole view, numbered next", { lost });
+  s.close();
+}
+
 // ---- Pages streaming from a server ----------------------------------------------
 
 const log = quietLog();
@@ -260,7 +297,7 @@ function closed(socket) {
 
   // A session whose onSession throws doesn't start.
   const unlucky = connectRaw("/hooked");
-  unlucky.on("open", () => unlucky.send(JSON.stringify({ join: { protocol: 0, flags: 13 } })));
+  unlucky.on("open", () => unlucky.send(JSON.stringify({ join: { protocol: 1, flags: 13 } })));
   check((await closed(unlucky)).code === 1011, "a session onSession throws for closes the socket");
   check(hooks.sessions === 0, "and doesn't keep running", { sessions: hooks.sessions });
   check(log.lines.some((line) => line.includes("unlucky")), "and says why in the log", { lines: log.lines });
@@ -329,11 +366,11 @@ function closed(socket) {
   check((await closed(garbled)).code === 1007, "a message that isn't JSON closes the socket");
 
   const forged = connectRaw("/guarded");
-  forged.on("open", () => forged.send(JSON.stringify({ join: { protocol: 0, csrfToken: "guess" } })));
+  forged.on("open", () => forged.send(JSON.stringify({ join: { protocol: 1, csrfToken: "guess" } })));
   check((await closed(forged)).code === 1008, "a page authorize turns down is closed");
 
   const failing = connectRaw("/broken");
-  failing.on("open", () => failing.send(JSON.stringify({ join: { protocol: 0 } })));
+  failing.on("open", () => failing.send(JSON.stringify({ join: { protocol: 1 } })));
   check((await closed(failing)).code === 1011, "a session that can't start closes the socket");
   check(log.lines.some((line) => line.includes("no database")), "and says why in the log", { lines: log.lines });
 

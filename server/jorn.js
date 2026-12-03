@@ -33,7 +33,7 @@ export { XMLHttpRequest };
 
 // The version of the server mode messages in PROTOCOL.md. A page that speaks
 // another one is turned away instead of half working.
-const PROTOCOL = 0;
+const PROTOCOL = 1;
 
 // At most one render per frame's worth of time, as in a browser. A lone event
 // still renders right away, and a `beforePaint` loop can't spin the server.
@@ -116,11 +116,15 @@ export function render(program, { flags, url, ports = {}, timeout = 5000, log = 
  * `url` is the page's address. An app with URL routing (Jorn.Navigation)
  * starts once it has one.
  *
+ * Every message for the page has a `seq`, counting up from 1. With `replay`,
+ * the program keeps that many of the last ones, so `resume` can catch up a
+ * page that reconnects.
+ *
  * @param {{ init: (options: { flags?: unknown }) => { ports: Record<string, any> } }} program
- * @param {{ send: (message: object) => void, flags?: unknown, url?: string, ports?: { toJorn?: string, fromJorn?: string }, log?: Pick<Console, "warn"> }} options
- * @returns {{ ports: Record<string, any>, receive: (message: unknown) => void, close: () => void }}
+ * @param {{ send: (message: object) => void, flags?: unknown, url?: string, ports?: { toJorn?: string, fromJorn?: string }, replay?: number, log?: Pick<Console, "warn"> }} options
+ * @returns {{ ports: Record<string, any>, receive: (message: unknown) => void, resume: (seen: number) => Promise<{ messages: object[], remounted: boolean }>, close: () => void }}
  */
-export function session(program, { send, flags, url, ports = {}, log = console } = {}) {
+export function session(program, { send, flags, url, ports = {}, replay = 0, log = console } = {}) {
   if (typeof send !== "function") {
     throw new TypeError("Jorn: session needs a send function");
   }
@@ -136,6 +140,7 @@ export function session(program, { send, flags, url, ports = {}, log = console }
   let running = true;
   let frame = null;
   let lastFrame = -Infinity;
+  const resuming = []; // Waiting for the program's answer, in order.
 
   function requestFrame() {
     if (frame) return;
@@ -148,21 +153,16 @@ export function session(program, { send, flags, url, ports = {}, log = console }
   }
 
   // Frames are kept here and errors are logged here. Only what the page
-  // needs to draw, and where to take it, goes over the wire.
+  // applies, numbered by the program, goes over the wire.
   function fromProgram(message) {
     if (!running) return;
     if (message.frame) requestFrame();
     if (message.error) log.warn(`Jorn: ${message.error}`);
-    const title = typeof message.title === "string" ? { title: message.title } : {};
-    if (message.mount) {
-      send({ mount: message.mount, ...(message.painted && { painted: true }), ...(message.routing && { routing: true }), ...title });
-    }
-    if (message.patches) {
-      send({ patches: message.patches, instructions: message.instructions ?? [], painted: message.painted === true, ...title });
-    }
-    if (message.navigate) send({ navigate: message.navigate });
+    if (message.resumed) resuming.shift()?.(message.resumed);
+    if (Number.isInteger(message.seq)) send(message);
   }
   out.subscribe(fromProgram);
+  if (replay > 0) into.send({ keep: replay });
   // An app with URL routing starts once it knows where the page is.
   if (typeof url === "string") into.send({ url });
 
@@ -182,11 +182,25 @@ export function session(program, { send, flags, url, ports = {}, log = console }
     receive(message) {
       if (!running || message === null || typeof message !== "object") return;
       // Only these. Frames and shutdown are the server's to decide.
-      if (message.event !== undefined) into.send({ event: message.event });
+      if (message.event !== undefined) into.send(Number.isInteger(message.seen) ? { event: message.event, seen: message.seen } : { event: message.event });
       else if (message.painted === true) into.send({ painted: true });
       else if (message.remount === true) into.send({ remount: true });
       else if (typeof message.url === "string") into.send({ url: message.url });
       else if (typeof message.link === "string") into.send({ link: message.link });
+    },
+
+    /**
+     * A page that applied everything up to `seen` is back. Resolves to what
+     * it should be sent before anything newer: the messages it missed, if the
+     * program still has them all, or else the whole view (`remounted`).
+     * Messages the program sends before it resolves are in it too.
+     */
+    resume(seen) {
+      if (!running) return Promise.resolve({ messages: [], remounted: false });
+      return new Promise((resolve) => {
+        resuming.push(resolve);
+        into.send({ resume: Number.isInteger(seen) ? seen : -1 });
+      });
     },
 
     /** Stop the program. Anything after this is ignored, and its ports go quiet. */
@@ -196,6 +210,7 @@ export function session(program, { send, flags, url, ports = {}, log = console }
       clearTimeout(frame);
       out.unsubscribe(fromProgram);
       into.send({ shutdown: true });
+      for (const resolve of resuming.splice(0)) resolve({ messages: [], remounted: false });
     },
   };
 }
@@ -307,8 +322,7 @@ export function attach(
       this.id = randomUUID();
       this.name = `session ${++counter}`;
       this.socket = socket;
-      this.seq = 0;
-      this.sent = []; // The last `replay` messages, for a page that reconnects.
+      this.joining = null; // A page that's back, waiting for what it missed.
       this.expiry = null;
       this.program = null;
       this.ended = null; // What onSession asked to have called at the end.
@@ -316,27 +330,29 @@ export function attach(
       live.set(this.id, this);
     }
 
+    // While the page is away, the program keeps what it sends, to replay.
     send(message) {
-      const text = JSON.stringify({ seq: ++this.seq, ...message });
-      this.sent.push({ seq: this.seq, text });
-      if (this.sent.length > replay) this.sent.shift();
-      // While the page is away the message waits in `sent` for it to come back.
-      if (this.socket && this.socket.readyState === this.socket.OPEN) this.socket.send(text);
+      if (this.socket && this.socket.readyState === this.socket.OPEN) this.socket.send(JSON.stringify(message));
     }
 
-    resume(socket, seen, url) {
-      if (this.socket) {
-        // The page reconnected before its old socket noticed it was dead.
-        this.socket.reason = "the page reconnected";
-        this.socket.terminate();
+    async resume(socket, seen, url) {
+      for (const old of [this.socket, this.joining]) {
+        if (old) {
+          // The page reconnected before its old socket noticed it was dead.
+          old.reason = "the page reconnected";
+          old.terminate();
+        }
       }
       clearTimeout(this.expiry);
+      // Nothing goes to the page until it has what it missed, in order.
+      this.socket = null;
+      this.joining = socket;
+      const { messages, remounted } = await this.program.resume(seen);
+      if (this.joining !== socket) return;
+      this.joining = null;
       this.socket = socket;
-      const missed = this.sent.filter((message) => message.seq > seen);
-      const replayable = Number.isInteger(seen) && seen <= this.seq && (seen === this.seq || missed[0]?.seq === seen + 1);
-      info(`Jorn: ${this.name} resumed${replayable ? `, ${missed.length} messages behind` : ", too far behind to catch up, so it gets the whole view"}`);
-      if (replayable) for (const message of missed) socket.send(message.text);
-      else this.program.receive({ remount: true });
+      info(`Jorn: ${this.name} resumed${remounted ? ", too far behind to catch up, so it gets the whole view" : `, ${messages.length} messages behind`}`);
+      for (const message of messages) this.send(message);
       // The page may have moved while it was away, with the back button.
       if (typeof url === "string" && url !== this.url) this.address(url);
     }
@@ -348,8 +364,9 @@ export function attach(
 
     // The page's socket closed. Wait for it to come back, unless it said goodbye.
     detach(socket, code) {
-      if (this.socket !== socket) return;
+      if (this.socket !== socket && this.joining !== socket) return;
       this.socket = null;
+      this.joining = null;
       if (code === 1000 || code === 1001 || socket.refused || linger <= 0) {
         this.end(socket.reason ?? "the page closed");
       } else {
@@ -361,6 +378,7 @@ export function attach(
     end(reason) {
       clearTimeout(this.expiry);
       this.socket = null; // So its socket closing later doesn't wait for a page.
+      this.joining = null;
       live.delete(this.id);
       try {
         this.ended?.();
@@ -450,7 +468,7 @@ export function attach(
         current.send({ session: current.id });
         if (typeof join.url === "string") current.url = join.url;
         try {
-          current.program = session(program, { flags: value, url: current.url, ports, log, send: (out) => current.send(out) });
+          current.program = session(program, { flags: value, url: current.url, ports, replay, log, send: (out) => current.send(out) });
           const ended = onSession?.({ ports: current.program.ports, flags: value, request });
           if (typeof ended === "function") current.ended = ended;
         } catch (error) {

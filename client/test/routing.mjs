@@ -181,7 +181,7 @@ if (onServer) {
   const first = socket();
   const firstHeard = heard(first);
   await opened(first);
-  first.send(JSON.stringify({ join: { protocol: 0, url: `${origin}/one` } }));
+  first.send(JSON.stringify({ join: { protocol: 1, url: `${origin}/one` } }));
   await until(() => firstHeard.some((message) => message.mount), "a session starts where the page says it is");
   const mount = firstHeard.find((message) => message.mount);
   check(mount.routing === true && mount.title === "Page /one", "its mount says it routes, with the title", { mount: { ...mount, mount: undefined } });
@@ -194,7 +194,7 @@ if (onServer) {
   const second = socket();
   const secondHeard = heard(second);
   await opened(second);
-  second.send(JSON.stringify({ join: { protocol: 0, session: id, seen, url: `${origin}/two` } }));
+  second.send(JSON.stringify({ join: { protocol: 1, session: id, seen, url: `${origin}/two` } }));
   await until(
     () => secondHeard.some((message) => message.patches && JSON.stringify(message.patches).includes("/two") && message.title === "Page /two"),
     "the resumed session hears where the page is now",
