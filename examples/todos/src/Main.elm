@@ -1,4 +1,4 @@
-port module Main exposing (main)
+port module Main exposing (Model, Msg, init, main, update, view)
 
 {-| A todo list. An ordinary Elm program: `view` returns Jorn elements,
 `update` returns effects, and the page starts it with `start` from

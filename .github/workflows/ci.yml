@@ -14,6 +14,15 @@ jobs:
       - run: npx elm-format --validate src tests examples client/test/elm/src server/test/elm/src
       - run: npx elm make --docs=docs.json
       - run: npx elm-test --fuzz 1000
+      - name: Todos example
+        run: $GITHUB_WORKSPACE/node_modules/.bin/elm-test --compiler $GITHUB_WORKSPACE/node_modules/.bin/elm
+        working-directory: examples/todos
+      - name: Chat example
+        run: $GITHUB_WORKSPACE/node_modules/.bin/elm-test --compiler $GITHUB_WORKSPACE/node_modules/.bin/elm
+        working-directory: examples/chat
+      - name: Site example
+        run: $GITHUB_WORKSPACE/node_modules/.bin/elm-test --compiler $GITHUB_WORKSPACE/node_modules/.bin/elm
+        working-directory: examples/site
 
   client:
     runs-on: ubuntu-latest

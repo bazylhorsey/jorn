@@ -1,7 +1,8 @@
 // Checks the example site (examples/site) that `jorn build` wrote: the files
 // it has, the hashes in its pages' URLs, and each page in jsdom, where the
 // app has to adopt the page's HTML without changing or replacing a single
-// node, then take over its links.
+// node, then take over its links. What each page holds, like its title and
+// the tags search engines read, is checked in Elm, in examples/site/tests.
 //
 // Usage: node client/test/site.mjs
 // Build first: cd examples/site && node ../../cli/jorn.mjs build
@@ -97,41 +98,6 @@ for (const page of pages) {
     `from "/jorn.js?v=${version("jorn.js")}"`,
   ]) {
     check(html.includes(ref), `${page.file} has ${ref}`, { html: html.slice(0, 400) });
-  }
-}
-
-// What search engines and link previews read: each page's own description,
-// canonical address and Open Graph tags, JSON-LD for posts, and noindex on
-// the page for missing addresses.
-for (const page of pages) {
-  const { document } = new JSDOM(read(page.file)).window;
-  const meta = (selector) => document.querySelector(`meta[${selector}]`)?.getAttribute("content");
-  const canonical = document.querySelector('link[rel="canonical"]')?.getAttribute("href");
-  if (page.file === "404.html") {
-    check(meta('name="robots"') === "noindex", "the 404 page says noindex");
-    check(canonical === undefined, "the 404 page has no canonical address", { canonical });
-    continue;
-  }
-  const post = page.at.startsWith("/posts/");
-  check(canonical === `https://example.com${page.at}`, `${page.file}'s canonical address is where it's served`, { canonical });
-  check(meta('property="og:url"') === canonical, `${page.file}'s og:url is its canonical address`);
-  check(meta('property="og:title"') === document.title, `${page.file}'s og:title is its title`);
-  check((meta('name="description"') ?? "").length > 20, `${page.file} has a description`);
-  check(meta('property="og:description"') === meta('name="description"'), `${page.file}'s og:description is its description`);
-  check(meta('property="og:type"') === (post ? "article" : "website"), `${page.file}'s og:type`);
-  const ld = document.querySelector('script[type="application/ld+json"]');
-  if (post) {
-    let data = {};
-    try {
-      data = JSON.parse(ld?.textContent);
-    } catch {
-      // Checked below.
-    }
-    check(data["@type"] === "BlogPosting", `${page.file} says it's a post in JSON-LD`, { ld: ld?.textContent });
-    check(data.headline === document.querySelector("h1")?.textContent, `${page.file}'s JSON-LD has its headline`);
-    check(data.url === canonical, `${page.file}'s JSON-LD has its address`);
-  } else {
-    check(ld === null, `${page.file} has no JSON-LD`);
   }
 }
 
