@@ -37,7 +37,7 @@ Statuses: **done** is available today. **partial** is available with a stated di
 
 | Feature | Status | Notes |
 |---|---|---|
-| `on` and `custom` | done | Options are static, so the client can decide `preventDefault` instantly without a round trip. |
+| `on` and `custom` | done | Options are static, so the client can decide `preventDefault` instantly without a round trip. An option only takes a handler, so one put around anything else doesn't compile. |
 | `onClick`, `onInput`, `onCheck`, `onSubmit` | done | |
 | Submitting a form with its fields | done | `Event.onSubmitFields`, and `Event.formFields` for other handlers. The page collects the fields, so it works the same in server mode. File inputs are left out. |
 | `preventDefault` and `stopPropagation` | done | Static, through `custom`, or decided per event with `advanced` in client mode. In server mode the answer would arrive too late, so only the static options apply. |

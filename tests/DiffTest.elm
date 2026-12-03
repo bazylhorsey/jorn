@@ -258,11 +258,15 @@ unit =
                     (Html.input [ Events.include [ "key" ] (Events.advanced "keydown" (Decode.map (\k -> { message = k, preventDefault = k == "Enter", stopPropagation = False }) Events.key)) ])
                     |> expectPatches
                         [ SetEvent [] "keydown" { preventDefault = False, stopPropagation = False, include = [ "key" ], debounce = 0, throttle = 0, advanced = True } ]
-        , test "an option around something that is not a handler is ignored" <|
+        , test "an option around something that is not a handler is ignored, though only a handler type-checks" <|
             \_ ->
+                let
+                    defaults =
+                        Vdom.defaultOptions
+                in
                 Jorn.Patch.diff
                     (Html.div [] [])
-                    (Html.div [ Events.preventDefault (Attr.id "x") ] [])
+                    (Html.div [ Vdom.Options { defaults | preventDefault = True } (Attr.id "x") ] [])
                     |> expectPatches [ SetAttribute [] "id" "x" ]
         , test "event helpers ask for exactly the fields they decode" <|
             \_ ->

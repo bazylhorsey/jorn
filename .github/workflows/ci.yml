@@ -29,6 +29,14 @@ jobs:
       - run: npx elm-format --validate src tests examples client/test/elm/src server/test/elm/src
       - run: npx elm make --docs=docs.json
       - run: npx elm-test --fuzz 1000
+      - name: An event option around anything but a handler doesn't compile
+        run: |
+          if out=$($GITHUB_WORKSPACE/node_modules/.bin/elm make src/MisplacedOption.elm --output=/dev/null 2>&1); then
+            echo "src/MisplacedOption.elm compiled, so an option can wrap an attribute that isn't a handler"
+            exit 1
+          fi
+          echo "$out" | grep -q "Event.Listener msg" || { echo "$out"; exit 1; }
+        working-directory: client/test/elm
       - name: Todos example
         run: $GITHUB_WORKSPACE/node_modules/.bin/elm-test --compiler $GITHUB_WORKSPACE/node_modules/.bin/elm
         working-directory: examples/todos

@@ -1,5 +1,5 @@
 module Jorn.Event exposing
-    ( on, custom, Options
+    ( on, custom, Options, Listener
     , advanced, Handler
     , onClick, onDoubleClick, onInput, onCheck, onSubmit, onSubmitFields
     , onMouseDown, onMouseUp, onMouseEnter, onMouseLeave, onMouseOver, onMouseOut
@@ -20,19 +20,20 @@ paths like `"target.value"`. In client mode the whole event is available and
 To decide `preventDefault` and `stopPropagation` for each event instead, in
 client mode, see `advanced`.
 
-An option is an attribute of the handler it applies to:
+An option wraps the handler it applies to:
 
-    form [ Event.onSubmit Submit ] [...]
+    Html.button [ Event.onClick Save ] [...]
 
-    form [ Event.preventDefault (Event.onSubmit Submit) ] [...]
+    Html.button [ Event.stopPropagation (Event.onClick Save) ] [...]
 
 Options on one handler merge, so an option set twice asks for both things. An
-option only reaches the handler it wraps.
+option only takes a handler (see `Listener`), so one put around anything else
+doesn't compile.
 
 
 # Handlers
 
-@docs on, custom, Options
+@docs on, custom, Options, Listener
 
 
 # Deciding per event
@@ -89,29 +90,75 @@ back: the last event is sent once the user pauses, and at least once per
 
 -}
 
-import Jorn.Attribute exposing (Attribute)
+import Jorn.Attribute exposing (Attr)
 import Jorn.Internal.Vdom as Vdom
 import Json.Decode as Decode exposing (Decoder)
 
 
-{-| How the client should treat an event before handing it to Elm.
+{-| How the client should treat an event before handing it to Elm: options
+from below, one or several joined with `<<`, as `custom` takes them.
 -}
 type alias Options msg =
-    Attribute msg -> Attribute msg
+    Listener msg -> Listener msg
+
+
+{-| A handler, as an option takes it. Every handler this module makes is an
+`Attr` of any kind, so it's a `Listener` where an option wants one, and an
+`Attribute` in an element's list. Nothing else is a `Listener`, so an option
+can't be put around something else by mistake:
+
+    Html.input [ Event.debounce 300 (Event.onInput Search) ]
+
+    Html.input [ Event.debounce 300 (Attribute.class "search") ] -- doesn't compile
+
+A function of your own that makes a handler can keep its kind open in its
+type, so options can wrap what it makes too:
+
+    onEnter : msg -> Attr listener msg
+    onEnter msg =
+        Event.custom "keydown"
+            (Event.include [ "key" ])
+            (Decode.field "key" Decode.string
+                |> Decode.andThen
+                    (\key ->
+                        if key == "Enter" then
+                            Decode.succeed msg
+
+                        else
+                            Decode.fail "not Enter"
+                    )
+            )
+
+If its type says `Attribute msg` instead, what it makes still goes in an
+element's list, but an option can't wrap it.
+
+To use an option only sometimes, choose between the handler with it and the
+handler without it. Choosing between the option and `identity` would make
+the handler a `Listener`, which an element's list doesn't take:
+
+    if model.live then
+        Event.onInput Search
+
+    else
+        Event.debounce 300 (Event.onInput Search)
+
+-}
+type alias Listener msg =
+    Attr Never msg
 
 
 {-| Handle an event with no options beyond the ones on the element.
 -}
-on : String -> Decoder msg -> Attribute msg
+on : String -> Decoder msg -> Attr listener msg
 on name decoder =
     Vdom.On name (Decode.map Vdom.handler decoder)
 
 
 {-| Handle an event with explicit options.
 -}
-custom : String -> Options msg -> Decoder msg -> Attribute msg
+custom : String -> Options msg -> Decoder msg -> Attr listener msg
 custom name options decoder =
-    options (on name decoder)
+    Vdom.retag (options (on name decoder))
 
 
 {-| Handle an event whose decoder decides, for each event, whether to call
@@ -141,7 +188,7 @@ and the message still arrives. As with `on`, a server component only gets
 the event fields its handler asks for with `include`.
 
 -}
-advanced : String -> Decoder (Handler msg) -> Attribute msg
+advanced : String -> Decoder (Handler msg) -> Attr listener msg
 advanced name decoder =
     Vdom.Options { defaultOptions | advanced = True } (Vdom.On name decoder)
 
@@ -157,35 +204,35 @@ type alias Handler msg =
 
 
 {-| -}
-onClick : msg -> Attribute msg
+onClick : msg -> Attr listener msg
 onClick msg =
     on "click" (Decode.succeed msg)
 
 
 {-| Fires on `dblclick`.
 -}
-onDoubleClick : msg -> Attribute msg
+onDoubleClick : msg -> Attr listener msg
 onDoubleClick msg =
     on "dblclick" (Decode.succeed msg)
 
 
 {-| Includes `target.value`.
 -}
-onInput : (String -> msg) -> Attribute msg
+onInput : (String -> msg) -> Attr listener msg
 onInput tagger =
     custom "input" (include [ "target.value" ]) (Decode.map tagger targetValue)
 
 
 {-| Fires on `change`. Includes `target.checked`.
 -}
-onCheck : (Bool -> msg) -> Attribute msg
+onCheck : (Bool -> msg) -> Attr listener msg
 onCheck tagger =
     custom "change" (include [ "target.checked" ]) (Decode.map tagger targetChecked)
 
 
 {-| Prevents the browser's default form submission.
 -}
-onSubmit : msg -> Attribute msg
+onSubmit : msg -> Attr listener msg
 onSubmit msg =
     custom "submit" preventDefault (Decode.succeed msg)
 
@@ -209,19 +256,19 @@ so this works the same for a server component, which can't read the form
 itself.
 
 -}
-onSubmitFields : (List ( String, String ) -> msg) -> Attribute msg
+onSubmitFields : (List ( String, String ) -> msg) -> Attr listener msg
 onSubmitFields tagger =
     custom "submit" (preventDefault << include [ "formFields" ]) (Decode.map tagger formFields)
 
 
 {-| -}
-onMouseDown : msg -> Attribute msg
+onMouseDown : msg -> Attr listener msg
 onMouseDown msg =
     on "mousedown" (Decode.succeed msg)
 
 
 {-| -}
-onMouseUp : msg -> Attribute msg
+onMouseUp : msg -> Attr listener msg
 onMouseUp msg =
     on "mouseup" (Decode.succeed msg)
 
@@ -229,7 +276,7 @@ onMouseUp msg =
 {-| Fires when the pointer moves onto the element. Unlike `onMouseOver`, it
 doesn't fire again for the element's children.
 -}
-onMouseEnter : msg -> Attribute msg
+onMouseEnter : msg -> Attr listener msg
 onMouseEnter msg =
     on "mouseenter" (Decode.succeed msg)
 
@@ -237,19 +284,19 @@ onMouseEnter msg =
 {-| Fires when the pointer leaves the element. Unlike `onMouseOut`, it doesn't
 fire for the element's children.
 -}
-onMouseLeave : msg -> Attribute msg
+onMouseLeave : msg -> Attr listener msg
 onMouseLeave msg =
     on "mouseleave" (Decode.succeed msg)
 
 
 {-| -}
-onMouseOver : msg -> Attribute msg
+onMouseOver : msg -> Attr listener msg
 onMouseOver msg =
     on "mouseover" (Decode.succeed msg)
 
 
 {-| -}
-onMouseOut : msg -> Attribute msg
+onMouseOut : msg -> Attr listener msg
 onMouseOut msg =
     on "mouseout" (Decode.succeed msg)
 
@@ -259,26 +306,26 @@ onMouseOut msg =
     Html.input [ Event.onKeydown KeyPressed ]
 
 -}
-onKeydown : (String -> msg) -> Attribute msg
+onKeydown : (String -> msg) -> Attr listener msg
 onKeydown =
     keyHandler "keydown"
 
 
 {-| Includes `key`.
 -}
-onKeyup : (String -> msg) -> Attribute msg
+onKeyup : (String -> msg) -> Attr listener msg
 onKeyup =
     keyHandler "keyup"
 
 
 {-| Includes `key`. Browsers have deprecated `keypress`; prefer `onKeydown`.
 -}
-onKeypress : (String -> msg) -> Attribute msg
+onKeypress : (String -> msg) -> Attr listener msg
 onKeypress =
     keyHandler "keypress"
 
 
-keyHandler : String -> (String -> msg) -> Attribute msg
+keyHandler : String -> (String -> msg) -> Attr listener msg
 keyHandler name tagger =
     custom name (include [ "key" ]) (Decode.map tagger key)
 
@@ -286,35 +333,35 @@ keyHandler name tagger =
 {-| Fires when a control's value is committed, for example when a text field
 loses focus or a `select` changes. Includes `target.value`.
 -}
-onChange : (String -> msg) -> Attribute msg
+onChange : (String -> msg) -> Attr listener msg
 onChange tagger =
     custom "change" (include [ "target.value" ]) (Decode.map tagger targetValue)
 
 
 {-| -}
-onFocus : msg -> Attribute msg
+onFocus : msg -> Attr listener msg
 onFocus msg =
     on "focus" (Decode.succeed msg)
 
 
 {-| -}
-onBlur : msg -> Attribute msg
+onBlur : msg -> Attr listener msg
 onBlur msg =
     on "blur" (Decode.succeed msg)
 
 
 {-| Call `preventDefault` on the event before it reaches Elm.
 -}
-preventDefault : Options msg
+preventDefault : Listener msg -> Attr listener msg
 preventDefault handler =
-    Vdom.Options { defaultOptions | preventDefault = True } handler
+    Vdom.Options { defaultOptions | preventDefault = True } (Vdom.retag handler)
 
 
 {-| Stop the event from bubbling past the element.
 -}
-stopPropagation : Options msg
+stopPropagation : Listener msg -> Attr listener msg
 stopPropagation handler =
-    Vdom.Options { defaultOptions | stopPropagation = True } handler
+    Vdom.Options { defaultOptions | stopPropagation = True } (Vdom.retag handler)
 
 
 {-| Send these event fields back to Elm, as dotted paths like `"target.value"`.
@@ -333,18 +380,18 @@ app that runs on a server, catch that early: `start` it in the page with
 only the fields they include there too.
 
 -}
-include : List String -> Options msg
+include : List String -> Listener msg -> Attr listener msg
 include paths handler =
-    Vdom.Options { defaultOptions | include = paths } handler
+    Vdom.Options { defaultOptions | include = paths } (Vdom.retag handler)
 
 
 {-| Wait until the events stop for this many milliseconds, then send only the
 last one. For search fields and anything else where only the final value
 matters.
 -}
-debounce : Int -> Options msg
+debounce : Int -> Listener msg -> Attr listener msg
 debounce milliseconds handler =
-    Vdom.Options { defaultOptions | debounce = milliseconds } handler
+    Vdom.Options { defaultOptions | debounce = milliseconds } (Vdom.retag handler)
 
 
 {-| Send at most one event per this many milliseconds. The first goes
@@ -352,9 +399,9 @@ straight away, and the latest of the ones that arrive in between goes at the
 end of the interval, so the last one is never lost. For scrolling, dragging
 and other streams of events.
 -}
-throttle : Int -> Options msg
+throttle : Int -> Listener msg -> Attr listener msg
 throttle milliseconds handler =
-    Vdom.Options { defaultOptions | throttle = milliseconds } handler
+    Vdom.Options { defaultOptions | throttle = milliseconds } (Vdom.retag handler)
 
 
 defaultOptions : Vdom.EventOptions
