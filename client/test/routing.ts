@@ -136,6 +136,14 @@ await until(() => document.title === "Page /items/7", "and the title follows", (
 const changes = Number(text("changes"));
 check(changes === 7, "onUrlChange for every change of address", { changes });
 
+// Two navigations from one update reach the page in the order they were made.
+click("twice");
+await until(() => text("path") === "/second", "the second of two pushUrls wins", () => ({ path: text("path") }));
+window.history.back();
+await until(() => text("path") === "/first", "the first is the entry before it", () => ({ path: text("path") }));
+window.history.back();
+await until(() => text("path") === "/items/7?sort=new", "and the one before that is where it started", () => ({ path: text("path") }));
+
 // load leaves the app.
 navigations.length = 0;
 click("load");
@@ -149,6 +157,27 @@ leftover.id = "leftover";
 leftover.href = "#after";
 $("app").appendChild(leftover);
 check(!click("leftover").defaultPrevented, "a stopped app doesn't take over links");
+
+// An app whose init navigates shows its first view, then moves, in order.
+{
+  const page = new JSDOM("<!doctype html><html><body><div id=app></div></body></html>", { url: `${origin}/old`, virtualConsole });
+  const container = page.window.document.getElementById("app");
+  const length = page.window.history.length;
+  const redirecting = onServer ? stream(container, "/socket") : start(Elm.RouterSpec, container);
+  await until(() => container.querySelector("#path")?.textContent === "/newer", "init's replaceUrl and pushUrl, after the first view", () => ({
+    html: container.innerHTML,
+    href: page.window.location.href,
+  }));
+  check(page.window.location.pathname === "/newer" && page.window.history.length === length + 1, "the address and history follow, in order", {
+    href: page.window.location.href,
+    length: page.window.history.length,
+  });
+  page.window.history.back();
+  await until(() => container.querySelector("#path")?.textContent === "/new", "replaceUrl took the first entry's place", () => ({ href: page.window.location.href }));
+  if ("close" in redirecting) redirecting.close();
+  else redirecting.shutdown();
+  page.window.close();
+}
 
 // Not every app routes: one made with Jorn.application leaves links alone,
 // and ignores the address the page sends it.
@@ -201,7 +230,7 @@ if (onServer) {
     "the resumed session hears where the page is now",
     () => ({ secondHeard }),
   );
-  check(!secondHeard.some((message) => message.session !== undefined), "and it's the same session", { secondHeard });
+  check(secondHeard.every((message) => message.session === undefined || message.session === id), "and it's the same session", { secondHeard });
   second.close(1000);
   await until(() => attached.sessions === 0, "every session ends");
 

@@ -58,7 +58,7 @@ Statuses: **done** is available today. **partial** is available with a stated di
 | Feature | Status | Notes |
 |---|---|---|
 | App runtime (`init`, `update`, `view` programs) | done | `Jorn.simple` and `Jorn.application`, started in the page with `start` from `jorn.js`. One diff per animation frame, however many messages arrive. |
-| Effects (`Effect.none`, `batch`, `map`, ...) | done | `Jorn.Effect`: Elm commands, focus and scrolling, paint timing, custom events and named client effects. Contexts come with #28. |
+| Effects (`Effect.none`, `batch`, `map`, ...) | done | `Jorn.Effect`: Elm commands, focus and scrolling, paint timing, custom events, and functions the page registers, with `client`, or with `call`, which sends `update` what the function gives back, on a server too. Contexts come with #28. |
 | Browser patcher (small JavaScript) | done | [client/jorn.ts](client/jorn.ts). Checked against [tests/Reference.elm](tests/Reference.elm)'s semantics with randomized diffs in `client/test/`. |
 | Server components in a page (`Jorn.ServerComponent.element`, `<jorn-server-component>`) | done | Connects while it's in the document, and keeps the connection when it moves. |
 | Server runtime over a websocket (Node, Bun, Deno) | partial | Node, in [server/jorn.ts](server/jorn.ts), with `stream` in the page. Pages reconnect to their sessions and catch up, heartbeats and limits keep the server healthy, and elm/http works on the server. Bun and Deno come after 1.0, with #23. |

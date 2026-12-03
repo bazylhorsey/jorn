@@ -29,7 +29,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, Server } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
-import type { FromPage, FromProgram, Ports, Program, Resumed, ToPage, ToProgram } from "../client/jorn.ts";
+import type { Answer, FromPage, FromProgram, Ports, Program, Resumed, ToPage, ToProgram } from "../client/jorn.ts";
 import { XMLHttpRequest } from "./http.ts";
 
 export { XMLHttpRequest };
@@ -211,8 +211,8 @@ export function session(
 
     /**
      * Pass on a message from the page: an event, word that it painted, a
-     * request for the whole view because it lost track, its new address, or
-     * a link someone clicked.
+     * request for the whole view because it lost track, its new address, a
+     * link someone clicked, or the answer to a call.
      */
     receive(received) {
       if (!running || received === null || typeof received !== "object") return;
@@ -222,9 +222,10 @@ export function session(
         const event = message.event as Extract<ToProgram, { event: unknown }>["event"];
         tell(Number.isInteger(message.seen) ? { event, seen: message.seen as number } : { event });
       } else if (message.painted === true) tell({ painted: true });
-      else if (message.remount === true) tell({ remount: true });
+      else if (message.remount === true) tell(Number.isInteger(message.seen) ? { remount: true, seen: message.seen as number } : { remount: true });
       else if (typeof message.url === "string") tell({ url: message.url });
       else if (typeof message.link === "string") tell({ link: message.link });
+      else if (Number.isInteger(message.call)) tell(answerOf(message));
     },
 
     /**
@@ -251,6 +252,14 @@ export function session(
       for (const resolve of resuming.splice(0)) resolve({ messages: [], remounted: false });
     },
   };
+}
+
+// An answer to a call, with only what an answer can hold.
+function answerOf(message: Record<string, unknown>): Answer {
+  const call = message.call as number;
+  if (message.missing === true) return { call, missing: true };
+  if (typeof message.error === "string") return { call, error: message.error };
+  return { call, value: message.value ?? null };
 }
 
 /** What `attach` is given. See `attach`. */
@@ -394,6 +403,9 @@ export function attach(
       this.joining = null;
       this.socket = socket;
       info(`Jorn: ${this.name} resumed${remounted ? ", too far behind to catch up, so it gets the whole view" : `, ${messages.length} messages behind`}`);
+      // The page holds its answers to calls until it knows its session is
+      // still here.
+      this.send({ session: this.id });
       for (const message of messages) this.send(message);
       // The page may have moved while it was away, with the back button.
       if (typeof url === "string" && url !== this.url) this.address(url);

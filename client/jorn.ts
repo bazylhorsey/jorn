@@ -89,7 +89,15 @@ export type Instruction =
   | { effect: "blur"; id: string }
   | { effect: "scroll-into-view"; id: string }
   | { effect: "event"; name: string; detail: unknown }
-  | { effect: "client"; name: string; payload: unknown };
+  | { effect: "client"; name: string; payload: unknown }
+  | { effect: "call"; id: number; name: string; payload: unknown };
+
+/**
+ * What became of an `Effect.call`, numbered like the call: what the function
+ * gave back, as JSON, the message of the error it threw or its promise
+ * rejected with, or no function by that name.
+ */
+export type Answer = { call: number; value: unknown } | { call: number; error: string } | { call: number; missing: true };
 
 /** How a program with URL routing changes the address. */
 export type Navigate = { push: string } | { replace: string } | { go: number } | { load: string } | { reload: boolean };
@@ -130,7 +138,8 @@ export type ToProgram =
   | { link: string }
   | { frame: true }
   | { painted: true }
-  | { remount: true }
+  | { remount: true; seen?: number }
+  | Answer
   | { html: true }
   | { keep: number }
   | { resume: number }
@@ -144,7 +153,8 @@ export type FromPage =
   | { join: Join }
   | { event: Incoming; seen: number }
   | { painted: true }
-  | { remount: true }
+  | { remount: true; seen: number }
+  | Answer
   | { url: string }
   | { link: string }
   | { ping: true };
@@ -172,11 +182,12 @@ export type Ports = Record<string, Port>;
 export type Program = { init(options?: { flags?: unknown }): { ports?: Ports } };
 
 /**
- * A function the program can call by name with `Effect.client`. `payload`
- * is the JSON value the program sent.
+ * A function the program can call by name with `Effect.client` or
+ * `Effect.call`. `payload` is the JSON value the program sent. What it
+ * returns, or what its promise resolves to, is the answer to `Effect.call`.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
-export type ClientEffect = (payload: any, context: { container: Element }) => void;
+export type ClientEffect = (payload: any, context: { container: Element }) => unknown;
 
 /** The patcher `connect` gives back for a container. */
 export type Patcher = {
@@ -213,7 +224,10 @@ const properties = (el: Element) => el as unknown as Properties;
  * Whatever it holds before the first mount, like server-rendered HTML, is
  * adopted: kept where it fits the view and replaced where it doesn't.
  *
- * `effects` holds the functions Elm can call by name with `Effect.client`.
+ * `effects` holds the functions Elm can call by name with `Effect.client`
+ * and `Effect.call`. `answer` takes the answers to `Effect.call`, for the
+ * program: without it, those functions still run, and their answers are
+ * dropped.
  *
  * `decide` is for hosts whose program runs in the same page. A handler made
  * with `Event.advanced` decides `preventDefault` and `stopPropagation` for
@@ -228,11 +242,13 @@ export function connect(
     decide,
     raw = false,
     effects = {},
+    answer = () => {},
   }: {
     send: (event: Incoming) => void;
     decide?: (event: Incoming) => Decision | null | undefined;
     raw?: boolean;
     effects?: Record<string, ClientEffect>;
+    answer?: (answer: Answer) => void;
   },
 ): Patcher {
   if (!container || container.nodeType !== 1) {
@@ -786,6 +802,22 @@ export function connect(
         else console.warn(`Jorn: no client effect called ${JSON.stringify(instruction.name)}`);
         break;
       }
+      case "call": {
+        // It runs now, right after the patches, and its answer goes back
+        // once it's ready, never before `run` returns. It goes as JSON, so a
+        // program on a server gets the same.
+        const { id, name, payload } = instruction;
+        const effect = Object.hasOwn(effects, name) ? effects[name] : undefined;
+        if (typeof effect === "function") {
+          new Promise((resolve) => resolve(effect(payload, { container }))).then(
+            (value) => answer(returned(id, name, value)),
+            (error) => answer({ call: id, error: messageOf(error) }),
+          );
+        } else {
+          queueMicrotask(() => answer({ call: id, missing: true }));
+        }
+        break;
+      }
       default:
         throw new Error(`Jorn: unknown effect ${JSON.stringify((instruction as { effect: unknown }).effect)}`);
     }
@@ -852,7 +884,7 @@ export function connect(
  *
  *   const app = start(Elm.Main, document.getElementById("app"), {
  *     flags,                                   // whatever your init expects
- *     effects: { copy: (text) => ... },        // for Effect.client
+ *     effects: { copy: (text) => ... },        // for Effect.client and Effect.call
  *   });
  *   app.ports.notify.send("Saved");            // the program's own ports
  *   app.shutdown();                            // stop and empty the container
@@ -902,7 +934,13 @@ export function start(
   // The last message from the program that's on the page. Events say which
   // view they came from, so they reach the handlers the page showed.
   let seen = 0;
-  const jorn = connect(container, { send: (event) => tell({ event, seen }), decide, raw: true, effects });
+  const jorn = connect(container, {
+    send: (event) => tell({ event, seen }),
+    decide,
+    raw: true,
+    effects,
+    answer: (answer) => running && tell(answer),
+  });
   const view = container.ownerDocument.defaultView;
   const routes = router(container, (message) => running && tell(message));
   // One render per animation frame, however many messages arrive before it.
@@ -953,7 +991,7 @@ export function start(
  *
  *   const app = stream(document.getElementById("app"), "/app", {
  *     flags,                                   // sent to the server, untrusted there
- *     effects: { copy: (text) => ... },        // for Effect.client
+ *     effects: { copy: (text) => ... },        // for Effect.client and Effect.call
  *   });
  *   app.close();                               // disconnect and empty the container
  *
@@ -999,11 +1037,41 @@ export function stream(
   let pulse: ReturnType<typeof setInterval> | undefined;
   let heard = true;
   let pinged = false;
+  let joined = false; // The server said whose session this socket is.
+
+  // Answers to Effect.call go only to the session that asked. Each call gets
+  // a number of the page's own, so an answer for a session that's gone can't
+  // be taken for a new session's call with the same number. An answer that's
+  // ready while the page is away waits, and goes once the server says this
+  // socket is its session's again.
+  let calls = 0;
+  const asked = new Map<number, { session: string | null; call: number }>();
+  let held: Answer[] = [];
 
   const post = (message: FromPage) => {
     if (running && socket?.readyState === socket?.OPEN) socket?.send(JSON.stringify(message));
   };
-  const jorn = connect(container, { send: (event) => post({ event, seen }), effects });
+  const jorn = connect(container, { send: (event) => post({ event, seen }), effects, answer });
+  function answer(reply: Answer) {
+    const call = asked.get(reply.call);
+    asked.delete(reply.call);
+    if (!running || !call || call.session !== session) return;
+    const back = { ...reply, call: call.call } as Answer;
+    if (joined && socket?.readyState === socket?.OPEN) post(back);
+    else held.push(back);
+  }
+
+  // The calls in a message the page is about to apply get its numbers.
+  function numberCalls(instructions: Instruction[]) {
+    const numbers: number[] = [];
+    for (const instruction of instructions) {
+      if (instruction.effect !== "call") continue;
+      asked.set(++calls, { session, call: instruction.id });
+      instruction.id = calls;
+      numbers.push(calls);
+    }
+    return numbers;
+  }
   const routes = router(container, post);
 
   // For CSS: connecting, open, reconnecting or closed.
@@ -1011,6 +1079,7 @@ export function stream(
 
   function open() {
     status(attempt ? "reconnecting" : "connecting");
+    joined = false;
     const current = (socket = new Socket(address.href));
     current.addEventListener("open", () => {
       post({
@@ -1068,9 +1137,15 @@ export function stream(
 
   function receive(message: ToPage) {
     if ("session" in message) {
-      // A new session: whatever came before is someone else's.
-      if (message.session !== session) seen = 0;
+      // A new session: whatever came before is someone else's. The same one
+      // again: the answers that waited can go.
+      if (message.session !== session) {
+        seen = 0;
+        held = [];
+      }
       session = message.session;
+      joined = true;
+      for (const waiting of held.splice(0)) post(waiting);
       return;
     }
     if ("seq" in message && Number.isInteger(message.seq)) {
@@ -1079,13 +1154,16 @@ export function stream(
     }
     if ("mount" in message) lost = false;
     else if (lost) return;
+    const numbers = "patches" in message ? numberCalls(message.instructions ?? []) : [];
     try {
       draw(jorn, routes, message, () => post({ painted: true }));
     } catch (error) {
-      // The page and the server disagree about what's on screen.
+      // The page and the server disagree about what's on screen. The program
+      // sends the whole view, and the calls from this message on again.
       console.warn(`Jorn: ${(error as Error).message}. Asking the server for the whole view.`);
+      for (const skipped of numbers) asked.delete(skipped);
       lost = true;
-      post({ remount: true });
+      post({ remount: true, seen });
     }
   }
 
@@ -1094,6 +1172,7 @@ export function stream(
   function drop(dead: WebSocket, why: string) {
     if (!running || dead !== socket) return;
     socket = null;
+    joined = false;
     clearInterval(pulse);
     try {
       dead.close();
@@ -1138,7 +1217,7 @@ export function stream(
  * Each one streams the component at its `route` into itself while it's in
  * the document, sending its `flags` attribute (JSON) and `csrf-token`
  * attribute when it connects. Moving it keeps the connection. `effects` are
- * the functions every component's `Effect.client` can call.
+ * the functions every component's `Effect.client` and `Effect.call` can call.
  *
  * Changing `route`, `flags` or `csrf-token` reconnects, which starts a new
  * session. Only the first call defines the element, so call it before
@@ -1363,6 +1442,30 @@ function isTextOrElement(node: ChildNode) {
 
 function isBlank(node: ChildNode) {
   return isTextNode(node) && !/[^ \t\n\f\r]/.test(node.data);
+}
+
+// What a call gave back, as the program will see it: what JSON.stringify
+// makes of it, which is null for undefined.
+function returned(id: number, name: string, value: unknown): Answer {
+  try {
+    const json = JSON.stringify(value);
+    return { call: id, value: json === undefined ? null : JSON.parse(json) };
+  } catch (error) {
+    return { call: id, error: `what ${name} gave back can't be sent as JSON: ${messageOf(error)}` };
+  }
+}
+
+// An error's message, from any realm, or whatever was thrown, as text.
+function messageOf(error: unknown): string {
+  if (typeof error === "string") return error;
+  if (error !== null && typeof error === "object" && typeof (error as { message?: unknown }).message === "string") {
+    return (error as { message: string }).message;
+  }
+  try {
+    return JSON.stringify(error) ?? String(error);
+  } catch {
+    return String(error);
+  }
 }
 
 // Nothing a view sets runs JavaScript, whoever built it: the program leaves

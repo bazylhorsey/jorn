@@ -4,7 +4,7 @@ module Jorn.Effect exposing
     , fromCmd
     , focus, blur, scrollIntoView
     , beforePaint, afterPaint
-    , event, client
+    , event, client, call, CallError(..)
     )
 
 {-| Effects as values. `update` returns a description of what should happen,
@@ -27,10 +27,10 @@ effect:
 
   - **Elm commands**, through `fromCmd`. HTTP, time, random and the rest of
     the platform run in the Elm program, wherever it runs.
-  - **Patcher instructions**: `focus`, `blur`, `scrollIntoView`, `event` and
-    `client`. They go to `jorn.js` with the next batch of patches and
-    run right after the patches are applied, so they can refer to elements the
-    same update created.
+  - **Patcher instructions**: `focus`, `blur`, `scrollIntoView`, `event`,
+    `client` and `call`. They go to `jorn.js` with the next batch of patches
+    and run right after the patches are applied, so they can refer to elements
+    the same update created.
   - **Paint timing**: `beforePaint` and `afterPaint` send your `update` a
     message around the next render.
 
@@ -69,11 +69,12 @@ Each takes an element's `id`.
 
 # Talking to the page
 
-@docs event, client
+@docs event, client, call, CallError
 
 -}
 
 import Jorn.Internal.Effect as Internal exposing (Item(..))
+import Json.Decode as Decode exposing (Decoder)
 import Json.Encode as Encode exposing (Value)
 
 
@@ -174,13 +175,78 @@ event name detail =
       effects: { copy: (text) => navigator.clipboard.writeText(text) },
     });
 
-This is how to reach browser APIs that Elm doesn't cover. To get a result
-back, have the function send it into one of your own ports.
+This is how to reach browser APIs that Elm doesn't cover. Nothing comes
+back: to get a result, use `call`.
 
 -}
 client : String -> Value -> Effect msg
 client name payload =
     instruction "client" [ ( "name", Encode.string name ), ( "payload", payload ) ]
+
+
+{-| Run a function the page registered, like `client`, and send `update` what
+it gives back, decoded: what it returns, or what its promise resolves to.
+
+    -- Elm
+    Effect.call "readClipboard" Encode.null Decode.string GotClipboard
+
+    // JavaScript
+    start(Elm.Main, container, {
+      effects: { readClipboard: () => navigator.clipboard.readText() },
+    });
+
+It runs right after the patches it comes with, like `client`, so it can
+measure an element the same update made. What it gives back reaches `update`
+as JSON, the way `JSON.stringify` writes it: `undefined` is `null`, and a
+`Date` is its ISO string. Anything that goes wrong is an `Err` you can
+handle: no function by that name, an error it throws or a promise that
+rejects, or a value your decoder doesn't accept.
+
+It works the same in server mode: the page runs the function and sends the
+answer back. An answer that's ready while the connection is down waits for
+the page to reconnect to its session, and a call in patches the page never
+applied is sent again with the whole view, so every call is answered once,
+unless the session ends first.
+
+-}
+call : String -> Value -> Decoder a -> (Result CallError a -> msg) -> Effect msg
+call name payload decoder toMsg =
+    Internal.Effect [ Call name payload (\answer -> toMsg (outcome decoder answer)) ]
+
+
+{-| Why a `call` gave no value.
+
+  - `NotRegistered`: the page has no function by that name.
+  - `Failed`: the function threw, or its promise rejected. This is the
+    error's message.
+  - `BadValue`: what it gave back didn't decode.
+
+-}
+type CallError
+    = NotRegistered
+    | Failed String
+    | BadValue Decode.Error
+
+
+{-| The page's answer to a call: `{ "missing": true }`, `{ "error": "..." }`,
+or `{ "value": ... }`, where a missing `value` means `null`.
+-}
+outcome : Decoder a -> Value -> Result CallError a
+outcome decoder answer =
+    let
+        decodeWith value =
+            Decode.decodeValue decoder value |> Result.mapError BadValue
+    in
+    Decode.decodeValue
+        (Decode.oneOf
+            [ Decode.field "missing" (Decode.succeed (Err NotRegistered))
+            , Decode.field "error" (Decode.map (Err << Failed) Decode.string)
+            , Decode.field "value" (Decode.map decodeWith Decode.value)
+            , Decode.succeed (decodeWith Encode.null)
+            ]
+        )
+        answer
+        |> Result.withDefault (decodeWith Encode.null)
 
 
 instruction : String -> List ( String, Value ) -> Effect msg

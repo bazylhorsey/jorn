@@ -5,6 +5,7 @@ import Jorn.Effect as Effect
 import Jorn.Internal.Effect as Internal exposing (Item(..))
 import Jorn.Internal.Navigation exposing (Key(..))
 import Jorn.Navigation as Navigation
+import Json.Decode as Decode
 import Json.Encode as Encode
 import Test exposing (Test, describe, test)
 
@@ -21,6 +22,9 @@ describeItems (Internal.Effect items) =
 
                 Client instruction ->
                     Encode.encode 0 instruction
+
+                Call name payload _ ->
+                    "call " ++ name ++ " " ++ Encode.encode 0 payload
 
                 Navigate instruction ->
                     "navigate " ++ Encode.encode 0 instruction
@@ -88,4 +92,46 @@ suite =
                         , """navigate {"reload":false}"""
                         , """navigate {"reload":true}"""
                         ]
+        , test "a call carries its name and payload, and its number comes later" <|
+            \_ ->
+                Effect.batch [ Effect.call "measure" (Encode.string "chart") Decode.int identity, Effect.focus "a" ]
+                    |> describeItems
+                    |> Expect.equal [ """call measure "chart\"""", """{"effect":"focus","id":"a"}""" ]
+        , test "the page's answer to a call becomes a message, through map" <|
+            \_ ->
+                case Effect.map (Result.map ((*) 2)) (Effect.call "measure" Encode.null width identity) of
+                    Internal.Effect [ Call _ _ toMsg ] ->
+                        [ """{"call":1,"value":{"width":3}}"""
+                        , """{"call":1,"value":null}"""
+                        , """{"call":1}"""
+                        , """{"call":1,"value":"wide"}"""
+                        , """{"call":1,"error":"Permission denied"}"""
+                        , """{"call":1,"missing":true}"""
+                        ]
+                            |> List.map (Decode.decodeString Decode.value >> Result.map (toMsg >> describeResult) >> Result.withDefault "not JSON")
+                            |> Expect.equal [ "ok 6", "ok 0", "ok 0", "bad value", "failed: Permission denied", "not registered" ]
+
+                    _ ->
+                        Expect.fail "expected one call"
         ]
+
+
+width : Decode.Decoder Int
+width =
+    Decode.oneOf [ Decode.field "width" Decode.int, Decode.null 0 ]
+
+
+describeResult : Result Effect.CallError Int -> String
+describeResult result =
+    case result of
+        Ok value ->
+            "ok " ++ String.fromInt value
+
+        Err Effect.NotRegistered ->
+            "not registered"
+
+        Err (Effect.Failed message) ->
+            "failed: " ++ message
+
+        Err (Effect.BadValue _) ->
+            "bad value"
