@@ -136,6 +136,7 @@ jorn.patch(patches); // after every update, with the output of Jorn.Patch.encode
 - Events the browser fires because of a patch, like the `blur` Chrome sends when a patch removes the focused element, aren't reported. They aren't the user's doing.
 - `value`, `checked` and `selected` attributes are mirrored onto the live properties, so updates still show after a user has typed or clicked. `value` is only written when it changed, so the caret stays put.
 - Updates that arrive late, after the user has typed or clicked further, don't overwrite what's on screen: an update matching a value the user already reported is treated as an echo. Anything else, like clearing a field after a submit, is applied.
+- Nothing it's sent runs JavaScript. It skips `on...` attributes and the `innerHTML` and `outerHTML` properties, empties `javascript:` and `data:text/html` URLs, and creates each `script` element a view adds already marked as started, so it never runs. Those are the rules Elm applies before sending, and [PROTOCOL.md](../PROTOCOL.md#nodes) lists them. Scripts in the page's own HTML run as usual.
 
 ## Tests
 

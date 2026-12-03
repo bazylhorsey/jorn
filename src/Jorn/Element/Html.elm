@@ -603,7 +603,12 @@ noscript =
     element "noscript"
 
 
-{-| -}
+{-| A script element. One the page adds from a view never runs, whatever it
+holds, as with elm/html, so no view can run JavaScript. In HTML, from
+`Element.toDocumentString`, `jorn build` or `render`, the browser runs it as it
+runs any script in a page, and an app that starts over that HTML keeps it.
+That's how a page loads its app.
+-}
 script : List (Attribute msg) -> List (Element msg) -> Element msg
 script =
     element "script"

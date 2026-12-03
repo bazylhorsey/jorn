@@ -482,7 +482,9 @@ feSpotLight =
     namespaced namespace "feSpotLight"
 
 
-{-| -}
+{-| Like `Jorn.Element.Html.script`: one the page adds from a view never runs,
+and one in a page's HTML does.
+-}
 script : List (Attribute msg) -> List (Element msg) -> Element msg
 script =
     namespaced namespace "script"

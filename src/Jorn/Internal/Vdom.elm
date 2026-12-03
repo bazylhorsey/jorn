@@ -124,6 +124,18 @@ defaultOptions =
 {-| An element's attribute list folded into lookup tables. Later entries win,
 except `class` and `style`, which accumulate: classes joined by spaces, like
 elm/html, and style declarations joined by semicolons.
+
+Nothing here runs JavaScript, as with elm/html. Attributes named `on...` are
+left out, and so are the `innerHTML` and `outerHTML` properties. A
+`javascript:` or `data:text/html` URL in an attribute or property that takes a
+URL becomes `""`, and so does an SVG animation's value that would set one, or
+that would animate an `on...` attribute. Everything reads attributes through
+here, so HTML strings, the diff, the wire and event routing all agree. The
+client applies the same rules to what it's sent.
+
+Properties named `on...` stay: a property is JSON, which can't be a function,
+and a custom element's property can start with those letters.
+
 -}
 type alias Facts msg =
     { attrs : Dict String String
@@ -151,10 +163,18 @@ addFact attribute acc =
             { acc | attrs = Dict.update "style" (accumulate "; " value) acc.attrs }
 
         Attr name value ->
-            { acc | attrs = Dict.insert name value acc.attrs }
+            if isHandlerName name then
+                acc
+
+            else
+                { acc | attrs = Dict.insert name (safeAttribute name value) acc.attrs }
 
         Prop name value ->
-            { acc | props = Dict.insert name value acc.props }
+            if name == "innerHTML" || name == "outerHTML" then
+                acc
+
+            else
+                { acc | props = Dict.insert name (safeProperty name value) acc.props }
 
         On name decoder ->
             { acc | events = Dict.insert name ( options, decoder ) acc.events }
@@ -164,6 +184,103 @@ addFact attribute acc =
 
         NoAttribute ->
             acc
+
+
+{-| `onclick` and the rest hold JavaScript to run, and so will any handler a
+browser adds later.
+-}
+isHandlerName : String -> Bool
+isHandlerName name =
+    String.toLower (String.left 2 name) == "on"
+
+
+{-| Attributes that take a URL the browser can follow or load, and the SVG
+animation attributes `from`, `to` and `by`, which can set one.
+-}
+urlNames : Set String
+urlNames =
+    Set.fromList
+        [ "action", "background", "by", "cite", "codebase", "data", "dynsrc", "formaction", "from", "href", "icon", "longdesc", "lowsrc", "manifest", "ping", "poster", "src", "to", "xlink:href" ]
+
+
+safeAttribute : String -> String -> String
+safeAttribute name value =
+    if runsScript (String.toLower name) value then
+        ""
+
+    else
+        value
+
+
+{-| Whether an attribute's value would run script, by the attribute's
+lowercased name. An SVG animation's `values` is a list of values separated by
+semicolons, any of which it can set.
+-}
+runsScript : String -> String -> Bool
+runsScript name value =
+    case name of
+        "values" ->
+            List.any isScriptUrl (String.split ";" value)
+
+        "attributename" ->
+            isHandlerName (String.trim value)
+
+        _ ->
+            Set.member name urlNames && isScriptUrl value
+
+
+{-| Elements have properties for the URL attributes, like an `a`'s `href`.
+-}
+safeProperty : String -> Value -> Value
+safeProperty name value =
+    if Set.member (String.toLower name) urlNames then
+        case Json.Decode.decodeValue Json.Decode.string value of
+            Ok url ->
+                if isScriptUrl url then
+                    Encode.string ""
+
+                else
+                    value
+
+            Err _ ->
+                value
+
+    else
+        value
+
+
+{-| A URL that runs script where it's followed. Browsers ignore control
+characters and case in a URL's scheme, so this does too, and spaces with them.
+-}
+isScriptUrl : String -> Bool
+isScriptUrl url =
+    let
+        scheme =
+            String.toLower (schemeOf url "")
+    in
+    String.startsWith "javascript:" scheme || String.startsWith "data:text/html" scheme
+
+
+{-| The first 15 characters of a URL that aren't spaces or control
+characters, which is enough to tell its scheme, without reading the rest of a
+long one.
+-}
+schemeOf : String -> String -> String
+schemeOf rest kept =
+    if String.length kept >= 15 then
+        kept
+
+    else
+        case String.uncons rest of
+            Just ( char, more ) ->
+                if Char.toCode char <= 0x20 then
+                    schemeOf more kept
+
+                else
+                    schemeOf more (kept ++ String.fromChar char)
+
+            Nothing ->
+                kept
 
 
 {-| Split an attribute into the options wrapped around it and the attribute

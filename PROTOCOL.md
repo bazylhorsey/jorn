@@ -37,6 +37,12 @@ The client sets `html` as the element's `innerHTML`, without checking it. Its co
 
 `namespace` is `""` for HTML. `attrs` are strings set with `setAttribute`. `props` are JSON values assigned to the DOM object; the client ignores the names `__proto__`, `constructor` and `prototype`, so a property can't change what kind of object an element is. `events` tell the client which listeners to install and how; the handlers themselves never leave Elm. An event's options can also have `debounce` and `throttle`, in milliseconds, and `"advanced": true`, all of which are left out when they're not used (below).
 
+**Nothing runs script.** Elm leaves out what would run JavaScript before it sends a node or a patch, and the client applies the same rules to whatever it's sent, so a host that builds them some other way gets them too:
+
+- An attribute whose name starts with `on`, in any case, isn't set, and neither are the `innerHTML` and `outerHTML` properties. `html` on a raw element is the one way to send unchecked HTML.
+- A `javascript:` or `data:text/html` URL becomes `""` in an attribute or property that takes a URL: `action`, `background`, `cite`, `codebase`, `data`, `dynsrc`, `formaction`, `href`, `icon`, `longdesc`, `lowsrc`, `manifest`, `ping`, `poster`, `src` and `xlink:href`, matched without case, and an SVG animation's `from`, `to` and `by`. A URL's scheme is read the way browsers read it, ignoring case, spaces and control characters. In `values`, a list separated by semicolons, any such URL empties the whole list, and an `attributeName` that names an `on...` attribute becomes `""`.
+- A `script` element the client creates, HTML or SVG, is marked as already started, so it never runs, even when its text or `src` changes later. Scripts already in the page's HTML are adopted as they are.
+
 ## Mounting over existing HTML
 
 A `mount` doesn't throw away what the container holds. Server-rendered HTML, a page from `jorn build`, or the view from an earlier mount is adopted: the client walks the node and the DOM together, keeps every DOM node that fits, and makes the rest match, so the result is exactly what building the node from scratch would give. Kept nodes keep their focus, selection and scroll position.

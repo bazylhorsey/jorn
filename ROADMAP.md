@@ -25,6 +25,7 @@ Statuses: **done** is available today. **partial** is available with a stated di
 | Feature | Status | Notes |
 |---|---|---|
 | Any attribute (`attribute`) and any property (`property`) | done | |
+| Nothing a view sets runs JavaScript | done | As in elm/html: `on...` attributes and the `innerHTML` and `outerHTML` properties are left out, and `javascript:` and `data:text/html` URLs become `""`, in Elm, so HTML strings, the diff and the wire agree, and again in the patcher. A `script` a view adds never runs. `Element.unsafeRawHtml` is the one way to put unchecked HTML on the page. |
 | `class` and `classes` | done | Multiple `class` attributes on one element accumulate, and so do `style` attributes. |
 | `id`, `href`, `type_`, `name`, `placeholder`, `for` | done | |
 | `value`, `checked`, `disabled` | done | Encoded so server-rendered HTML and the live DOM agree. |

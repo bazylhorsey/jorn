@@ -213,7 +213,9 @@ closing tag. A fragment as the whole of a view renders the way it mounts (see
 
 Handlers don't appear, and neither do properties, which HTML can't express,
 except `defaultValue`, `defaultChecked` and `defaultSelected`, which the
-browser reflects into the `value`, `checked` and `selected` attributes. A
+browser reflects into the `value`, `checked` and `selected` attributes.
+Attributes that would run JavaScript are left out or emptied, as on the page
+(see `Jorn.Attribute`). A
 `textarea`'s `value` is written as its content, where HTML keeps it, rather
 than as an attribute.
 
