@@ -27,7 +27,6 @@
 
 import { randomUUID } from "node:crypto";
 import { WebSocketServer } from "ws";
-import { toHtml } from "./html.js";
 import { XMLHttpRequest } from "./http.js";
 
 export { XMLHttpRequest };
@@ -47,6 +46,9 @@ const FRAME_MS = 16;
  * app starts in the page, with `start` or `stream`, it adopts this HTML:
  * every node that fits the view is kept, and only what differs is changed.
  *
+ * The HTML comes from the program itself, written by `Element.toString`, so
+ * it's exactly what the app's own tests and `Jorn.Static` see.
+ *
  * Give it the same `flags` and `url` the app will start with in the page, so
  * its first view there is the same. For a client app, the page has to pass
  * those flags to `start`, for example from JSON in a
@@ -61,31 +63,40 @@ const FRAME_MS = 16;
  * @param {{ flags?: unknown, url?: string, ports?: { toJorn?: string, fromJorn?: string }, timeout?: number, log?: Pick<Console, "warn"> }} options
  * @returns {Promise<{ html: string, title?: string }>}
  */
-export function render(program, { flags, url, ports, timeout = 5000, log = console } = {}) {
+export function render(program, { flags, url, ports = {}, timeout = 5000, log = console } = {}) {
   return new Promise((resolve, reject) => {
-    let running = null;
+    const { toJorn = "toJorn", fromJorn = "fromJorn" } = ports;
+    let out = null;
+    let into = null;
     let done = false;
     const finish = (settle) => {
       if (done) return;
       done = true;
       clearTimeout(timer);
-      running?.close();
+      out?.unsubscribe(listen);
+      into?.send({ shutdown: true });
       settle();
     };
     const timer = setTimeout(() => finish(() => reject(new Error(`Jorn: the program had no view within ${timeout} ms`))), timeout);
+    function listen(message) {
+      if (message.error) log.warn(`Jorn: ${message.error}`);
+      if (typeof message.html !== "string") return;
+      const title = typeof message.title === "string" ? { title: message.title } : {};
+      finish(() => resolve({ html: message.html, ...title }));
+    }
     try {
-      running = session(program, {
-        flags,
-        url,
-        ports,
-        log,
-        send(message) {
-          if (!message.mount) return;
-          const title = typeof message.title === "string" ? { title: message.title } : {};
-          finish(() => resolve({ html: toHtml(message.mount), ...title }));
-        },
-      });
-      if (done) running.close();
+      globalThis.XMLHttpRequest ??= XMLHttpRequest;
+      const app = program.init(flags === undefined ? {} : { flags });
+      out = app.ports?.[toJorn];
+      into = app.ports?.[fromJorn];
+      if (!out?.subscribe || !into?.send) {
+        out = into = null;
+        throw new TypeError(`Jorn: render needs a program with ports called ${toJorn} and ${fromJorn}`);
+      }
+      out.subscribe(listen);
+      // An app with URL routing starts once it knows where the page is.
+      if (typeof url === "string") into.send({ url });
+      into.send({ html: true });
     } catch (error) {
       finish(() => reject(error));
     }
