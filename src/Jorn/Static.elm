@@ -45,7 +45,9 @@ also be any view of your own.
 `"/about"`, copies and compiles the assets, and copies `client/jorn.js` to
 `/jorn.js`. Scripts and stylesheets that pages refer to from the site's root,
 like `"/main.js"`, get a hash of their contents added to their URL, so a
-returning visitor never gets new HTML with an old script.
+returning visitor never gets new HTML with an old script. That happens in
+`src` and `href` attributes and in quoted paths in inline scripts and
+styles, on the view before it becomes HTML. Raw HTML is left as it is.
 
 A page's HTML is what someone sees before the app's script has loaded, and
 what search engines and link previews read. Each page's function gets the
@@ -78,11 +80,14 @@ before the script loaded stays too.
 
 -}
 
+import Dict exposing (Dict)
 import Jorn.Effect exposing (Effect)
 import Jorn.Element exposing (Element)
 import Jorn.Internal.Navigation as Internal
+import Jorn.Internal.Static as Build exposing (Stamp)
 import Jorn.Internal.Vdom as Vdom
 import Jorn.Navigation as Navigation
+import Json.Decode as Decode
 import Json.Encode as Encode exposing (Value)
 import Url exposing (Url)
 
@@ -90,7 +95,7 @@ import Url exposing (Url)
 {-| A site, ready to be the `main` that `jorn build` runs.
 -}
 type alias Program =
-    Platform.Program () () Never
+    Platform.Program Value () Never
 
 
 {-| Describe a site. `url` is where its root will be served, like
@@ -115,14 +120,50 @@ site :
     -> Program
 site toJorn config =
     Platform.worker
-        { init = \_ -> ( (), toJorn (encode config) )
+        { init = \flags -> ( (), toJorn (answer config flags) )
         , update = \_ model -> ( model, Cmd.none )
         , subscriptions = \_ -> Sub.none
         }
 
 
-encode : { url : String, pages : List Page, assets : List Asset } -> Value
-encode config =
+{-| `jorn build` runs the site twice. The first time it gets the site's
+files, each path checked and turned into the names of the folders and file
+it's written to. The second time it gets the hashes of the files it wrote,
+and then the pages, with the hashes in their URLs.
+-}
+answer : { url : String, pages : List Page, assets : List Asset } -> Value -> Value
+answer config flags =
+    case checkSite config of
+        Err text ->
+            Encode.object [ ( "error", Encode.string text ) ]
+
+        Ok checked ->
+            case Decode.decodeValue (Decode.field "hashes" (Decode.dict Decode.string)) flags of
+                Ok hashes ->
+                    encodePages checked hashes
+
+                Err _ ->
+                    encodeSite checked
+
+
+type alias Checked =
+    { root : String
+    , base : String
+    , pages : List CheckedPage
+    , assets : List Value
+    }
+
+
+type alias CheckedPage =
+    { path : String
+    , url : Url
+    , file : List String
+    , render : Url -> Stamp -> ( String, List String )
+    }
+
+
+checkSite : { url : String, pages : List Page, assets : List Asset } -> Result String Checked
+checkSite config =
     let
         root =
             if String.endsWith "/" config.url then
@@ -132,67 +173,171 @@ encode config =
                 config.url
     in
     case Url.fromString config.url of
-        Just { query, fragment } ->
+        Just { path, query, fragment } ->
             if query /= Nothing || fragment /= Nothing then
-                problem ("The site's url, " ++ config.url ++ ", should be where its root is, without a query or a fragment.")
+                Err ("The site's url, " ++ config.url ++ ", should be where its root is, without a query or a fragment.")
 
             else
-                encodePages root config
+                Result.map2
+                    (\pages assets ->
+                        { root = root
+                        , base =
+                            if String.endsWith "/" path then
+                                path
+
+                            else
+                                path ++ "/"
+                        , pages = pages
+                        , assets = assets
+                        }
+                    )
+                    (Build.combine (List.map (checkPage root) config.pages))
+                    (Build.combine (List.map checkAsset config.assets))
 
         Nothing ->
-            problem ("The site's url, " ++ config.url ++ ", isn't a URL. It should look like \"https://example.com\".")
+            Err ("The site's url, " ++ config.url ++ ", isn't a URL. It should look like \"https://example.com\".")
 
 
-encodePages : String -> { url : String, pages : List Page, assets : List Asset } -> Value
-encodePages root config =
-    let
-        rendered =
-            List.map
-                (\(Page path render) ->
-                    case ( String.startsWith "/" path, Url.fromString (root ++ path) ) of
-                        ( True, Just url ) ->
-                            Ok (Encode.object [ ( "path", Encode.string path ), ( "html", Encode.string (render url) ) ])
+checkPage : String -> Page -> Result String CheckedPage
+checkPage root (Page path render) =
+    Build.sitePath ("the page " ++ path) path
+        |> Result.andThen
+            (\names ->
+                case Url.fromString (root ++ path) of
+                    Just url ->
+                        Ok
+                            { path = path
+                            , url = url
+                            , file =
+                                if isHtmlFile names && not (String.endsWith "/" path) then
+                                    names
 
-                        _ ->
-                            Err ("The page " ++ path ++ " needs a path from the site's root, like \"/about\".")
-                )
-                config.pages
-    in
-    case List.filterMap failure rendered of
-        first :: _ ->
-            problem first
+                                else
+                                    names ++ [ "index.html" ]
+                            , render = render
+                            }
 
-        [] ->
-            Encode.object
-                [ ( "site"
-                  , Encode.object
-                        [ ( "url", Encode.string root )
-                        , ( "pages", Encode.list identity (List.filterMap Result.toMaybe rendered) )
-                        , ( "assets", Encode.list encodeAsset config.assets )
-                        ]
+                    Nothing ->
+                        Err ("The page " ++ path ++ " needs a path from the site's root, like \"/about\".")
+            )
+
+
+isHtmlFile : List String -> Bool
+isHtmlFile names =
+    List.reverse names
+        |> List.head
+        |> Maybe.map (String.endsWith ".html")
+        |> Maybe.withDefault False
+
+
+checkAsset : Asset -> Result String Value
+checkAsset asset =
+    case asset of
+        Copy from to ->
+            Build.sitePath ("the copy of " ++ from) to
+                |> Result.map
+                    (\names ->
+                        Encode.object
+                            [ ( "copy", Encode.string from )
+                            , ( "to", Encode.list Encode.string names )
+                            , ( "folder", Encode.bool (String.endsWith "/" to) )
+                            ]
+                    )
+
+        Compile from to ->
+            Build.sitePath ("the compiled " ++ from) to
+                |> Result.andThen
+                    (\names ->
+                        if List.reverse names |> List.head |> Maybe.map (String.endsWith ".js") |> Maybe.withDefault False then
+                            Ok (Encode.object [ ( "compile", Encode.string from ), ( "to", Encode.list Encode.string names ) ])
+
+                        else
+                            Err (from ++ " compiles to JavaScript, so its path in the site should end in .js.")
+                    )
+
+        File to text ->
+            Build.sitePath ("the file " ++ to) to
+                |> Result.andThen
+                    (\names ->
+                        if List.isEmpty names || String.endsWith "/" to then
+                            Err ("The file " ++ to ++ " needs a file name, like \"/robots.txt\".")
+
+                        else
+                            Ok
+                                (Encode.object
+                                    [ ( "text", Encode.string text )
+                                    , ( "path", Encode.string to )
+                                    , ( "to", Encode.list Encode.string names )
+                                    ]
+                                )
+                    )
+
+
+encodeSite : Checked -> Value
+encodeSite checked =
+    Encode.object
+        [ ( "site"
+          , Encode.object
+                [ ( "url", Encode.string checked.root )
+                , ( "base", Encode.string checked.base )
+                , ( "pages"
+                  , Encode.list
+                        (\checkedPage ->
+                            Encode.object
+                                [ ( "path", Encode.string checkedPage.path )
+                                , ( "to", Encode.list Encode.string checkedPage.file )
+                                ]
+                        )
+                        checked.pages
                   )
+                , ( "assets", Encode.list identity checked.assets )
                 ]
+          )
+        ]
 
 
-problem : String -> Value
-problem text =
-    Encode.object [ ( "error", Encode.string text ) ]
+{-| Every page as HTML, with the hashes in its URLs, and a warning for each
+script or stylesheet a page refers to that the site doesn't have.
+-}
+encodePages : Checked -> Dict String String -> Value
+encodePages checked hashes =
+    let
+        stamp =
+            Build.version checked.base hashes
 
+        rendered =
+            List.map (\checkedPage -> ( checkedPage, checkedPage.render checkedPage.url stamp )) checked.pages
 
-failure : Result String a -> Maybe String
-failure result =
-    case result of
-        Err text ->
-            Just text
+        servedFrom =
+            if checked.base == "/" then
+                ""
 
-        Ok _ ->
-            Nothing
+            else
+                ", which is served from " ++ checked.base
+
+        warnings =
+            List.concatMap
+                (\( checkedPage, ( _, missing ) ) ->
+                    List.map (\ref -> String.join "/" checkedPage.file ++ " refers to " ++ ref ++ ", which isn't in the site" ++ servedFrom ++ ".") missing
+                )
+                rendered
+    in
+    Encode.object
+        [ ( "pages"
+          , Encode.list
+                (\( checkedPage, ( html, _ ) ) ->
+                    Encode.object [ ( "to", Encode.list Encode.string checkedPage.file ), ( "html", Encode.string html ) ]
+                )
+                rendered
+          )
+        , ( "warnings", Encode.list Encode.string warnings )
+        ]
 
 
 {-| One HTML page of the site.
 -}
 type Page
-    = Page String (Url -> String)
+    = Page String (Url -> Stamp -> ( String, List String ))
 
 
 {-| A page at this path from the site's root, with the whole document that
@@ -209,7 +354,7 @@ Pages from a list of values are a `List.map` away:
 -}
 page : String -> (Url -> Element msg) -> Page
 page path document =
-    Page path (\url -> Jorn.Element.toDocumentString (document url))
+    Page path (\url stamp -> Build.stampedDocument stamp (document url))
 
 
 {-| A file the site serves that isn't a page.
@@ -253,19 +398,6 @@ as the pages:
 file : String -> String -> Asset
 file =
     File
-
-
-encodeAsset : Asset -> Value
-encodeAsset asset =
-    case asset of
-        Copy from to ->
-            Encode.object [ ( "copy", Encode.string from ), ( "to", Encode.string to ) ]
-
-        Compile from to ->
-            Encode.object [ ( "compile", Encode.string from ), ( "to", Encode.string to ) ]
-
-        File to text ->
-            Encode.object [ ( "text", Encode.string text ), ( "to", Encode.string to ) ]
 
 
 {-| What an app made with `Jorn.Navigation.application` shows at this URL:

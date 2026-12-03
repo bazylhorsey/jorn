@@ -7,11 +7,14 @@
 //   await build({ minify: true }); // smaller scripts, with terser
 //
 // The site is an Elm program, so it's compiled with `elm make` and run here,
-// in Node. It sends its pages, already rendered to HTML, and its assets
-// through its `toJorn` port. Everything is checked before anything is
-// written, and the site is put together in a folder next to `out`, which
-// only replaces `out` once it's whole. A build that fails leaves the last one
-// where it was.
+// in Node, twice. The first run sends its files through its `toJorn` port,
+// with their paths checked and turned into file names. Once those files are
+// written, the second run gets their hashes and sends the pages, rendered to
+// HTML with the hashes in their URLs. What's left here is what needs Node:
+// reading folders, finding files that would collide, compiling, minifying,
+// hashing and writing. Everything is checked before anything is written, and
+// the site is put together in a folder next to `out`, which only replaces
+// `out` once it's whole. A build that fails leaves the last one where it was.
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -24,10 +27,6 @@ import { fileURLToPath } from "node:url";
 // The browser patcher from the same checkout, so the page and the Elm code
 // it was built with always match.
 const patcher = fileURLToPath(new URL("../client/jorn.js", import.meta.url));
-
-// Files whose URLs get a hash of their contents. Fonts and images keep their
-// URLs, so a preload and the stylesheet that uses the file still agree.
-const versioned = /\.(?:m?js|css)$/;
 
 // What the Elm guide recommends for minifying `elm make --optimize` output
 // (elm-lang.org/0.19.1/optimize). Elm's own functions have no side effects,
@@ -64,14 +63,16 @@ export async function build({ site = "src/Site.elm", out = "build", elm, minify 
   if (!existsSync(resolve(cwd, site))) throw new Error(`There's no site at ${site}.`);
   if (inside(resolve(cwd, site), outDir)) throw new Error(`${site} is inside ${out}, which jorn build replaces.`);
 
-  const description = await describe(elm, cwd, site, log);
-  const base = basePath(description.url);
+  const program = await compileSite(elm, cwd, site, log);
+  const description = check(await program.run(undefined), site, (message) => message?.site, (found) =>
+    typeof found?.url === "string" && Array.isArray(found.pages) && Array.isArray(found.assets),
+  );
   const plan = await planSite(description, cwd, outDir, out);
 
   const partial = join(dirname(outDir), `.${basename(outDir)}.partial`);
   await rm(partial, { recursive: true, force: true });
   await mkdir(partial, { recursive: true });
-  const warnings = [];
+  let warnings = [];
   try {
     for (const step of plan.steps) {
       const target = join(partial, ...step.to);
@@ -88,22 +89,18 @@ export async function build({ site = "src/Site.elm", out = "build", elm, minify 
       }
     }
 
-    const hashes = new Map();
-    for (const step of plan.steps) {
-      const path = step.to.join("/");
-      if (versioned.test(path)) hashes.set(path, hash(await readFile(join(partial, ...step.to))));
-    }
-    for (const page of plan.pages) {
-      const missing = new Set();
-      const html = stamp(page.html, base, hashes, missing);
-      for (const ref of missing) {
-        const where = base === "/" ? "" : `, which is served from ${base}`;
-        warnings.push(`${page.to.join("/")} refers to ${ref}, which isn't in the site${where}.`);
-      }
+    // The site decides which of its files' URLs get their hash.
+    const hashes = {};
+    for (const step of plan.steps) hashes[step.to.join("/")] = hash(await readFile(join(partial, ...step.to)));
+    const rendered = check(await program.run({ hashes }), site, (message) => message, (found) =>
+      Array.isArray(found?.pages) && Array.isArray(found.warnings),
+    );
+    for (const page of rendered.pages) {
       const target = join(partial, ...page.to);
       await mkdir(dirname(target), { recursive: true });
-      await writeFile(target, html);
+      await writeFile(target, page.html);
     }
+    warnings = rendered.warnings;
 
     await rm(outDir, { recursive: true, force: true });
     await rename(partial, outDir);
@@ -113,65 +110,78 @@ export async function build({ site = "src/Site.elm", out = "build", elm, minify 
   }
 
   for (const warning of warnings) log.warn(`Warning: ${warning}`);
-  const pages = plan.pages.map((page) => page.to.join("/"));
+  const pages = plan.pages.map((page) => page.join("/"));
   const files = plan.steps.map((step) => step.to.join("/"));
   const count = (n, what) => `${n} ${what}${n === 1 ? "" : "s"}`;
   log.info(`Built ${count(pages.length, "page")} and ${count(files.length, "other file")} in ${relative(cwd, outDir)}`);
   return { pages, files: [...files, ...pages], warnings };
 }
 
-// Compile the site and run it, and return what it sends: its URL, its pages
-// with their HTML, and its assets.
-async function describe(elm, cwd, site, log) {
+// Compile the site, and give back a way to run it: each run starts the
+// program with these flags and gives what it sends through its port.
+async function compileSite(elm, cwd, site, log) {
   const temp = await mkdtemp(join(tmpdir(), "jorn-build-"));
+  let program;
   try {
     const compiled = join(temp, "site.js");
     log.info(`Compiling ${site}`);
     await elmMake(elm, cwd, site, compiled);
-
-    let app;
-    try {
+    const code = await readFile(compiled, "utf8");
+    program = starting(site, () => {
       // Elm's output puts `Elm` on whatever `this` is when it runs.
       const scope = {};
-      new Function(await readFile(compiled, "utf8")).call(scope);
-      app = findProgram(scope.Elm)?.init();
-    } catch (error) {
-      if (String(error?.message).includes("hints/3.md")) {
-        throw new Error(
-          `${site} has two ports with the same name, so it can't start. A site has a toJorn port of its own, so it can use your app's init and view but not its main or ports.`,
-        );
-      }
-      throw new Error(`${site} failed as it started: ${error?.message ?? error}`);
-    }
-    const port = app?.ports?.toJorn;
-    if (typeof port?.subscribe !== "function") {
-      throw new Error(`${site} isn't a Jorn.Static site. Its main should be Static.site, given a port called toJorn.`);
-    }
-    const message = await new Promise((resolve) => {
-      const timer = setTimeout(() => resolve(null), 5000);
-      port.subscribe((value) => {
-        clearTimeout(timer);
-        resolve(value);
-      });
+      new Function(code).call(scope);
+      return findProgram(scope.Elm);
     });
-    if (typeof message?.error === "string") throw new Error(message.error);
-    const description = message?.site;
-    if (
-      typeof description?.url !== "string" ||
-      !Array.isArray(description.pages) ||
-      !Array.isArray(description.assets)
-    ) {
-      throw new Error(`${site} didn't send a site. Its main should be Static.site.`);
-    }
-    return description;
   } finally {
     await rm(temp, { recursive: true, force: true });
   }
+
+  return {
+    async run(flags) {
+      const app = starting(site, () => program?.init(flags === undefined ? undefined : { flags }));
+      const port = app?.ports?.toJorn;
+      if (typeof port?.subscribe !== "function") {
+        throw new Error(`${site} isn't a Jorn.Static site. Its main should be Static.site, given a port called toJorn.`);
+      }
+      return new Promise((resolve) => {
+        const timer = setTimeout(() => resolve(null), 5000);
+        port.subscribe((value) => {
+          clearTimeout(timer);
+          resolve(value);
+        });
+      });
+    },
+  };
 }
 
-// Check every path and source, and list what goes where, before anything is
-// written: each step copies, compiles or writes one file, and each page is
-// written last, once the files it refers to are there to hash.
+// Elm stops a program with two ports of the same name as it loads.
+function starting(site, start) {
+  try {
+    return start();
+  } catch (error) {
+    if (String(error?.message).includes("hints/3.md")) {
+      throw new Error(
+        `${site} has two ports with the same name, so it can't start. A site has a toJorn port of its own, so it can use your app's init and view but not its main or ports.`,
+      );
+    }
+    throw new Error(`${site} failed as it started: ${error?.message ?? error}`);
+  }
+}
+
+// What the site sent, if it's what was asked for. The site reports its own
+// mistakes, like a page path that would leave the site.
+function check(message, site, pick, fits) {
+  if (typeof message?.error === "string") throw new Error(message.error);
+  const found = pick(message);
+  if (!fits(found)) throw new Error(`${site} didn't send a site. Its main should be Static.site.`);
+  return found;
+}
+
+// Check every source, and that no two things go in the same place, and list
+// what goes where: each step copies, compiles or writes one file. The site
+// checked the paths and made them file names. Pages are written last, once
+// the files they refer to are there to hash.
 async function planSite(description, cwd, outDir, out) {
   const files = new Map();
   const folders = new Map();
@@ -193,36 +203,31 @@ async function planSite(description, cwd, outDir, out) {
 
   const steps = [];
   for (const asset of description.assets) {
+    const to = asset.to;
     if (typeof asset?.copy === "string") {
       const from = resolve(cwd, asset.copy);
       const info = await stat(from).catch(() => null);
       if (!info) throw new Error(`There's no ${asset.copy} to copy.`);
       if (outDir === from || inside(outDir, from)) throw new Error(`The site goes in ${out}, so ${asset.copy} can't be copied into it.`);
       if (inside(from, outDir)) throw new Error(`${asset.copy} is inside ${out}, which jorn build replaces.`);
-      const to = sitePath(asset.to, `the copy of ${asset.copy}`);
       if (info.isDirectory()) {
         for (const file of await listFiles(from)) {
-          const what = join(asset.copy, ...file);
-          claim([...to, ...file], what);
+          claim([...to, ...file], join(asset.copy, ...file));
           steps.push({ copy: join(from, ...file), to: [...to, ...file] });
         }
       } else {
-        const target = asset.to.endsWith("/") ? [...to, basename(from)] : to;
+        const target = asset.folder ? [...to, basename(from)] : to;
         if (target.length === 0) throw new Error(`The copy of ${asset.copy} needs a file name, like "/${basename(from)}".`);
         claim(target, asset.copy);
         steps.push({ copy: from, to: target });
       }
     } else if (typeof asset?.compile === "string") {
-      const to = sitePath(asset.to, `the compiled ${asset.compile}`);
-      if (!to.at(-1)?.endsWith(".js")) throw new Error(`${asset.compile} compiles to JavaScript, so its path in the site should end in .js.`);
       if (!existsSync(resolve(cwd, asset.compile))) throw new Error(`There's no ${asset.compile} to compile.`);
       if (inside(resolve(cwd, asset.compile), outDir)) throw new Error(`${asset.compile} is inside ${out}, which jorn build replaces.`);
       claim(to, asset.compile);
       steps.push({ compile: asset.compile, to });
     } else if (typeof asset?.text === "string") {
-      const to = sitePath(asset.to, `the file ${asset.to}`);
-      if (to.length === 0 || asset.to.endsWith("/")) throw new Error(`The file ${asset.to} needs a file name, like "/robots.txt".`);
-      claim(to, `the file ${asset.to}`);
+      claim(to, `the file ${asset.path}`);
       steps.push({ text: asset.text, to });
     } else {
       throw new Error(`The site has an asset jorn build doesn't know: ${JSON.stringify(asset)}`);
@@ -233,77 +238,10 @@ async function planSite(description, cwd, outDir, out) {
 
   const pages = [];
   for (const page of description.pages) {
-    const to = sitePath(page.path, `the page ${page.path}`);
-    const file = to.at(-1)?.endsWith(".html") && !page.path.endsWith("/") ? to : [...to, "index.html"];
-    claim(file, `the page ${page.path}`);
-    pages.push({ html: String(page.html), to: file });
+    claim(page.to, `the page ${page.path}`);
+    pages.push(page.to);
   }
   return { steps, pages };
-}
-
-// A path from the site's root, like "/posts/hello", as the names of the
-// folders and file it's written to.
-function sitePath(path, what) {
-  if (typeof path !== "string" || !path.startsWith("/") || path.startsWith("//")) {
-    throw new Error(`${capitalize(what)} needs a path from the site's root, which starts with one /, not ${JSON.stringify(path)}.`);
-  }
-  if (/[?#\\]/.test(path)) throw new Error(`${capitalize(what)} has a path with a query, a fragment or a backslash: ${path}`);
-  const parts = path.slice(1).split("/");
-  if (parts.at(-1) === "") parts.pop();
-  return parts.map((part) => {
-    let name = null;
-    try {
-      name = decodeURIComponent(part);
-    } catch {
-      // Not a name, so the check below says so.
-    }
-    if (name === null || name === "" || name === "." || name === ".." || /[/\\\0]/.test(name)) {
-      throw new Error(`${capitalize(what)} has a path that would leave the site, or has an empty part: ${path}`);
-    }
-    return name;
-  });
-}
-
-// The path the site is served from: "/" for a site at a domain's root, or
-// the folder, like "/project/".
-function basePath(url) {
-  let path = "/";
-  try {
-    path = new URL(url).pathname;
-  } catch {
-    // Static.site checked it.
-  }
-  return path.endsWith("/") ? path : `${path}/`;
-}
-
-// Add `?v=` and a hash of the file to each URL in a page that refers to one
-// of the site's scripts or stylesheets from the root: in `src` and `href`
-// attributes, and in strings in inline scripts and styles, like an `import`.
-// Text elsewhere on the page is left as it is. Jorn writes attribute values
-// in double quotes and escapes `>` in them, so a tag ends at the first `>`.
-function stamp(html, base, hashes, missing) {
-  const version = (ref) => {
-    if (!ref.startsWith("/") || ref.startsWith("//") || /[?#&]/.test(ref) || !versioned.test(ref)) return ref;
-    let path = null;
-    if (ref.startsWith(base)) {
-      try {
-        path = ref.slice(base.length).split("/").map(decodeURIComponent).join("/");
-      } catch {
-        // Not a path in the site.
-      }
-    }
-    const hash = path === null ? undefined : hashes.get(path);
-    if (hash === undefined) {
-      missing.add(ref);
-      return ref;
-    }
-    return `${ref}?v=${hash}`;
-  };
-  const inTag = (tag) => tag.replace(/(\s(?:src|href)=")([^"]*)"/g, (_, before, ref) => `${before}${version(ref)}"`);
-  const inText = (text) => text.replace(/(["'`])(\/[^"'`\s]*)\1/g, (_, quote, ref) => `${quote}${version(ref)}${quote}`);
-  return html.replace(/<(script|style)(?=[\s>])([^>]*)>([\s\S]*?)<\/\1>|<[a-zA-Z][^>]*>/g, (tag, raw, attributes, text) =>
-    raw === undefined ? inTag(tag) : `<${raw}${inTag(attributes)}>${inText(text)}</${raw}>`,
-  );
 }
 
 function hash(contents) {
