@@ -16,8 +16,9 @@ Options are static: the client must decide whether to call `preventDefault`
 the moment the event fires, without waiting on a server. `include` lists the
 event fields a server component needs serialized and sent back, as dotted
 paths like `"target.value"`. In client mode the whole event is available and
-`include` is ignored. To decide `preventDefault` and `stopPropagation` for
-each event instead, in client mode, see `advanced`.
+`include` is ignored, unless the page asks for strict events (see `include`).
+To decide `preventDefault` and `stopPropagation` for each event instead, in
+client mode, see `advanced`.
 
 An option is an attribute of the handler it applies to:
 
@@ -318,7 +319,18 @@ stopPropagation handler =
 
 {-| Send these event fields back to Elm, as dotted paths like `"target.value"`.
 
-The field is copied off the event into plain JSON, keeping its nesting.
+The field is copied off the event into plain JSON, keeping its nesting. On a
+server, that's all a handler gets:
+
+    Event.custom "click"
+        (Event.include [ "offsetX", "offsetY" ])
+        (Decode.map2 Clicked (Decode.field "offsetX" Decode.int) (Decode.field "offsetY" Decode.int))
+
+In the page, a handler gets the whole event, so a decoder that reads a field
+its handler doesn't include works there and fails only on a server. For an
+app that runs on a server, catch that early: `start` it in the page with
+`strict: true`, and test it with `Jorn.Dev.Simulate.strict`. Handlers get
+only the fields they include there too.
 
 -}
 include : List String -> Options msg

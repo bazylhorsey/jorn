@@ -199,6 +199,37 @@ suite =
             \_ ->
                 Event.errorToString (NoHandler [ 1, 1 ] "input")
                     |> Expect.equal "No \"input\" handler at path [1,1]"
+        , describe "what a server gets"
+            [ test "the fields a handler includes, merged from its options" <|
+                \_ ->
+                    [ Event.included (incoming [ 1, 0 ] "input" noPayload) view
+                    , Event.included (incoming [ 1, 1 ] "click" noPayload) view
+                    , Event.included (incoming [ 1, 1 ] "input" noPayload) view
+                    , Event.included (incoming [ 9 ] "click" noPayload) view
+                    , Event.included (incoming [] "keydown" noPayload) (Html.input [ Events.include [ "code" ] (Events.onKeydown Typed) ])
+                    ]
+                        |> Expect.equal [ Just [ "target.value" ], Just [], Nothing, Nothing, Just [ "key", "code" ] ]
+            , test "only the included fields, in their nesting" <|
+                \_ ->
+                    """{"key":"a","code":"KeyA","target":{"value":"hi","id":"name","form":{"id":"f"}},"detail":null,"touches":[{"clientX":5}]}"""
+                        |> Decode.decodeString Decode.value
+                        |> Result.map
+                            (Event.pick [ "key", "target.value", "target.form.id", "target.missing", "nowhere.deep", "detail", "touches.0.clientX", "__proto__.x", "constructor" ]
+                                >> Encode.encode 0
+                            )
+                        |> Expect.equal (Ok """{"detail":null,"key":"a","target":{"form":{"id":"f"},"value":"hi"},"touches":{"0":{"clientX":5}}}""")
+            , test "a later field goes inside an object an earlier one put there" <|
+                \_ ->
+                    """{"target":{"value":"hi","id":"name"}}"""
+                        |> Decode.decodeString Decode.value
+                        |> Result.map (Event.pick [ "target", "target.id" ] >> Encode.encode 0)
+                        |> Expect.equal (Ok """{"target":{"id":"name","value":"hi"}}""")
+            , test "nothing included, nothing sent" <|
+                \_ ->
+                    Event.pick [] (Encode.object [ ( "key", Encode.string "a" ) ])
+                        |> Encode.encode 0
+                        |> Expect.equal "{}"
+            ]
         ]
 
 

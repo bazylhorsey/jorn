@@ -1,6 +1,7 @@
 module Jorn.Internal.Event exposing
     ( Incoming, decoder
     , route, decide, Error(..), errorToString
+    , included, pick
     )
 
 {-| Route an event reported by the client back to the handler that produced it.
@@ -18,12 +19,18 @@ public face of it.
 
 @docs route, decide, Error, errorToString
 
+
+# What a server gets
+
+@docs included, pick
+
 -}
 
 import Dict
 import Jorn.Element exposing (Element)
 import Jorn.Internal.Vdom as Vdom
 import Json.Decode as Decode exposing (Decoder, Value)
+import Json.Encode as Encode
 
 
 {-| An event as reported by the client: where it fired, its name, and the
@@ -72,25 +79,135 @@ decide incoming element =
         Nothing ->
             Err (NodeNotFound incoming.path)
 
-        Just (Vdom.Element _ _ _ attributes _) ->
-            handle incoming attributes
+        Just node ->
+            case handlerOn incoming.name node of
+                Nothing ->
+                    Err (NoHandler incoming.path incoming.name)
 
-        Just (Vdom.Raw _ _ attributes _) ->
-            handle incoming attributes
-
-        Just _ ->
-            Err (NoHandler incoming.path incoming.name)
+                Just ( _, handler ) ->
+                    Decode.decodeValue handler incoming.event
+                        |> Result.mapError (DecodeFailed incoming.name)
 
 
-handle : Incoming -> List (Vdom.Attribute msg) -> Result Error (Vdom.Handler msg)
-handle incoming attributes =
-    case Dict.get incoming.name (Vdom.facts attributes).events of
-        Nothing ->
-            Err (NoHandler incoming.path incoming.name)
+handlerOn : String -> Element msg -> Maybe ( Vdom.EventOptions, Decoder (Vdom.Handler msg) )
+handlerOn name node =
+    case node of
+        Vdom.Element _ _ _ attributes _ ->
+            Dict.get name (Vdom.facts attributes).events
 
-        Just ( _, handler ) ->
-            Decode.decodeValue handler incoming.event
-                |> Result.mapError (DecodeFailed incoming.name)
+        Vdom.Raw _ _ attributes _ ->
+            Dict.get name (Vdom.facts attributes).events
+
+        _ ->
+            Nothing
+
+
+{-| The fields the event's handler includes, as dotted paths: all a page
+sends a server of the event. `Nothing` when nothing handles it.
+-}
+included : Incoming -> Element msg -> Maybe (List String)
+included incoming element =
+    find incoming.path (Vdom.root element)
+        |> Maybe.andThen (handlerOn incoming.name)
+        |> Maybe.map (\( options, _ ) -> options.include)
+
+
+{-| Only these dotted fields of an event, in their nesting, the way the page
+copies them off an event for a server (`pick` in client/jorn.ts). A field
+that isn't there is left out, and so is a path through `__proto__`,
+`constructor` or `prototype`. A number in a path also reaches into a list,
+as it would in JavaScript, but what it finds goes in an object, under that
+number, as the page sends it.
+-}
+pick : List String -> Value -> Value
+pick paths event =
+    List.foldl
+        (\dotted fields ->
+            let
+                keys =
+                    String.split "." dotted
+            in
+            if List.any isPrototypeKey keys then
+                fields
+
+            else
+                case Decode.decodeValue (fieldAt keys) event of
+                    Ok value ->
+                        insert keys value fields
+
+                    Err _ ->
+                        fields
+        )
+        Dict.empty
+        paths
+        |> encodePicked
+
+
+type Picked
+    = Field Value
+    | Fields (Dict.Dict String Picked)
+
+
+fieldAt : List String -> Decoder Value
+fieldAt keys =
+    case keys of
+        [] ->
+            Decode.value
+
+        key :: rest ->
+            case String.toInt key of
+                Just index ->
+                    Decode.oneOf [ Decode.field key (fieldAt rest), Decode.index index (fieldAt rest) ]
+
+                Nothing ->
+                    Decode.field key (fieldAt rest)
+
+
+{-| Put a field in its place. A later path goes inside an object an earlier
+one put there, and replaces anything else, as the page does.
+-}
+insert : List String -> Value -> Dict.Dict String Picked -> Dict.Dict String Picked
+insert keys value fields =
+    case keys of
+        [] ->
+            fields
+
+        [ last ] ->
+            Dict.insert last (Field value) fields
+
+        key :: rest ->
+            let
+                inside =
+                    case Dict.get key fields of
+                        Just (Fields existing) ->
+                            existing
+
+                        Just (Field existing) ->
+                            Decode.decodeValue (Decode.dict (Decode.map Field Decode.value)) existing
+                                |> Result.withDefault Dict.empty
+
+                        Nothing ->
+                            Dict.empty
+            in
+            Dict.insert key (Fields (insert rest value inside)) fields
+
+
+encodePicked : Dict.Dict String Picked -> Value
+encodePicked =
+    Encode.dict identity
+        (\picked ->
+            case picked of
+                Field value ->
+                    value
+
+                Fields inside ->
+                    encodePicked inside
+        )
+
+
+isPrototypeKey : String -> Bool
+isPrototypeKey key =
+    key == "__proto__" || key == "constructor" || key == "prototype"
 
 
 {-| The node at a path. A memo isn't a node of its own: the path goes on
