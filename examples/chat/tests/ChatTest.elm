@@ -1,7 +1,7 @@
 module ChatTest exposing (suite)
 
 {-| What one page of the chat shows and does, checked on its model and view
-with `Jorn.Dev.Simulate`. server/test/chat.mjs runs pages on a real server,
+with `Jorn.Dev.Simulate`. server/test/chat.ts runs pages on a real server,
 for what only sockets and the server's ports can show.
 -}
 

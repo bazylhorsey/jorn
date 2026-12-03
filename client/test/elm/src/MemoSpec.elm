@@ -1,6 +1,6 @@
 port module MemoSpec exposing (main)
 
-{-| A list of memoized rows for client/test/memo.mjs, which counts how often
+{-| A list of memoized rows for client/test/memo.ts, which counts how often
 each row is built. Building a row logs it, so the test can count.
 -}
 

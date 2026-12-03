@@ -1,7 +1,7 @@
 module TodosTest exposing (suite)
 
 {-| What the todos app does, checked on its model and view with
-`Jorn.Dev.Simulate`, without a browser. client/test/example.mjs runs the same
+`Jorn.Dev.Simulate`, without a browser. client/test/example.ts runs the same
 app in a page, for what only a DOM can show.
 -}
 

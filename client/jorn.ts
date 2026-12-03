@@ -1,0 +1,1364 @@
+// Jorn browser patcher.
+//
+// Applies Jorn's wire protocol (PROTOCOL.md) to the DOM and reports events
+// back. No dependencies. The same file serves both modes:
+//
+//   - Server mode: patches arrive over a socket, events go back over it as
+//     JSON. Only the event fields a handler asked for (`include`) are sent.
+//   - Client mode: your Elm program runs in this page and talks to the
+//     patcher through ports. Pass `raw: true` and handlers get the live event
+//     object, so `include` isn't needed.
+//
+//   import { connect } from "./jorn.js";
+//
+//   const jorn = connect(document.getElementById("app"), {
+//     send: (event) => socket.send(JSON.stringify(event)),
+//   });
+//   jorn.mount(tree);      // once
+//   jorn.patch(patches);   // after every update, in order
+//
+// For an app built with Jorn.simple or Jorn.application, `start` does all of
+// that for you when the program runs in the page, and `stream` does it when
+// the program runs on a server (server/jorn.ts). `defineServerComponent`
+// does it for every <jorn-server-component> in the page.
+//
+// This file is TypeScript that only adds types, so a browser can load it
+// with the types taken out, as `jorn build` does, and Node can run it as it
+// is.
+
+// ---- The wire protocol -------------------------------------------------------
+//
+// The messages in PROTOCOL.md, named like their Elm counterparts.
+
+/** Where a node is: child indices from the root, which is `[]`. */
+export type Path = number[];
+
+/** How the page listens for an event. Elm's `Vdom.EventOptions`. */
+export type EventOptions = {
+  preventDefault: boolean;
+  stopPropagation: boolean;
+  /** The dotted event fields to send, like `"target.value"`. */
+  include: string[];
+  /** Milliseconds. Left out when not used. */
+  debounce?: number;
+  /** Milliseconds. Left out when not used. */
+  throttle?: number;
+  /** Made with `Event.advanced`. Left out when not. */
+  advanced?: boolean;
+};
+
+/** A text node. */
+export type NodeText = { text: string };
+
+/** An element. `namespace` is `""` for HTML. */
+export type NodeElement = {
+  tag: string;
+  namespace: string;
+  attrs: Record<string, string>;
+  props: Record<string, unknown>;
+  events: Record<string, EventOptions>;
+  /** Left out when the element holds `html`. */
+  children?: Node[];
+  /** Only for an element made with `Element.unsafeRawHtml`, in place of `children`. */
+  html?: string;
+};
+
+/** A node of a view, as the page builds it. Elm's `Vdom.Node`. */
+export type Node = NodeText | NodeElement;
+
+/** One change to the page's tree. Elm's `Patch.Patch`. */
+export type Patch =
+  | { op: "replace"; path: Path; node: Node }
+  | { op: "set-text"; path: Path; text: string }
+  | { op: "set-html"; path: Path; html: string }
+  | { op: "set-attr"; path: Path; name: string; value: string }
+  | { op: "remove-attr"; path: Path; name: string }
+  | { op: "set-prop"; path: Path; name: string; value: unknown }
+  | { op: "remove-prop"; path: Path; name: string }
+  | { op: "set-event"; path: Path; name: string; options: EventOptions }
+  | { op: "remove-event"; path: Path; name: string }
+  | { op: "append"; path: Path; nodes: Node[] }
+  | { op: "truncate"; path: Path; length: number }
+  | { op: "insert"; path: Path; index: number; node: Node }
+  | { op: "move"; path: Path; from: number; to: number }
+  | { op: "remove"; path: Path; index: number };
+
+/** An effect that touches the page, run right after the patches it came with. */
+export type Instruction =
+  | { effect: "focus"; id: string }
+  | { effect: "blur"; id: string }
+  | { effect: "scroll-into-view"; id: string }
+  | { effect: "event"; name: string; detail: unknown }
+  | { effect: "client"; name: string; payload: unknown };
+
+/** How a program with URL routing changes the address. */
+export type Navigate = { push: string } | { replace: string } | { go: number } | { load: string } | { reload: boolean };
+
+/** An event the page reports: where it fired, its name and its fields. Elm's `Event.Incoming`. */
+export type Incoming = { path: Path; name: string; event: Record<string, unknown> };
+
+/** What an advanced handler decided for one event. */
+export type Decision = { preventDefault?: boolean; stopPropagation?: boolean };
+
+/** The first view, or the whole view again. */
+export type Mount = { seq: number; mount: Node; painted?: boolean; routing?: boolean; title?: string };
+
+/** What changed since the last view, and the effects that go with it. */
+export type Patches = { seq: number; patches: Patch[]; instructions?: Instruction[]; painted?: boolean; title?: string };
+
+/** A change of address. */
+export type Navigation = { seq: number; navigate: Navigate };
+
+/** What a page catching up after a reconnect gets sent first. */
+export type Resumed = { messages: (Mount | Patches | Navigation)[]; remounted: boolean };
+
+/** A message from the program, on its `toJorn` port. */
+export type FromProgram =
+  | Mount
+  | Patches
+  | Navigation
+  | { frame: true }
+  | { html: string; title?: string }
+  | { resumed: Resumed }
+  | { error: string };
+
+/** A message to the program, on its `fromJorn` port. */
+export type ToProgram =
+  | { url: string }
+  | { event: Incoming; seen?: number }
+  | { decide: Incoming; seen: number; reply: Decision }
+  | { link: string }
+  | { frame: true }
+  | { painted: true }
+  | { remount: true }
+  | { html: true }
+  | { keep: number }
+  | { resume: number }
+  | { shutdown: true };
+
+/** What a page sends first in server mode. Everything but `protocol` is optional. */
+export type Join = { protocol: number; flags?: unknown; csrfToken?: string; session?: string; seen?: number; url?: string };
+
+/** A message from the page to the server. */
+export type FromPage =
+  | { join: Join }
+  | { event: Incoming; seen: number }
+  | { painted: true }
+  | { remount: true }
+  | { url: string }
+  | { link: string }
+  | { ping: true };
+
+/** A message from the server to the page. */
+export type ToPage = Mount | Patches | Navigation | { session: string } | { pong: true };
+
+// ---- Programs ----------------------------------------------------------------
+
+/**
+ * One of a compiled program's ports. Elm gives a port the program
+ * subscribes to `send`, and a port it sends on `subscribe` and
+ * `unsubscribe`.
+ */
+export type Port = {
+  send(value: unknown): void;
+  subscribe<T = unknown>(callback: (value: T) => void): void;
+  unsubscribe<T = unknown>(callback: (value: T) => void): void;
+};
+
+/** A program's ports, by name. */
+export type Ports = Record<string, Port>;
+
+/** A compiled Elm program, like `Elm.Main`. */
+export type Program = { init(options?: { flags?: unknown }): { ports?: Ports } };
+
+/**
+ * A function the program can call by name with `Effect.client`. `payload`
+ * is the JSON value the program sent.
+ */
+// eslint-disable-next-line @typescript-eslint/no-explicit-any
+export type ClientEffect = (payload: any, context: { container: Element }) => void;
+
+/** The patcher `connect` gives back for a container. */
+export type Patcher = {
+  mount(node: Node): void;
+  patch(patches: Patch[]): void;
+  run(instructions: Instruction[]): void;
+  nodeAt(path: Path): ChildNode | null;
+  unmount(): void;
+};
+
+const LIVE: Record<string, Set<string>> = {
+  value: new Set(["input", "textarea", "select"]),
+  checked: new Set(["input"]),
+  selected: new Set(["option"]),
+};
+
+const XHTML = "http://www.w3.org/1999/xhtml";
+
+// The version of the server mode messages in PROTOCOL.md.
+const PROTOCOL = 1;
+
+// What the live state of a field was when the page reported it.
+type Reported = { value: unknown[]; checked: unknown[] };
+
+// An element's properties, which the view can set by any name.
+type Properties = Record<string, unknown>;
+
+const properties = (el: Element) => el as unknown as Properties;
+
+/**
+ * Take over `container` and return the patcher for it. The container's
+ * contents belong to Jorn from here on: its only child is the root node.
+ * Whatever it holds before the first mount, like server-rendered HTML, is
+ * adopted: kept where it fits the view and replaced where it doesn't.
+ *
+ * `effects` holds the functions Elm can call by name with `Effect.client`.
+ *
+ * `decide` is for hosts whose program runs in the same page. A handler made
+ * with `Event.advanced` decides `preventDefault` and `stopPropagation` for
+ * each event, so the patcher calls `decide` with the event before sending
+ * it, and applies what comes back, which has to come back right away. Without
+ * `decide`, as in server mode, only the handler's options apply.
+ */
+export function connect(
+  container: Element,
+  {
+    send,
+    decide,
+    raw = false,
+    effects = {},
+  }: {
+    send: (event: Incoming) => void;
+    decide?: (event: Incoming) => Decision | null | undefined;
+    raw?: boolean;
+    effects?: Record<string, ClientEffect>;
+  },
+): Patcher {
+  if (!container || container.nodeType !== 1) {
+    throw new TypeError("Jorn: connect needs a container element");
+  }
+  if (typeof send !== "function") {
+    throw new TypeError("Jorn: connect needs a send function");
+  }
+
+  const doc = container.ownerDocument;
+  const handlers = new WeakMap<Element, Map<string, EventOptions>>();
+  const pristine = new Map<string, Element>(); // "namespace tag" -> untouched element, for property defaults
+  const reported = new WeakMap<Element, Reported>(); // what the user sent, not yet echoed
+  const held = new WeakMap<Element, Map<string, Limit>>(); // debounce and throttle state, by event name
+  const rawHtml = new WeakSet<Element>(); // elements whose content is raw HTML, opaque to Jorn
+  const assigned = new WeakMap<Element, Set<string>>(); // property names Jorn assigned
+  let echoed = new Map<Element, Record<string, unknown>>(); // echoes skipped in the current batch
+  let changing = false; // true while mount, patch or unmount is changing the DOM
+
+  // ---- Building nodes ------------------------------------------------------
+
+  function create(node: Node): Text | Element {
+    if ("text" in node) return doc.createTextNode(node.text);
+
+    const el = node.namespace ? doc.createElementNS(node.namespace, node.tag) : doc.createElement(node.tag);
+    for (const [name, value] of Object.entries(node.attrs)) el.setAttribute(name, value);
+    // Children before live state and properties, so a <select> has its
+    // options by the time its value is set.
+    if (typeof node.html === "string") {
+      rawHtml.add(el);
+      el.innerHTML = node.html;
+    } else {
+      for (const child of node.children ?? []) el.appendChild(create(child));
+    }
+    for (const name of Object.keys(LIVE)) if (Object.hasOwn(node.attrs, name)) syncLive(el, name);
+    for (const [name, value] of Object.entries(node.props)) setProperty(el, name, value);
+    for (const [name, options] of Object.entries(node.events)) setEvent(el, name, options);
+    return el;
+  }
+
+  // `value`, `checked` and `selected` are sent as attributes so they show up
+  // in server-rendered HTML. Once a user has typed or clicked, the attribute
+  // no longer drives what's on screen, so mirror it onto the live property.
+  function syncLive(el: Element, name: string) {
+    if (!isLive(el, name)) return;
+    writeLive(el, name, name === "value" ? (el.getAttribute("value") ?? "") : el.hasAttribute(name));
+  }
+
+  function isLive(el: Element, name: string) {
+    return Object.hasOwn(LIVE, name) && el.namespaceURI === XHTML && LIVE[name].has(el.localName);
+  }
+
+  // Updates lag behind the user: by the time the update for "Ba" arrives
+  // they may have typed "Baz". So remember what each element reported, and
+  // treat an update matching one of those as an echo of the past rather than
+  // an instruction. Anything else, like clearing a field, is applied.
+  function writeLive(el: Element, name: string, want: unknown) {
+    // One change can arrive as two patches (an attribute and a property), so
+    // an echo stays an echo for the rest of its batch.
+    if (echoed.get(el)?.[name] === want) return;
+    const pending = reported.get(el)?.[name as keyof Reported];
+    if (pending && pending.length) {
+      const echo = pending.indexOf(want);
+      if (echo !== -1) {
+        pending.splice(0, echo + 1);
+        echoed.set(el, { ...echoed.get(el), [name]: want });
+        return;
+      }
+      pending.length = 0;
+    }
+    if (properties(el)[name] !== want) properties(el)[name] = want; // Leaves the caret alone when unchanged.
+  }
+
+  function remember(el: Element) {
+    for (const name of ["value", "checked"] as const) {
+      if (!isLive(el, name)) continue;
+      let byName = reported.get(el);
+      if (!byName) reported.set(el, (byName = { value: [], checked: [] }));
+      const pending = byName[name];
+      const now = properties(el)[name];
+      if (pending[pending.length - 1] !== now) pending.push(now);
+      if (pending.length > 64) pending.shift();
+    }
+  }
+
+  function setProperty(el: Element, name: string, value: unknown) {
+    if (isPrototypeKey(name)) return;
+    let names = assigned.get(el);
+    if (!names) assigned.set(el, (names = new Set()));
+    names.add(name);
+    if (isLive(el, name)) writeLive(el, name, value);
+    else properties(el)[name] = value;
+  }
+
+  // A removed property goes back to what a fresh element would have, unless
+  // an attribute of the same name now says otherwise.
+  function resetProperty(el: Element, name: string) {
+    if (isPrototypeKey(name)) return;
+    assigned.get(el)?.delete(name);
+    const fresh = el.localName.includes("-") ? null : defaultsFor(el);
+    if (fresh && name in fresh) {
+      const value = el.hasAttribute(name)
+        ? typeof properties(fresh)[name] === "boolean"
+          ? true
+          : el.getAttribute(name)
+        : properties(fresh)[name];
+      setProperty(el, name, value);
+      assigned.get(el)?.delete(name);
+    } else {
+      delete properties(el)[name];
+      if (name in el) properties(el)[name] = undefined; // A setter on a custom element's prototype.
+    }
+  }
+
+  function defaultsFor(el: Element) {
+    const key = `${el.namespaceURI} ${el.localName}`;
+    let fresh = pristine.get(key);
+    if (!fresh) {
+      fresh = doc.createElementNS(el.namespaceURI, el.localName);
+      pristine.set(key, fresh);
+    }
+    return fresh;
+  }
+
+  // ---- Adopting what's there ----------------------------------------------
+
+  // A mount keeps the nodes the container already holds wherever they fit
+  // the view, whether they came from server-rendered HTML, a static page or
+  // an earlier mount, and makes whatever doesn't fit right. Nodes that are
+  // kept keep their focus, selection, scroll position and anything the user
+  // typed. The HTML can be anything: a node that doesn't fit is replaced, so
+  // the result is always exactly what `create` would have built.
+
+  // Make the children of `parent` into `children`.
+  function adoptChildren(parent: Element, children: Node[]) {
+    let at = parent.firstChild;
+    for (let i = 0; i < children.length; i++) {
+      const node = children[i];
+      const isText = "text" in node;
+      // Comments aren't Jorn's, and whitespace between elements is only
+      // formatting, unless text belongs here.
+      while (at && (!isTextOrElement(at) || (!isText && isBlank(at)))) at = drop(at);
+      if (!at) {
+        parent.appendChild(create(node));
+        continue;
+      }
+      if ("text" in node) {
+        // The HTML parser joins adjacent text into one node, and makes no
+        // node for empty text, so put them back.
+        if (!isTextNode(at) || node.text === "") {
+          parent.insertBefore(create(node), at);
+          continue;
+        }
+        const next = children[i + 1];
+        if (next && "text" in next && at.data.length > node.text.length && at.data.startsWith(node.text)) {
+          at.splitText(node.text.length);
+        }
+      }
+      at = adopt(at, node).nextSibling;
+    }
+    while (at) at = drop(at);
+  }
+
+  // Make `dom` into `node`, and return what's in its place now: `dom`, or a
+  // new node if `dom` couldn't be kept.
+  function adopt(dom: ChildNode, node: Node): ChildNode {
+    if ("text" in node) {
+      if (!isTextNode(dom)) return replace(dom, node);
+      if (dom.data !== node.text) dom.data = node.text;
+      return dom;
+    }
+    const namespace = node.namespace || XHTML;
+    const tag = namespace === XHTML ? node.tag.toLowerCase() : node.tag;
+    if (!isElement(dom) || dom.namespaceURI !== namespace || dom.localName !== tag) return replace(dom, node);
+
+    // Attributes. HTML elements' attribute names are case-insensitive.
+    const html = namespace === XHTML;
+    const wanted = new Set(Object.keys(node.attrs).map((name) => (html ? name.toLowerCase() : name)));
+    const live = new Set<string>();
+    for (const { name } of [...dom.attributes]) {
+      if (wanted.has(html ? name.toLowerCase() : name)) continue;
+      dom.removeAttribute(name);
+      live.add(name);
+    }
+    for (const [name, value] of Object.entries(node.attrs)) {
+      if (attributeIs(dom, name, value)) continue;
+      dom.setAttribute(name, value);
+      live.add(name);
+    }
+
+    // Content.
+    if (typeof node.html === "string") {
+      rawHtml.add(dom);
+      if (dom.innerHTML !== reparsed(dom, node.html)) dom.innerHTML = node.html;
+    } else {
+      rawHtml.delete(dom);
+      // A textarea's value is its content in HTML, and an attribute in a view.
+      const children = node.children ?? [];
+      if (!(html && tag === "textarea" && children.length === 0)) adoptChildren(dom, children);
+    }
+
+    // Live state only where the attribute changed, so what the user typed or
+    // clicked before the app started stays. Then properties and handlers,
+    // which HTML can't carry.
+    for (const name of live) syncLive(dom, name);
+    for (const name of [...(assigned.get(dom) ?? [])]) if (!Object.hasOwn(node.props, name)) resetProperty(dom, name);
+    for (const [name, value] of Object.entries(node.props)) setProperty(dom, name, value);
+    for (const name of [...(handlers.get(dom)?.keys() ?? [])]) if (!Object.hasOwn(node.events, name)) removeEvent(dom, name);
+    for (const [name, options] of Object.entries(node.events)) setEvent(dom, name, options);
+    return dom;
+  }
+
+  function replace(dom: ChildNode, node: Node) {
+    const fresh = create(node);
+    dom.replaceWith(fresh);
+    return fresh;
+  }
+
+  function drop(dom: ChildNode) {
+    const next = dom.nextSibling;
+    dom.remove();
+    return next;
+  }
+
+  // A textarea's `value` attribute is its content in server-rendered HTML.
+  function attributeIs(el: Element, name: string, value: string) {
+    if (el.getAttribute(name) === value) return true;
+    return (
+      name === "value" &&
+      el.namespaceURI === XHTML &&
+      el.localName === "textarea" &&
+      !el.hasAttribute(name) &&
+      (el as HTMLTextAreaElement).defaultValue === value
+    );
+  }
+
+  // Raw HTML as the browser would serialize it in this element, to compare
+  // with what's there without rewriting content that's the same.
+  function reparsed(el: Element, html: string) {
+    const scratch = doc.createElementNS(el.namespaceURI, el.localName);
+    scratch.innerHTML = html;
+    return scratch.innerHTML;
+  }
+
+  // ---- Events --------------------------------------------------------------
+
+  function setEvent(el: Element, name: string, options: EventOptions) {
+    let byName = handlers.get(el);
+    if (!byName) handlers.set(el, (byName = new Map()));
+    if (!byName.has(name)) el.addEventListener(name, listen);
+    byName.set(name, options);
+  }
+
+  function removeEvent(el: Element, name: string) {
+    const byName = handlers.get(el);
+    if (byName && byName.delete(name)) el.removeEventListener(name, listen);
+    held.get(el)?.get(name)?.cancel();
+    held.get(el)?.delete(name);
+  }
+
+  function listen(event: Event) {
+    const el = event.currentTarget as Element;
+    const options = handlers.get(el)?.get(event.type);
+    if (!options) return;
+    // Decided here and now: a server can't answer in time.
+    if (options.preventDefault) event.preventDefault();
+    if (options.stopPropagation) event.stopPropagation();
+    // Events the page fires because of our own DOM changes, like the blur
+    // Chrome sends when a patch removes the focused element, aren't the
+    // user's doing. Mid-patch, their path points into a half-updated tree.
+    if (changing) return;
+    const path = pathOf(el);
+    if (!path) return;
+    remember(el);
+    const payload: Record<string, unknown> = raw ? (event as unknown as Record<string, unknown>) : pick(event, options.include);
+    if (options.include.includes("formFields")) payload.formFields = formFields(event);
+    // An advanced handler decides for itself, on top of its options. Its
+    // program is in this page, so it can answer before we return.
+    if (options.advanced && decide) {
+      const answer = decide({ path, name: event.type, event: payload });
+      if (answer?.preventDefault === true) event.preventDefault();
+      if (answer?.stopPropagation === true) event.stopPropagation();
+    }
+    if ((options.debounce ?? 0) > 0 || (options.throttle ?? 0) > 0) {
+      limited(el, event.type, options, payload);
+    } else {
+      flushHeld();
+      send({ path, name: event.type, event: payload });
+    }
+  }
+
+  // Debounce and throttle hold events back here, so dropped ones never leave
+  // the page. What's held is the latest event's payload, picked when it
+  // fired. Its path is worked out when it's sent, so it fits the tree on
+  // screen by then, and an element that's gone by then sends nothing.
+  function limited(el: Element, name: string, { debounce = 0, throttle = 0 }: EventOptions, payload: Record<string, unknown>) {
+    let byName = held.get(el);
+    if (!byName) held.set(el, (byName = new Map()));
+    let limit = byName.get(name);
+    if (!limit) byName.set(name, (limit = new Limit(el, name)));
+    const current = limit;
+
+    if (debounce > 0) {
+      // Send the last one once they stop. With throttle too, don't hold
+      // them back longer than that.
+      current.hold(payload);
+      clearTimeout(current.debounce);
+      current.debounce = setTimeout(() => current.flush(), debounce);
+      if (throttle > 0 && !current.throttle) current.throttle = setTimeout(() => current.flush(), throttle);
+    } else if (current.throttle) {
+      // Throttle on its own, mid-interval: keep the latest.
+      current.hold(payload);
+    } else {
+      // The first goes now. The latest one held during the interval goes
+      // when it ends, and starts the next one.
+      flushHeld();
+      report(el, name, payload);
+      const interval = () => {
+        current.throttle = setTimeout(() => {
+          current.throttle = undefined;
+          if (!current.waiting) return;
+          current.flush();
+          interval();
+        }, throttle);
+      };
+      interval();
+    }
+  }
+
+  // Held events, in the order they last fired. They go before any event
+  // that fires after them, so a submit never overtakes the debounced typing
+  // that came before it.
+  const holding = new Set<Limit>();
+
+  class Limit {
+    el: Element;
+    name: string;
+    pending: Record<string, unknown> | undefined = undefined;
+    waiting = false;
+    debounce: ReturnType<typeof setTimeout> | undefined = undefined;
+    throttle: ReturnType<typeof setTimeout> | undefined = undefined;
+
+    constructor(el: Element, name: string) {
+      this.el = el;
+      this.name = name;
+    }
+
+    hold(payload: Record<string, unknown>) {
+      this.pending = payload;
+      this.waiting = true;
+      holding.delete(this);
+      holding.add(this);
+    }
+
+    flush() {
+      const { waiting, pending } = this;
+      this.cancel();
+      if (waiting && pending) report(this.el, this.name, pending);
+    }
+
+    cancel() {
+      clearTimeout(this.debounce);
+      clearTimeout(this.throttle);
+      this.debounce = this.throttle = undefined;
+      this.waiting = false;
+      this.pending = undefined;
+      holding.delete(this);
+    }
+  }
+
+  function flushHeld() {
+    for (const limit of [...holding]) limit.flush();
+  }
+
+  function report(el: Element, name: string, payload: Record<string, unknown>) {
+    const path = pathOf(el);
+    if (path) send({ path, name, event: payload });
+  }
+
+  // Paths are computed when the event fires, so they're always correct for
+  // the tree on screen, whatever patches have moved things around.
+  function pathOf(node: ChildNode | ParentNode): Path | null {
+    const path: Path = [];
+    while (node !== container.firstChild) {
+      const parent = node.parentNode;
+      if (!parent || parent === container) return null;
+      path.push(Array.prototype.indexOf.call(parent.childNodes, node));
+      node = parent;
+    }
+    return path.reverse();
+  }
+
+  // ---- Patches -------------------------------------------------------------
+
+  function resolve(path: Path): ChildNode {
+    let node: ChildNode | null | undefined = container.firstChild;
+    // `item` rather than indexing, so a step can only ever reach a child. Raw
+    // HTML is opaque: no path leads inside it.
+    for (const index of path) {
+      node = node && isElement(node) && !rawHtml.has(node) && Number.isInteger(index) ? node.childNodes.item(index) : undefined;
+    }
+    if (!node) throw new Error(`Jorn: no node at path [${path}]`);
+    return node;
+  }
+
+  function elementAt(path: Path): Element {
+    const node = resolve(path);
+    if (!isElement(node)) throw new Error(`Jorn: expected an element at path [${path}]`);
+    return node;
+  }
+
+  // An element whose children Jorn manages, as opposed to raw HTML.
+  function parentAt(path: Path): Element {
+    const el = elementAt(path);
+    if (rawHtml.has(el)) throw new Error(`Jorn: the element at path [${path}] holds raw HTML`);
+    return el;
+  }
+
+  function childAt(el: Element, index: number, path: Path): ChildNode {
+    const child = Number.isInteger(index) ? el.childNodes.item(index) : null;
+    if (!child) throw new Error(`Jorn: no child ${index} at path [${path}]`);
+    return child;
+  }
+
+  function applyPatch(patch: Patch) {
+    switch (patch.op) {
+      case "replace": {
+        resolve(patch.path).replaceWith(create(patch.node));
+        break;
+      }
+      case "set-text": {
+        const node = resolve(patch.path);
+        if (!isTextNode(node)) throw new Error(`Jorn: expected text at path [${patch.path}]`);
+        node.data = patch.text;
+        break;
+      }
+      case "set-html": {
+        const el = elementAt(patch.path);
+        if (!rawHtml.has(el)) throw new Error(`Jorn: expected raw HTML at path [${patch.path}]`);
+        el.innerHTML = patch.html;
+        break;
+      }
+      case "set-attr": {
+        const el = elementAt(patch.path);
+        el.setAttribute(patch.name, patch.value);
+        syncLive(el, patch.name);
+        break;
+      }
+      case "remove-attr": {
+        const el = elementAt(patch.path);
+        el.removeAttribute(patch.name);
+        syncLive(el, patch.name);
+        break;
+      }
+      case "set-prop":
+        setProperty(elementAt(patch.path), patch.name, patch.value);
+        break;
+      case "remove-prop":
+        resetProperty(elementAt(patch.path), patch.name);
+        break;
+      case "set-event":
+        setEvent(elementAt(patch.path), patch.name, patch.options);
+        break;
+      case "remove-event":
+        removeEvent(elementAt(patch.path), patch.name);
+        break;
+      case "append": {
+        const el = parentAt(patch.path);
+        const fragment = doc.createDocumentFragment();
+        for (const node of patch.nodes) fragment.appendChild(create(node));
+        el.appendChild(fragment);
+        break;
+      }
+      case "truncate": {
+        const el = parentAt(patch.path);
+        while (el.childNodes.length > patch.length) el.lastChild?.remove();
+        break;
+      }
+      case "insert": {
+        const el = parentAt(patch.path);
+        if (patch.index < 0 || patch.index > el.childNodes.length) throw new Error(`Jorn: no index ${patch.index} at path [${patch.path}]`);
+        el.insertBefore(create(patch.node), el.childNodes[patch.index] ?? null);
+        break;
+      }
+      case "move": {
+        const el = parentAt(patch.path) as Element & { moveBefore?: (node: ChildNode, before: ChildNode | null) => void };
+        const child = childAt(el, patch.from, patch.path);
+        // `to` counts siblings with the child already taken out.
+        if (patch.to < 0 || patch.to >= el.childNodes.length) throw new Error(`Jorn: no index ${patch.to} at path [${patch.path}]`);
+        const before = el.childNodes[patch.to < patch.from ? patch.to : patch.to + 1] ?? null;
+        // moveBefore keeps focus, selection and running animations where
+        // insertBefore would reset them. Older browsers fall back.
+        if (typeof el.moveBefore === "function") el.moveBefore(child, before);
+        else el.insertBefore(child, before);
+        break;
+      }
+      case "remove": {
+        const el = parentAt(patch.path);
+        childAt(el, patch.index, patch.path).remove();
+        break;
+      }
+      default:
+        throw new Error(`Jorn: unknown patch op ${JSON.stringify((patch as { op: unknown }).op)}`);
+    }
+  }
+
+  // ---- Instructions --------------------------------------------------------
+
+  function byId(id: string): HTMLElement | null {
+    const root = container.getRootNode() as Document | ShadowRoot | Element;
+    const found = "getElementById" in root ? root.getElementById(id) : doc.getElementById(id);
+    if (!found) console.warn(`Jorn: no element with id ${JSON.stringify(id)}`);
+    return found;
+  }
+
+  function runInstruction(instruction: Instruction) {
+    switch (instruction.effect) {
+      case "focus":
+        byId(instruction.id)?.focus();
+        break;
+      case "blur":
+        byId(instruction.id)?.blur();
+        break;
+      case "scroll-into-view":
+        byId(instruction.id)?.scrollIntoView?.();
+        break;
+      case "event": {
+        const CustomEventOf = doc.defaultView?.CustomEvent ?? CustomEvent;
+        container.dispatchEvent(new CustomEventOf(instruction.name, { detail: instruction.detail, bubbles: true, composed: true }));
+        break;
+      }
+      case "client": {
+        const effect = Object.hasOwn(effects, instruction.name) ? effects[instruction.name] : undefined;
+        if (typeof effect === "function") effect(instruction.payload, { container });
+        else console.warn(`Jorn: no client effect called ${JSON.stringify(instruction.name)}`);
+        break;
+      }
+      default:
+        throw new Error(`Jorn: unknown effect ${JSON.stringify((instruction as { effect: unknown }).effect)}`);
+    }
+  }
+
+  return {
+    /**
+     * Render a whole tree. The nodes the container already holds are kept
+     * where they fit, so server-rendered HTML, or an earlier mount, comes to
+     * life without being rebuilt, and the rest is replaced.
+     */
+    mount(node) {
+      changing = true;
+      try {
+        adoptChildren(container, [node]);
+      } finally {
+        changing = false;
+      }
+    },
+
+    /** Apply a list of patches, strictly in order. */
+    patch(patches) {
+      echoed = new Map();
+      changing = true;
+      try {
+        for (const patch of patches) applyPatch(patch);
+      } finally {
+        changing = false;
+        echoed = new Map();
+      }
+    },
+
+    /** Run patcher instructions from Jorn.Effect, in order, after patching. */
+    run(instructions) {
+      for (const instruction of instructions) runInstruction(instruction);
+    },
+
+    /** The DOM node at a path, or `null`. Handy in tests. */
+    nodeAt(path) {
+      try {
+        return resolve(path);
+      } catch {
+        return null;
+      }
+    },
+
+    /** Empty the container and stop reporting its events. */
+    unmount() {
+      changing = true;
+      try {
+        container.replaceChildren();
+      } finally {
+        changing = false;
+      }
+    },
+  };
+}
+
+/**
+ * Start a compiled Jorn program (`Jorn.simple` or `Jorn.application`) in
+ * `container`, in client mode: the program runs in this page.
+ *
+ *   import { start } from "./jorn.js";
+ *
+ *   const app = start(Elm.Main, document.getElementById("app"), {
+ *     flags,                                   // whatever your init expects
+ *     effects: { copy: (text) => ... },        // for Effect.client
+ *   });
+ *   app.ports.notify.send("Saved");            // the program's own ports
+ *   app.shutdown();                            // stop and empty the container
+ *
+ * The program has to declare ports called `toJorn` and `fromJorn`. If yours
+ * are named differently, pass `ports: { toJorn: "...", fromJorn: "..." }`.
+ * Any other ports it declares are the page's, in `ports`, as they would be
+ * from `Elm.Main.init`.
+ */
+export function start(
+  program: Program,
+  container: Element,
+  {
+    flags,
+    effects = {},
+    ports = {},
+  }: { flags?: unknown; effects?: Record<string, ClientEffect>; ports?: { toJorn?: string; fromJorn?: string } } = {},
+): { ports: Ports; shutdown: () => void } {
+  const { toJorn = "toJorn", fromJorn = "fromJorn" } = ports;
+  const app = program.init(flags === undefined ? {} : { flags });
+  const out = app.ports?.[toJorn];
+  const into = app.ports?.[fromJorn];
+  if (!out?.subscribe || !into?.send) {
+    throw new TypeError(`Jorn: start needs a program with ports called ${toJorn} and ${fromJorn}`);
+  }
+  const tell = (message: ToProgram) => into.send(message);
+
+  // An advanced handler's answer has to be back before its listener
+  // returns. A command from the program can't promise that: after each batch
+  // of commands, a port waits for the event loop before handing over the
+  // next. But `send` runs the program's update before it returns, so the
+  // program answers by reading the fields of `reply` that mean yes.
+  function decide(event: Incoming): Decision {
+    const answer = { preventDefault: false, stopPropagation: false };
+    const reply = {
+      get preventDefault() {
+        return (answer.preventDefault = true);
+      },
+      get stopPropagation() {
+        return (answer.stopPropagation = true);
+      },
+    };
+    tell({ decide: event, reply, seen });
+    return answer;
+  }
+
+  // The last message from the program that's on the page. Events say which
+  // view they came from, so they reach the handlers the page showed.
+  let seen = 0;
+  const jorn = connect(container, { send: (event) => tell({ event, seen }), decide, raw: true, effects });
+  const view = container.ownerDocument.defaultView;
+  const routes = router(container, (message) => running && tell(message));
+  // One render per animation frame, however many messages arrive before it.
+  const nextFrame =
+    typeof view?.requestAnimationFrame === "function"
+      ? (callback: () => void) => view.requestAnimationFrame(callback)
+      : (callback: () => void) => setTimeout(callback, 0);
+  let running = true;
+
+  function receive(message: FromProgram) {
+    if (!running) return;
+    // Instructions can cause events, which belong to the view they run on.
+    if ("seq" in message && Number.isInteger(message.seq)) seen = message.seq;
+    draw(jorn, routes, message, () => tell({ painted: true }));
+    if ("frame" in message) nextFrame(() => running && tell({ frame: true }));
+    if ("error" in message && message.error) console.warn(`Jorn: ${message.error}`);
+  }
+  out.subscribe(receive);
+  // An app with URL routing starts once it knows where the page is.
+  if (view) tell({ url: view.location.href });
+
+  return {
+    /**
+     * The program's other ports, by name: `send` into the ones it subscribes
+     * to, and `subscribe` to the ones it sends on. Elm leaves out ports the
+     * program never uses.
+     */
+    ports: otherPorts(app.ports ?? {}, toJorn, fromJorn),
+
+    /** Stop the program and empty the container. Its ports go quiet. */
+    shutdown() {
+      if (!running) return;
+      running = false;
+      routes.follow(false);
+      out.unsubscribe(receive);
+      tell({ shutdown: true });
+      jorn.unmount();
+    },
+  };
+}
+
+/**
+ * Show a Jorn program that runs on a server in `container`, in server mode:
+ * the program runs in `server/jorn.ts`, and this page applies its patches and
+ * sends back events over a websocket.
+ *
+ *   import { stream } from "./jorn.js";
+ *
+ *   const app = stream(document.getElementById("app"), "/app", {
+ *     flags,                                   // sent to the server, untrusted there
+ *     effects: { copy: (text) => ... },        // for Effect.client
+ *   });
+ *   app.close();                               // disconnect and empty the container
+ *
+ * A relative `url` is resolved against the page's address, and `http` and
+ * `https` become `ws` and `wss`. `csrfToken` goes to the server with
+ * `flags`, for its `authorize` check. `flags` can be a function, called each
+ * time the page connects, so a fresh session after a reconnect starts from
+ * what's current. The page's own address goes to the server too, for apps
+ * with URL routing.
+ *
+ * If the connection drops, the page reconnects, backing off up to five
+ * seconds between tries, and picks up its session where it left off.
+ * `heartbeat` is how often, in milliseconds, it checks that the server is
+ * still there. The container's `data-jorn-connection` attribute says how
+ * it's going: `connecting`, `open`, `reconnecting` or `closed`.
+ */
+export function stream(
+  container: Element,
+  url: string | URL,
+  {
+    flags,
+    csrfToken,
+    effects = {},
+    heartbeat = 30_000,
+  }: { flags?: unknown; csrfToken?: string; effects?: Record<string, ClientEffect>; heartbeat?: number } = {},
+): { close: () => void } {
+  const view = container?.ownerDocument?.defaultView;
+  const Socket = view?.WebSocket ?? globalThis.WebSocket;
+  if (typeof Socket !== "function") {
+    throw new TypeError("Jorn: stream needs a browser with WebSocket");
+  }
+  const address = new URL(url, view?.location?.href);
+  if (address.protocol === "http:") address.protocol = "ws:";
+  if (address.protocol === "https:") address.protocol = "wss:";
+
+  let running = true;
+  let socket: WebSocket | null = null;
+  let session: string | null = null; // The server's name for this page's session, to resume it.
+  let seen = 0; // The last message applied, so the server knows what was missed.
+  let lost = false; // A patch didn't fit, so ignore patches until a new mount.
+  let attempt = 0;
+  let retry: ReturnType<typeof setTimeout> | undefined;
+  let pulse: ReturnType<typeof setInterval> | undefined;
+  let heard = true;
+  let pinged = false;
+
+  const post = (message: FromPage) => {
+    if (running && socket?.readyState === socket?.OPEN) socket?.send(JSON.stringify(message));
+  };
+  const jorn = connect(container, { send: (event) => post({ event, seen }), effects });
+  const routes = router(container, post);
+
+  // For CSS: connecting, open, reconnecting or closed.
+  const status = (state: string) => container.setAttribute("data-jorn-connection", state);
+
+  function open() {
+    status(attempt ? "reconnecting" : "connecting");
+    const current = (socket = new Socket(address.href));
+    current.addEventListener("open", () => {
+      post({
+        join: {
+          protocol: PROTOCOL,
+          flags: typeof flags === "function" ? flags() : flags,
+          csrfToken,
+          session: session ?? undefined,
+          seen,
+          url: view?.location?.href,
+        },
+      });
+      status("open");
+      attempt = 0;
+      heard = true;
+      pinged = false;
+      clearInterval(pulse);
+      // The server can die without closing the socket. A page that has heard
+      // nothing for a while asks, and one that gets no answer starts over.
+      pulse = setInterval(() => {
+        if (heard) {
+          heard = false;
+        } else if (!pinged) {
+          pinged = true;
+          post({ ping: true });
+        } else {
+          drop(current, "the server stopped answering");
+        }
+      }, heartbeat);
+    });
+    current.addEventListener("message", ({ data }) => {
+      if (!running || current !== socket) return;
+      heard = true;
+      pinged = false;
+      let message: ToPage;
+      try {
+        message = JSON.parse(data);
+      } catch {
+        console.warn("Jorn: the server sent something that isn't JSON");
+        return;
+      }
+      receive(message);
+    });
+    current.addEventListener("close", ({ code, reason }) => {
+      if (current !== socket) return;
+      // Refusals won't go differently next time.
+      if (code === 1002 || code === 1007 || code === 1008) {
+        console.warn(`Jorn: the server turned this page away (${code}${reason ? `: ${reason}` : ""})`);
+        stop("closed");
+        return;
+      }
+      drop(current, `the connection closed (${code})`);
+    });
+  }
+
+  function receive(message: ToPage) {
+    if ("session" in message) {
+      // A new session: whatever came before is someone else's.
+      if (message.session !== session) seen = 0;
+      session = message.session;
+      return;
+    }
+    if ("seq" in message && Number.isInteger(message.seq)) {
+      if (message.seq <= seen) return;
+      seen = message.seq;
+    }
+    if ("mount" in message) lost = false;
+    else if (lost) return;
+    try {
+      draw(jorn, routes, message, () => post({ painted: true }));
+    } catch (error) {
+      // The page and the server disagree about what's on screen.
+      console.warn(`Jorn: ${(error as Error).message}. Asking the server for the whole view.`);
+      lost = true;
+      post({ remount: true });
+    }
+  }
+
+  // Reconnect, sooner at first and then backing off, with some jitter so a
+  // restarted server isn't hit by every page at once.
+  function drop(dead: WebSocket, why: string) {
+    if (!running || dead !== socket) return;
+    socket = null;
+    clearInterval(pulse);
+    try {
+      dead.close();
+    } catch {
+      // Already gone.
+    }
+    const delay = Math.min(5000, 100 * 2 ** attempt) * (0.5 + Math.random() / 2);
+    attempt++;
+    status("reconnecting");
+    if (attempt === 1) console.warn(`Jorn: ${why}, reconnecting`);
+    retry = setTimeout(open, delay);
+  }
+
+  function stop(state: string) {
+    running = false;
+    routes.follow(false);
+    clearInterval(pulse);
+    clearTimeout(retry);
+    status(state);
+  }
+
+  open();
+
+  return {
+    /** Disconnect, ending the session, and empty the container. */
+    close() {
+      if (!running) return;
+      const last = socket;
+      stop("closed");
+      last?.close(1000);
+      jorn.unmount();
+    },
+  };
+}
+
+/**
+ * Define `<jorn-server-component>`, the element `Jorn.ServerComponent.element`
+ * makes, so that a page can hold server components:
+ *
+ *   <jorn-server-component route="/chat"></jorn-server-component>
+ *
+ * Each one streams the component at its `route` into itself while it's in
+ * the document, sending its `flags` attribute (JSON) and `csrf-token`
+ * attribute when it connects. Moving it keeps the connection. `effects` are
+ * the functions every component's `Effect.client` can call.
+ *
+ * Changing `route`, `flags` or `csrf-token` reconnects, which starts a new
+ * session. Only the first call defines the element, so call it before
+ * anything else does if you have effects to give it.
+ */
+export function defineServerComponent({
+  effects = {},
+  window = globalThis as unknown as Window & typeof globalThis,
+}: { effects?: Record<string, ClientEffect>; window?: Window & typeof globalThis } = {}): void {
+  const registry = window.customElements;
+  if (!registry) throw new TypeError("Jorn: defineServerComponent needs a browser with custom elements");
+  if (registry.get("jorn-server-component")) return;
+
+  registry.define(
+    "jorn-server-component",
+    class extends window.HTMLElement {
+      static observedAttributes = ["route", "flags", "csrf-token"];
+      #app: { close: () => void } | null = null;
+
+      connectedCallback() {
+        if (!this.#app) this.#open();
+      }
+
+      // Moving an element without moveBefore removes it and adds it back
+      // straight away, so only close if it's still gone after this task.
+      disconnectedCallback() {
+        queueMicrotask(() => {
+          if (!this.isConnected) this.#close();
+        });
+      }
+
+      attributeChangedCallback(_name: string, before: string | null, after: string | null) {
+        if (before !== after && this.#app) {
+          this.#close();
+          this.#open();
+        }
+      }
+
+      #open() {
+        const route = this.getAttribute("route");
+        if (route === null) {
+          console.warn("Jorn: a <jorn-server-component> needs a route");
+          return;
+        }
+        let flags: unknown;
+        const json = this.getAttribute("flags");
+        if (json !== null) {
+          try {
+            flags = JSON.parse(json);
+          } catch {
+            console.warn("Jorn: a <jorn-server-component>'s flags aren't JSON");
+          }
+        }
+        this.#app = stream(this, route, { flags, csrfToken: this.getAttribute("csrf-token") ?? undefined, effects });
+      }
+
+      #close() {
+        this.#app?.close();
+        this.#app = null;
+      }
+    },
+  );
+}
+
+type Router = ReturnType<typeof router>;
+
+// What both modes do with a message from the program: mount it, or apply
+// its patches and then its instructions, and say so if it asked. A program
+// with URL routing also sets the title and changes the address.
+function draw(jorn: Patcher, routes: Router, message: FromProgram | ToPage, painted: () => void) {
+  if ("mount" in message) {
+    jorn.mount(message.mount);
+    routes.follow(message.routing === true);
+  }
+  if ("patches" in message) {
+    jorn.patch(message.patches);
+    jorn.run(message.instructions ?? []);
+  }
+  if ("title" in message && typeof message.title === "string") routes.title(message.title);
+  if (("mount" in message || "patches" in message) && message.painted) painted();
+  if ("navigate" in message) routes.navigate(message.navigate);
+}
+
+// The page's side of URL routing, for apps made with
+// Jorn.Navigation.application. Once the program says it routes, clicks on
+// links in the container and the browser's back and forward buttons become
+// messages, and the program's navigation changes the address. The page
+// reports every change of address, so the URL the program sees is always the
+// browser's.
+function router(container: Element, send: (message: { url: string } | { link: string }) => void) {
+  const doc = container.ownerDocument;
+  const view = doc.defaultView;
+  let following = false;
+
+  const report = () => {
+    if (view) send({ url: view.location.href });
+  };
+
+  // The clicks a browser would follow in this tab, like elm/browser: not
+  // with a modifier key, not to another frame or a download, and not ones a
+  // handler already took care of.
+  function click(event: Event) {
+    const mouse = event as MouseEvent;
+    if (mouse.defaultPrevented || mouse.button !== 0) return;
+    if (mouse.ctrlKey || mouse.metaKey || mouse.shiftKey || mouse.altKey) return;
+    const link = (mouse.target as Element | null)?.closest?.("a[href]");
+    if (!link || !container.contains(link)) return;
+    if (link.getAttribute("target") || link.hasAttribute("download")) return;
+    // A server component inside the app has links of its own.
+    for (let node = link.parentNode; node && node !== container; node = node.parentNode) {
+      if ((node as Element).localName === "jorn-server-component") return;
+    }
+    mouse.preventDefault();
+    const href = link.getAttribute("href") ?? "";
+    let absolute = href;
+    try {
+      absolute = new URL(href, link.baseURI).href;
+    } catch {
+      // The program decides what to do with an address it can't read.
+    }
+    send({ link: absolute });
+  }
+
+  return {
+    /** Follow links and history for the program, or stop. */
+    follow(yes: boolean) {
+      if (yes === following || !view) return;
+      following = yes;
+      if (yes) {
+        container.addEventListener("click", click);
+        view.addEventListener("popstate", report);
+      } else {
+        container.removeEventListener("click", click);
+        view.removeEventListener("popstate", report);
+      }
+    },
+
+    title(text: string) {
+      doc.title = text;
+    },
+
+    navigate(instruction: Navigate) {
+      if (!view) return;
+      try {
+        if ("push" in instruction && typeof instruction.push === "string") {
+          view.history.pushState(null, "", instruction.push);
+          report();
+        } else if ("replace" in instruction && typeof instruction.replace === "string") {
+          view.history.replaceState(null, "", instruction.replace);
+          report();
+        } else if ("go" in instruction && Number.isInteger(instruction.go)) {
+          // popstate reports where it lands.
+          view.history.go(instruction.go);
+        } else if ("load" in instruction && typeof instruction.load === "string") {
+          view.location.assign(instruction.load);
+        } else if ("reload" in instruction && typeof instruction.reload === "boolean") {
+          // Firefox reads the argument as "skip the cache". Others ignore it.
+          (view.location.reload as (skipCache?: boolean) => void)(instruction.reload);
+        }
+      } catch (error) {
+        // pushState refuses an address on another site.
+        console.warn(`Jorn: couldn't change the address: ${(error as Error).message}`);
+      }
+    },
+  };
+}
+
+// A program's ports apart from the two Jorn talks to it on.
+function otherPorts(ports: Ports, toJorn: string, fromJorn: string): Ports {
+  return Object.fromEntries(Object.entries(ports).filter(([name]) => name !== toJorn && name !== fromJorn));
+}
+
+// Copy the requested dotted fields (like "target.value") off an event into
+// plain JSON, keeping their nesting.
+function pick(event: Event, include: string[]): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const dotted of include) {
+    const keys = dotted.split(".");
+    if (keys.some(isPrototypeKey)) continue;
+    let value: unknown = event;
+    for (const key of keys) {
+      value = value == null ? undefined : (value as Record<string, unknown>)[key];
+    }
+    if (value === undefined || typeof value === "function") continue;
+
+    let target = out;
+    for (const key of keys.slice(0, -1)) {
+      if (typeof target[key] !== "object" || target[key] === null) target[key] = {};
+      target = target[key] as Record<string, unknown>;
+    }
+    target[keys[keys.length - 1]] = toJson(value);
+  }
+  return out;
+}
+
+// The fields the event's form would submit, as [name, value] pairs, with the
+// button that submitted it. Files can't be sent as text, so they're left out.
+function formFields(event: Event): [string, string][] {
+  const target = event.target as (Element & { form?: HTMLFormElement | null }) | null;
+  const form = target?.nodeName === "FORM" ? (target as HTMLFormElement) : target?.form;
+  if (!form) return [];
+  const FormDataOf = form.ownerDocument.defaultView?.FormData ?? globalThis.FormData;
+  const data = new FormDataOf(form);
+  const submitter = (event as SubmitEvent).submitter as HTMLButtonElement | null | undefined;
+  if (submitter?.name && submitter.form === form) data.append(submitter.name, submitter.value);
+  const fields: [string, string][] = [];
+  for (const [name, value] of data) if (typeof value === "string") fields.push([name, value]);
+  return fields;
+}
+
+function isElement(node: ChildNode | ParentNode): node is Element {
+  return node.nodeType === 1;
+}
+
+function isTextNode(node: ChildNode): node is Text {
+  return node.nodeType === 3;
+}
+
+function isTextOrElement(node: ChildNode) {
+  return node.nodeType === 1 || node.nodeType === 3;
+}
+
+function isBlank(node: ChildNode) {
+  return isTextNode(node) && !/[^ \t\n\f\r]/.test(node.data);
+}
+
+// Property names and event fields come off the wire. These would lead to an
+// object's prototype instead of one of its own fields, so they're ignored.
+function isPrototypeKey(key: string) {
+  return key === "__proto__" || key === "constructor" || key === "prototype";
+}
+
+function toJson(value: unknown): unknown {
+  if (value === null || typeof value !== "object") return value;
+  try {
+    return JSON.parse(JSON.stringify(value));
+  } catch {
+    return null;
+  }
+}

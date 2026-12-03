@@ -52,7 +52,7 @@ start(Elm.Main, document.getElementById("app"));
 
 Each click runs `update`, diffs the new view against the old one in Elm, and sends the page one patch: set the button's text.
 
-The same program runs on a Node server without changes. `attach` from [`server/jorn.js`](server/jorn.js) runs one instance of it for each page, and `stream` shows it in the page over a websocket:
+The same program runs on a Node server without changes. `attach` from [Jorn's server runtime](server) runs one instance of it for each page, and `stream` shows it in the page over a websocket:
 
 ```js
 attach(server, { path: "/app", program: Elm.Main });
@@ -73,9 +73,9 @@ stream(document.getElementById("app"), "/app");
 | `Jorn.ServerComponent` | Put a server component anywhere in a page, as an element. |
 | `Jorn.Static` | Describe a static site in Elm: pages from your views, and the files that go with them. |
 | `Jorn.Dev.Query`, `Jorn.Dev.Simulate` | Test views and apps with `elm-test`: find elements, then click, type and submit, without a browser. |
-| [`client/jorn.js`](client/jorn.js) | The browser side: apply patches to the DOM and report events back. No dependencies. |
-| [`server/jorn.js`](server/jorn.js) | The server side: run a program on Node, one session per page, over a websocket. |
-| [`cli/jorn.mjs`](cli/jorn.mjs) | `jorn build`: write a `Jorn.Static` site to a folder that any static host serves. `jorn dev`: serve it while you work, rebuilt and reloaded on every change. |
+| [`jorn.js`](client) | The browser side: apply patches to the DOM and report events back. No dependencies. |
+| [`jorn/server`](server) | The server side: run a program on Node, one session per page, over a websocket. |
+| [`jorn`](cli) | `jorn build`: write a `Jorn.Static` site to a folder that any static host serves. `jorn dev`: serve it while you work, rebuilt and reloaded on every change. |
 
 [examples/todos](examples/todos) is a complete app, written the way Jorn apps are meant to be. Underneath, the page and the program only exchange JSON: events go in, and only what changed comes back out. A click and a keystroke look like this:
 
@@ -93,7 +93,15 @@ The wire format is specified in [PROTOCOL.md](PROTOCOL.md).
 
 ### Using it
 
-Jorn isn't on the Elm package registry yet. To try it, clone this repo, add its `src` folder to your application's `source-directories` in `elm.json` alongside a dependency on `elm/json` (and `elm/url`, for URL routing with `Jorn.Navigation`), and load `client/jorn.js` in your page. For server mode, also run `npm install` in `server/`. [examples/todos](examples/todos) shows the wiring, and `examples/serve.mjs` runs it both ways. To build an app as a static site, see [cli/README.md](cli/README.md) and [examples/site](examples/site). To test views and apps with `Jorn.Dev.Query` and `Jorn.Dev.Simulate`, add `elm-explorations/test` to your `test-dependencies` and run `elm-test` as usual.
+Jorn isn't on the Elm package registry yet. To try it, clone this repo, and add its `src` folder to your application's `source-directories` in `elm.json` alongside a dependency on `elm/json` (and `elm/url`, for URL routing with `Jorn.Navigation`).
+
+The JavaScript side comes with each [release](https://github.com/bazylhorsey/jorn/releases). `jorn.js` is the script for the page, with its types in `jorn.d.ts`. `jorn-1.0.0.tgz` is a package with that script as `jorn/client`, the server runtime as `jorn/server`, and the `jorn` command, for Node 22.18 or newer:
+
+```
+npm install https://github.com/bazylhorsey/jorn/releases/download/1.0.0/jorn-1.0.0.tgz
+```
+
+It's written in TypeScript that only adds types, so Node runs it from a clone as it is: `node path/to/jorn/cli/jorn.ts build`, after an `npm install` at the clone's root for server mode. [examples/todos](examples/todos) shows the wiring, and `examples/serve.ts` runs it both ways. To build an app as a static site, see [cli/README.md](cli/README.md) and [examples/site](examples/site). To test views and apps with `Jorn.Dev.Query` and `Jorn.Dev.Simulate`, add `elm-explorations/test` to your `test-dependencies` and run `elm-test` as usual.
 
 ## When to use it
 

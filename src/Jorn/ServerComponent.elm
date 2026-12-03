@@ -7,7 +7,7 @@ module Jorn.ServerComponent exposing
 yourself.
 
 A server component is a Jorn program running on a server with `attach` from
-`server/jorn.js`. `element` makes the tag that shows it:
+`jorn/server`. `element` makes the tag that shows it:
 
     ServerComponent.element
         [ ServerComponent.route "/chat"
@@ -15,7 +15,7 @@ A server component is a Jorn program running on a server with `attach` from
         ]
 
 The tag is `<jorn-server-component>`, which `defineServerComponent` in
-`client/jorn.js` defines. It connects when it's added to the page and
+`jorn.js` defines. It connects when it's added to the page and
 disconnects when it's removed. Moving it, for example in a keyed list, keeps
 the connection.
 
@@ -31,7 +31,7 @@ above.
 
 # Hosting
 
-`server/jorn.js` does this for you. These are for hosts that run a Jorn view
+`attach` does this for you. These are for hosts that run a Jorn view
 and move its messages themselves. [PROTOCOL.md](https://github.com/bazylhorsey/jorn/blob/main/PROTOCOL.md)
 has the messages, and `Jorn.Patch` encodes what goes to the page.
 
@@ -79,7 +79,7 @@ csrfToken =
     Attribute.attribute "csrf-token"
 
 
-{-| A script that loads `client/jorn.js` from the given address and defines
+{-| A script that loads `jorn.js` from the given address and defines
 `<jorn-server-component>`, for pages that don't load it already. A page that
 starts a Jorn app with `start` can call `defineServerComponent` itself
 instead, which is also how to give components `Effect.client` functions.

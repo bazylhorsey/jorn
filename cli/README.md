@@ -1,16 +1,21 @@
-# cli/jorn.mjs
+# cli/jorn.ts
 
 The `jorn` command, for static sites: `jorn build` writes one, and `jorn dev` serves it while you work on it. It runs a site written with `Jorn.Static`, an Elm program that lists pages and files, and writes the site to a folder that any static host serves as it is, like GitHub Pages.
 
 ## Building a site
 
-Run it in the folder with your app's `elm.json`:
+Each release has the command in its package, `jorn-1.0.0.tgz`. Install it once in the folder with your app's `elm.json`, giving `npm install` the package's address on the release, and run it there:
 
 ```
-node path/to/jorn/cli/jorn.mjs build
+npm install --save-dev https://github.com/bazylhorsey/jorn/releases/download/1.0.0/jorn-1.0.0.tgz
+npx jorn build
 ```
 
-Or install the command once with `npm install --save-dev path/to/jorn/cli`, and run `npx jorn build`.
+From a clone of this repository, run it with Node 22.18 or newer, which runs the TypeScript as it is:
+
+```
+node path/to/jorn/cli/jorn.ts build
+```
 
 ```
 jorn build [site] [--out folder] [--elm command] [--minify]
@@ -24,7 +29,7 @@ jorn build [site] [--out folder] [--elm command] [--minify]
 It compiles the site with `elm make --optimize` and runs it in Node. The site sends every page, already rendered to HTML, and its assets. Then `jorn build`:
 
 1. Checks every path before it writes anything. Two things can't go in one place, even when only the case of their names differs, since some file systems don't tell those apart. Nothing can go outside the site, and nothing it reads can be inside the folder it replaces.
-2. Copies and compiles the assets, writes each `Static.file`, and copies `client/jorn.js` to `/jorn.js`, from the same checkout as the command, so the page and your Elm code always match. With `--minify`, it minifies the compiled programs and `jorn.js` as it goes.
+2. Copies and compiles the assets, writes each `Static.file`, and writes Jorn's script for the page to `/jorn.js`, from the same copy of Jorn as the command, so the page and your Elm code always match. From a clone, that's [client/jorn.ts](../client/jorn.ts) with its types taken out. With `--minify`, it minifies the compiled programs and `jorn.js` as it goes.
 3. Writes each page: `"/"` to `index.html`, `"/about/"` or `"/about"` to `about/index.html`, and `"/404.html"` to `404.html`.
 4. Adds `?v=` and a hash of the file's contents to every URL in a page that refers to one of the site's scripts or stylesheets (`.js`, `.mjs` or `.css`) from the root. That covers `src` and `href` attributes, and strings in inline scripts and styles, like the `"/jorn.js"` in `import { start } from "/jorn.js"`. A returning visitor never gets new HTML with an old script. Fonts and images keep their URLs, so a preload and the stylesheet that uses the font still agree. A page that refers to a script or stylesheet the site doesn't have gets a warning.
 
@@ -48,10 +53,11 @@ For a site served from a folder of its domain, like a GitHub project page at `ht
 
 ## From code
 
-`build` in [build.mjs](build.mjs) and `dev` in [dev.mjs](dev.mjs) do the same things, for scripts and tests:
+`build` in [build.ts](build.ts) and `dev` in [dev.ts](dev.ts) do the same things, for scripts and tests. The package has them as `jorn/build` and `jorn/dev`:
 
 ```js
-import { build } from "./jorn/cli/build.mjs";
+import { build } from "jorn/build";
+import { dev } from "jorn/dev";
 
 const { pages, files, warnings } = await build({ site: "src/Site.elm", out: "build" });
 const server = await dev({ site: "src/Site.elm", port: 1234 }); // server.url, server.close()
@@ -61,4 +67,4 @@ It takes `elm`, `minify`, `terser`, `cwd` and `log` too, and throws an `Error` w
 
 ## Tests
 
-[test/dev.mjs](test/dev.mjs) runs `jorn dev` on a copy of the example site: what it serves, that it stays inside the site, and rebuilding and reloading after a change, and after a change that doesn't compile. [test/build.mjs](test/build.mjs) builds small sites in a project of their own: every kind of page path and asset, hashes, a site in a folder, and the mistakes `jorn build` has to stop at without touching the last build. CI runs it, and builds [examples/site](../examples/site), which [client/test/site.mjs](../client/test/site.mjs) opens in jsdom.
+[test/dev.ts](test/dev.ts) runs `jorn dev` on a copy of the example site: what it serves, that it stays inside the site, and rebuilding and reloading after a change, and after a change that doesn't compile. [test/build.ts](test/build.ts) builds small sites in a project of their own: every kind of page path and asset, hashes, a site in a folder, and the mistakes `jorn build` has to stop at without touching the last build. CI runs it, and builds [examples/site](../examples/site), which [client/test/site.ts](../client/test/site.ts) opens in jsdom. [test/package.ts](test/package.ts) installs the package a release attaches, from `npm run package`, into a copy of the example site, and builds it with the package's own command.

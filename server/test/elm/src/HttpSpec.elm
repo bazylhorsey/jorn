@@ -1,7 +1,7 @@
 port module HttpSpec exposing (main)
 
 {-| A server component that makes every kind of request elm/http can, for
-server/test/http-elm.mjs. Each result shows up in the view under its own id,
+server/test/http-elm.ts. Each result shows up in the view under its own id,
 where the test reads it.
 -}
 

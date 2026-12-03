@@ -1,7 +1,7 @@
 port module Main exposing (Model, Msg(..), init, main, update, view)
 
 {-| A chat room. Each page gets its own session of this program on the
-server, and the sessions never see each other: server code in `chat.mjs`
+server, and the sessions never see each other: server code in `../chat.ts`
 passes what one says to all of them, through two ports of the program's own.
 -}
 

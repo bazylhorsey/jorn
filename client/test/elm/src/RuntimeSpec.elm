@@ -1,6 +1,6 @@
 port module RuntimeSpec exposing (main)
 
-{-| A small app for client/test/runtime.mjs, using every kind of effect, so
+{-| A small app for client/test/runtime.ts, using every kind of effect, so
 the test can drive `start` and the runtime end to end in jsdom.
 -}
 

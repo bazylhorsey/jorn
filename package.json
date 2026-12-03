@@ -1,0 +1,36 @@
+{
+  "name": "jorn",
+  "version": "1.0.0",
+  "description": "The JavaScript side of Jorn: the browser patcher, the server runtime and the jorn command.",
+  "license": "BSD-3-Clause",
+  "private": true,
+  "type": "module",
+  "exports": {
+    "./client": "./client/jorn.ts",
+    "./server": "./server/jorn.ts",
+    "./build": "./cli/build.ts",
+    "./dev": "./cli/dev.ts"
+  },
+  "bin": {
+    "jorn": "cli/jorn.ts"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "package": "rm -rf dist && tsc -p tsconfig.release.json && cp package.json README.md LICENSE dist && cd dist && npm pkg delete private scripts devDependencies && npm pkg set exports[./client]=./client/jorn.js exports[./server]=./server/jorn.js exports[./build]=./cli/build.js exports[./dev]=./cli/dev.js bin.jorn=cli/jorn.js && npm pack --pack-destination .."
+  },
+  "dependencies": {
+    "ws": "8.23.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.7",
+    "@types/ws": "8.18.2",
+    "elm": "0.19.1-6",
+    "elm-format": "0.8.8",
+    "elm-test": "0.19.1-revision15",
+    "jsdom": "26.1.0",
+    "terser": "5.51.4",
+    "typescript": "7.0.2"
+  }
+}

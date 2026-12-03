@@ -2,7 +2,7 @@ module SiteTest exposing (suite)
 
 {-| What each page of the site holds before the app starts: the app's view
 at the page's address, and what search engines and link previews read.
-client/test/site.mjs checks the folder `jorn build` writes, and what the app
+client/test/site.ts checks the folder `jorn build` writes, and what the app
 does with these pages in a browser.
 -}
 

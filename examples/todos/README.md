@@ -1,15 +1,17 @@
 # Todos
 
-A todo list, written the way a Jorn app is meant to be: an ordinary Elm program on `Jorn.application`, started in the page with `start` from [client/jorn.js](../../client/jorn.js). It keeps the list in localStorage, so it's still there when you come back.
+A todo list, written the way a Jorn app is meant to be: an ordinary Elm program on `Jorn.application`, started in the page with `start` from [jorn.js](../../client). It keeps the list in localStorage, so it's still there when you come back.
 
 Build it, serve the repository root, and open http://localhost:8000/examples/todos/:
 
 ```
 elm make src/Main.elm --output=build/main.js
-node ../serve.mjs
+node ../serve.ts
 ```
 
-The same program also runs on the server. Install the server's dependencies once with `(cd ../../server && npm install)`, start `serve.mjs` again, and open http://localhost:8000/examples/todos/server.html. `src/Main.elm` doesn't change: `server.html` calls `stream` instead of `start`, `update` and `view` run in Node, and focus and saving still happen in the page.
+`serve.ts` gives the page `client/jorn.ts` as `jorn.js`, with its types taken out, the way `jorn build` does.
+
+The same program also runs on the server. Install the server's dependencies once with `npm install` at the repository root, start `serve.ts` again, and open http://localhost:8000/examples/todos/server.html. `src/Main.elm` doesn't change: `server.html` calls `stream` instead of `start`, `update` and `view` run in Node, and focus and saving still happen in the page.
 
 ## What it shows
 
@@ -23,4 +25,4 @@ The same program also runs on the server. Install the server's dependencies once
 - **ARIA.** The ring is a `progressbar` with its values, the filter buttons say which one is pressed, and the count is a live region.
 - **`Element.none`** for parts that come and go, like the footer and the Clear completed button.
 
-CI builds the example and uses it in jsdom with [client/test/example.mjs](../../client/test/example.mjs): adding, ticking, editing, filtering and deleting, once in the page and once on a server.
+CI builds the example and uses it in jsdom with [client/test/example.ts](../../client/test/example.ts): adding, ticking, editing, filtering and deleting, once in the page and once on a server.

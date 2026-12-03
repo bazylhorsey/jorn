@@ -1,0 +1,25 @@
+name: Release
+on:
+  release:
+    types: [published]
+permissions:
+  contents: write
+jobs:
+  attach:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: Build the package
+        run: npm run package
+      - name: Install it in an empty project and use it
+        run: node package.ts
+        working-directory: cli/test
+      - name: Attach it, and the page's jorn.js with its types, to the release
+        run: gh release upload "$TAG" jorn-*.tgz dist/client/jorn.js dist/client/jorn.d.ts --clobber
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}

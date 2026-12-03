@@ -1,6 +1,8 @@
-# client/jorn.js
+# client/jorn.ts
 
 The browser side of Jorn. It applies [Jorn's wire protocol](../PROTOCOL.md) to the DOM and reports events back. One small ES module, no dependencies.
+
+Pages load it as `jorn.js`, which is this file with its types taken out. Types are all the TypeScript adds. Each release attaches `jorn.js`, with its types in `jorn.d.ts`, and has it in its package as `jorn/client`, and `jorn build` writes it into every site.
 
 ## Starting an app
 
@@ -40,7 +42,7 @@ app.ports.saved.subscribe((draft) => localStorage.setItem("draft", JSON.stringif
 
 Elm leaves out ports the program never uses. After `shutdown`, the program ignores its ports.
 
-When the program runs on a server, the page can't reach its ports. Server code can, with `attach`'s `onSession` (see [server/jorn.js](../server#talking-to-sessions)).
+When the program runs on a server, the page can't reach its ports. Server code can, with `attach`'s `onSession` (see [server/](../server#talking-to-sessions)).
 
 ## URL routing
 
@@ -52,7 +54,7 @@ The app's address is always the browser's: `pushUrl` and the rest change the add
 
 ## Showing an app that runs on a server
 
-When the same program runs on a server with [server/jorn.js](../server), `stream` connects the page to it:
+When the same program runs on a server with [Jorn's server runtime](../server), `stream` connects the page to it:
 
 ```js
 import { stream } from "./jorn.js";
@@ -137,4 +139,4 @@ jorn.patch(patches); // after every update, with the output of Jorn.Patch.encode
 
 ## Tests
 
-`test/run.mjs` runs in jsdom: unit tests for live form state and events, then thousands of random view sequences generated in Elm, checking the DOM after every patch and routing every event back through the event router. `test/runtime.mjs` runs a small app through `Jorn.application` and `start`. `test/routing.mjs` clicks every kind of link in an app with URL routing and runs every navigation effect, in the page or, with `server`, on a server. See [CONTRIBUTING.md](../CONTRIBUTING.md) for how to run them.
+`test/run.ts` runs in jsdom: unit tests for live form state and events, then thousands of random view sequences generated in Elm, checking the DOM after every patch and routing every event back through the event router. `test/runtime.ts` runs a small app through `Jorn.application` and `start`. `test/routing.ts` clicks every kind of link in an app with URL routing and runs every navigation effect, in the page or, with `server`, on a server. See [CONTRIBUTING.md](../CONTRIBUTING.md) for how to run them.
