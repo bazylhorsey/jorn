@@ -1,6 +1,8 @@
 module ElementTest exposing (suite)
 
 import Expect
+import Jorn.Attribute as Attribute
+import Jorn.Attribute.Svg as SvgAttr
 import Jorn.Element as Element
 import Jorn.Element.Html as Html
 import Jorn.Element.MathMl as MathMl
@@ -23,6 +25,19 @@ suite =
                 [ Svg.use_ [] [], Svg.missingGlyph [] [] ]
                     |> List.map shape
                     |> Expect.equal [ Just ( Svg.namespace, "use", Vdom.Normal ), Just ( Svg.namespace, "missing-glyph", Vdom.Normal ) ]
+        , test "SVG attributes keep SVG's names" <|
+            \_ ->
+                Svg.svg [ SvgAttr.viewBox "0 0 10 10", SvgAttr.preserveAspectRatio "none" ]
+                    [ Svg.circle [ SvgAttr.cx "5", SvgAttr.strokeWidth "2", SvgAttr.markerEnd "url(#arrow)" ] []
+                    , Svg.feOffset [ SvgAttr.in_ "SourceAlpha", SvgAttr.stdDeviation "3" ] []
+                    ]
+                    |> Element.toString
+                    |> Expect.equal "<svg preserveAspectRatio=\"none\" viewBox=\"0 0 10 10\"><circle cx=\"5\" marker-end=\"url(#arrow)\" stroke-width=\"2\"></circle><feOffset in=\"SourceAlpha\" stdDeviation=\"3\"></feOffset></svg>"
+        , test "cite is an attribute" <|
+            \_ ->
+                Html.blockquote [ Attribute.cite "https://example.com/talk" ] []
+                    |> Element.toString
+                    |> Expect.equal "<blockquote cite=\"https://example.com/talk\"></blockquote>"
         , test "Html.svg and Svg.svg agree" <|
             \_ ->
                 shape (Html.svg [] []) |> Expect.equal (shape (Svg.svg [] []))

@@ -18,17 +18,11 @@ module Jorn.Element.Svg exposing
     , script, style
     )
 
-{-| One function per SVG element, each in the SVG namespace. Attributes go
-through `Jorn.Attribute.attribute`:
+{-| One function per SVG element, each in the SVG namespace. Their
+attributes are in `Jorn.Attribute.Svg`:
 
-    Svg.svg [ Attribute.attribute "viewBox" "0 0 100 100" ]
-        [ Svg.circle
-            [ Attribute.attribute "cx" "50"
-            , Attribute.attribute "cy" "50"
-            , Attribute.attribute "r" "40"
-            ]
-            []
-        ]
+    Svg.svg [ SvgAttr.viewBox "0 0 100 100" ]
+        [ Svg.circle [ SvgAttr.cx "50", SvgAttr.cy "50", SvgAttr.r "40" ] [] ]
 
 Anything missing here works through `Jorn.Element.namespaced` with
 `namespace`.

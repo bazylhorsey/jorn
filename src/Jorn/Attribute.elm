@@ -25,7 +25,7 @@ module Jorn.Attribute exposing
     , shadowrootmode, shadowrootdelegatesfocus, shadowrootclonable
     , shadowrootserializable
     , colspan, rowspan, span, headers, scope, abbr
-    , datetime
+    , cite, datetime
     , role, aria
     , ariaActivedescendant, ariaAtomic, ariaAutocomplete, ariaBraillelabel
     , ariaBrailleroledescription, ariaBusy, ariaChecked, ariaColcount
@@ -152,9 +152,9 @@ For controls you don't want to keep in step with your model.
 @docs colspan, rowspan, span, headers, scope, abbr
 
 
-# Dates
+# Quotes and dates
 
-@docs datetime
+@docs cite, datetime
 
 
 # Accessibility
@@ -1045,6 +1045,14 @@ scope =
 abbr : String -> Attribute msg
 abbr =
     attribute "abbr"
+
+
+{-| Where a quotation in a `blockquote` or `q`, or a change in a `del` or
+`ins`, comes from, as a URL.
+-}
+cite : String -> Attribute msg
+cite =
+    attribute "cite"
 
 
 {-| -}
