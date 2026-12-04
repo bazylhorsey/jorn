@@ -147,14 +147,39 @@ type alias Listener msg =
     Attr Never msg
 
 
-{-| Handle an event with no options beyond the ones on the element.
+{-| Handle any event, with a decoder for the event object:
+
+    Event.on "dragstart" (Decode.succeed DragStarted)
+
+A server component gets only the event fields its handler names with
+`include`, so a handler whose decoder reads the event says which fields:
+
+    Event.include [ "clientX", "clientY" ]
+        (Event.on "pointermove"
+            (Decode.map2 Moved
+                (Decode.field "clientX" Decode.float)
+                (Decode.field "clientY" Decode.float)
+            )
+        )
+
 -}
 on : String -> Decoder msg -> Attr listener msg
 on name decoder =
     Vdom.On name (Decode.map Vdom.handler decoder)
 
 
-{-| Handle an event with explicit options.
+{-| Handle an event with options, one or several joined with `<<`. This
+opens a menu of your own where the browser would open its own:
+
+    Event.custom "contextmenu"
+        (Event.preventDefault << Event.include [ "clientX", "clientY" ])
+        (Decode.map2 OpenMenu
+            (Decode.field "clientX" Decode.float)
+            (Decode.field "clientY" Decode.float)
+        )
+
+It's the same as putting the options around `on`.
+
 -}
 custom : String -> Options msg -> Decoder msg -> Attr listener msg
 custom name options decoder =
@@ -203,7 +228,11 @@ type alias Handler msg =
     }
 
 
-{-| -}
+{-| Fires on `click`:
+
+    Html.button [ Event.onClick Save ] [ Element.text "Save" ]
+
+-}
 onClick : msg -> Attr listener msg
 onClick msg =
     on "click" (Decode.succeed msg)
@@ -216,21 +245,38 @@ onDoubleClick msg =
     on "dblclick" (Decode.succeed msg)
 
 
-{-| Includes `target.value`.
+{-| Fires on `input`, each time a control's value changes, with the new
+value. Includes `target.value`.
+
+    Html.input [ Attribute.value model.name, Event.onInput Rename ]
+
 -}
 onInput : (String -> msg) -> Attr listener msg
 onInput tagger =
     custom "input" (include [ "target.value" ]) (Decode.map tagger targetValue)
 
 
-{-| Fires on `change`. Includes `target.checked`.
+{-| Fires on `change`, with whether a checkbox or radio button is now
+checked. Includes `target.checked`.
+
+    Html.input [ Attribute.type_ "checkbox", Attribute.checked todo.done, Event.onCheck (SetDone todo.id) ]
+
 -}
 onCheck : (Bool -> msg) -> Attr listener msg
 onCheck tagger =
     custom "change" (include [ "target.checked" ]) (Decode.map tagger targetChecked)
 
 
-{-| Prevents the browser's default form submission.
+{-| Fires when a form is submitted, by its button or by Enter in one of its
+fields. Prevents the browser's default form submission.
+
+    Html.form [ Event.onSubmit Save ]
+        [ Html.input [ Attribute.value model.title, Event.onInput Retitle ]
+        , Html.button [] [ Element.text "Save" ]
+        ]
+
+To get the form's fields with the submission instead, see `onSubmitFields`.
+
 -}
 onSubmit : msg -> Attr listener msg
 onSubmit msg =
@@ -261,13 +307,15 @@ onSubmitFields tagger =
     custom "submit" (preventDefault << include [ "formFields" ]) (Decode.map tagger formFields)
 
 
-{-| -}
+{-| Fires on `mousedown`, when a mouse button is pressed over the element.
+-}
 onMouseDown : msg -> Attr listener msg
 onMouseDown msg =
     on "mousedown" (Decode.succeed msg)
 
 
-{-| -}
+{-| Fires on `mouseup`, when a mouse button is released over the element.
+-}
 onMouseUp : msg -> Attr listener msg
 onMouseUp msg =
     on "mouseup" (Decode.succeed msg)
@@ -289,13 +337,17 @@ onMouseLeave msg =
     on "mouseleave" (Decode.succeed msg)
 
 
-{-| -}
+{-| Fires on `mouseover`, when the pointer moves onto the element or one of
+its children.
+-}
 onMouseOver : msg -> Attr listener msg
 onMouseOver msg =
     on "mouseover" (Decode.succeed msg)
 
 
-{-| -}
+{-| Fires on `mouseout`, when the pointer leaves the element or one of its
+children.
+-}
 onMouseOut : msg -> Attr listener msg
 onMouseOut msg =
     on "mouseout" (Decode.succeed msg)
@@ -311,7 +363,7 @@ onKeydown =
     keyHandler "keydown"
 
 
-{-| Includes `key`.
+{-| Fires on `keyup`, with the key that was released. Includes `key`.
 -}
 onKeyup : (String -> msg) -> Attr listener msg
 onKeyup =
@@ -332,32 +384,54 @@ keyHandler name tagger =
 
 {-| Fires when a control's value is committed, for example when a text field
 loses focus or a `select` changes. Includes `target.value`.
+
+    Html.select [ Event.onChange SortBy ] (List.map viewSortOption sortOptions)
+
 -}
 onChange : (String -> msg) -> Attr listener msg
 onChange tagger =
     custom "change" (include [ "target.value" ]) (Decode.map tagger targetValue)
 
 
-{-| -}
+{-| Fires on `focus`, when the element gets focus. It doesn't bubble, so it
+only fires for the element itself: for focus anywhere inside it, use
+`Event.on "focusin"`.
+-}
 onFocus : msg -> Attr listener msg
 onFocus msg =
     on "focus" (Decode.succeed msg)
 
 
-{-| -}
+{-| Fires on `blur`, when the element loses focus. It doesn't bubble, so it
+only fires for the element itself: for anything inside it, use
+`Event.on "focusout"`.
+-}
 onBlur : msg -> Attr listener msg
 onBlur msg =
     on "blur" (Decode.succeed msg)
 
 
-{-| Call `preventDefault` on the event before it reaches Elm.
+{-| Call `preventDefault` on the event before it reaches Elm, so the browser
+doesn't do what it would have done, like following a link:
+
+    Html.a [ Attribute.href "/more", Event.preventDefault (Event.onClick ShowMore) ]
+        [ Element.text "More" ]
+
 -}
 preventDefault : Listener msg -> Attr listener msg
 preventDefault handler =
     Vdom.Options { defaultOptions | preventDefault = True } (Vdom.retag handler)
 
 
-{-| Stop the event from bubbling past the element.
+{-| Stop the event from bubbling past the element, so handlers on the
+elements around it don't hear it:
+
+    Html.li [ Event.onClick (Open item.id) ]
+        [ Element.text item.name
+        , Html.button [ Event.stopPropagation (Event.onClick (Delete item.id)) ]
+            [ Element.text "Delete" ]
+        ]
+
 -}
 stopPropagation : Listener msg -> Attr listener msg
 stopPropagation handler =
@@ -387,7 +461,10 @@ include paths handler =
 
 {-| Wait until the events stop for this many milliseconds, then send only the
 last one. For search fields and anything else where only the final value
-matters.
+matters:
+
+    Html.input [ Event.debounce 300 (Event.onInput Search) ]
+
 -}
 debounce : Int -> Listener msg -> Attr listener msg
 debounce milliseconds handler =
@@ -397,7 +474,11 @@ debounce milliseconds handler =
 {-| Send at most one event per this many milliseconds. The first goes
 straight away, and the latest of the ones that arrive in between goes at the
 end of the interval, so the last one is never lost. For scrolling, dragging
-and other streams of events.
+and other streams of events:
+
+    Html.div [ Event.throttle 50 (Event.include [ "clientX", "clientY" ] (Event.on "pointermove" pointerMoved)) ]
+        [ canvas ]
+
 -}
 throttle : Int -> Listener msg -> Attr listener msg
 throttle milliseconds handler =
@@ -409,19 +490,32 @@ defaultOptions =
     Vdom.defaultOptions
 
 
-{-| -}
+{-| The `value` of the element the event came from, as `onInput` and
+`onChange` decode it. A handler of your own that uses it includes
+`"target.value"`:
+
+    Event.include [ "target.value" ] (Event.on "focusout" (Decode.map Committed Event.targetValue))
+
+-}
 targetValue : Decoder String
 targetValue =
     Decode.at [ "target", "value" ] Decode.string
 
 
-{-| -}
+{-| Whether the element the event came from is checked, as `onCheck` decodes
+it. A handler of your own that uses it includes `"target.checked"`.
+-}
 targetChecked : Decoder Bool
 targetChecked =
     Decode.at [ "target", "checked" ] Decode.bool
 
 
-{-| The `key` of a keyboard event, like `"Enter"`, `"a"` or `"ArrowUp"`.
+{-| The `key` of a keyboard event, like `"Enter"`, `"a"` or `"ArrowUp"`, as
+the keyboard handlers decode it. A handler of your own that uses it includes
+`"key"`:
+
+    Event.custom "keydown" (Event.include [ "key" ]) (Decode.map KeyPressed Event.key)
+
 -}
 key : Decoder String
 key =

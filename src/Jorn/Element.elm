@@ -12,6 +12,27 @@ module Jorn.Element exposing
 so they can be diffed anywhere: in the browser, or on a server streaming
 patches to one.
 
+    import Jorn.Attribute as Attribute
+    import Jorn.Element as Element exposing (Element)
+    import Jorn.Element.Html as Html
+    import Jorn.Event as Event
+
+    view : Model -> Element Msg
+    view model =
+        Html.main_ [ Attribute.class "inbox" ]
+            [ Html.h1 [] [ Element.text "Inbox" ]
+            , if List.isEmpty model.messages then
+                Html.p [] [ Element.text "Nothing new." ]
+
+              else
+                Html.ul [] (List.map viewMessage model.messages)
+            , Html.button [ Event.onClick Refresh ] [ Element.text "Refresh" ]
+            ]
+
+`Jorn.Element.Html`, `Jorn.Element.Svg` and `Jorn.Element.MathMl` have a
+function for each element, `Jorn.Attribute` has the attributes, and
+`Jorn.Event` the handlers.
+
 
 # Types
 
@@ -61,28 +82,45 @@ type alias Element msg =
     Vdom.Element msg
 
 
-{-| An element with any tag name.
+{-| An element with any tag name, for custom elements and anything else
+`Jorn.Element.Html` doesn't have:
+
+    Element.element "star-rating" [ Attribute.property "value" (Encode.int 4) ] []
+
 -}
 element : String -> List (Attribute msg) -> List (Element msg) -> Element msg
 element tag attributes children =
     Vdom.Element "" tag Vdom.Normal attributes children
 
 
-{-| An element in an XML namespace, such as SVG.
+{-| An element in an XML namespace, such as SVG:
+
+    Element.namespaced "http://www.w3.org/2000/svg" "circle" [ Attribute.attribute "r" "4" ] []
+
+`Jorn.Element.Svg` and `Jorn.Element.MathMl` have a function for each of
+their elements.
+
 -}
 namespaced : String -> String -> List (Attribute msg) -> List (Element msg) -> Element msg
 namespaced namespace tag attributes children =
     Vdom.Element namespace tag Vdom.Normal attributes children
 
 
-{-| A text node.
+{-| A text node. Its text is never read as HTML, so it's safe to show
+anything, including what a user typed:
+
+    Html.p [] [ Element.text ("Hello, " ++ model.name) ]
+
 -}
 text : String -> Element msg
 text =
     Vdom.Text
 
 
-{-| Transform the messages produced by a subtree.
+{-| Transform the messages produced by a subtree, to put a view with
+messages of its own inside another:
+
+    Html.div [] [ Element.map GotPickerMsg (Picker.view model.picker) ]
 
 This walks the subtree eagerly, so prefer mapping near the leaves. It stops
 at a `memo`, which maps what it builds when it builds it.

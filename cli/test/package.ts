@@ -1,7 +1,9 @@
 // Tests the package a release attaches, from `npm run package`, the way a
 // project uses it: installed from its tarball into a copy of examples/site,
 // where everything it exports loads as JavaScript, TypeScript finds its
-// types, and its jorn command builds the site.
+// types, and its jorn command builds the site. Then checks what the same
+// release publishes as an Elm package: its version is this one, and every
+// value it exposes has docs.
 //
 // Usage: node cli/test/package.ts
 // Package first, at the repository's root: npm run package
@@ -108,10 +110,24 @@ check(page.includes("<h1>Posts</h1>"), "with its pages", { page: page.slice(0, 2
 const built = await readFile(join(project, "build/jorn.js"), "utf8").catch(() => "");
 check(built !== "" && built === (await readFile(join(installed, "client/jorn.js"), "utf8")), "and the package's own jorn.js");
 
+// The Elm package. jorn.js and the Elm runtime speak one protocol, so a
+// release gives both the same version, from one tag.
+const elmPackage = JSON.parse(await readFile(join(jorn, "elm.json"), "utf8"));
+check(elmPackage.version === version, "elm.json has package.json's version", { elm: elmPackage.version, npm: version });
+const docsFile = join(project, "docs.json");
+execFileSync(elm, ["make", `--docs=${docsFile}`], { cwd: jorn, stdio: "ignore" });
+const docs = JSON.parse(await readFile(docsFile, "utf8"));
+const undocumented = docs.flatMap((module) =>
+  [...module.values, ...module.aliases, ...module.unions, ...module.binops].filter((value) => value.comment.trim() === "").map((value) => `${module.name}.${value.name}`),
+);
+check(undocumented.length === 0, "every value the Elm package exposes has docs", { undocumented });
+const withoutExample = docs.filter((module) => !/^ {4}\S/m.test(module.comment)).map((module) => module.name);
+check(withoutExample.length === 0, "every module of the Elm package shows an example", { withoutExample });
+
 await rm(project, { recursive: true, force: true });
 
 if (failed > 0) {
   console.log(`${failed} check(s) failed`);
   process.exit(1);
 }
-console.log(`The jorn-${version} package installs as JavaScript with types, and its jorn command builds a site.`);
+console.log(`The jorn-${version} package installs as JavaScript with types, and its jorn command builds a site. The Elm package has the same version, and docs for everything it exposes.`);

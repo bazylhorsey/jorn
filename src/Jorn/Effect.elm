@@ -100,28 +100,52 @@ type alias Effect msg =
     Internal.Effect msg
 
 
-{-| Do nothing.
+{-| Do nothing:
+
+    ( { model | name = name }, Effect.none )
+
 -}
 none : Effect msg
 none =
     Internal.Effect []
 
 
-{-| Do several things. They start in order; commands may finish in any order.
+{-| Do several things:
+
+    Effect.batch [ Effect.focus "search", Effect.fromCmd (search model.query) ]
+
+They start in order, and commands may finish in any order.
+
 -}
 batch : List (Effect msg) -> Effect msg
 batch effects =
     Internal.Effect (List.concatMap (\(Internal.Effect items) -> items) effects)
 
 
-{-| Transform the messages an effect sends back, for nested components.
+{-| Transform the messages an effect sends back, for nested components:
+
+    GotPickerMsg pickerMsg ->
+        let
+            ( picker, effect ) =
+                Picker.update pickerMsg model.picker
+        in
+        ( { model | picker = picker }, Effect.map GotPickerMsg effect )
+
 -}
 map : (a -> b) -> Effect a -> Effect b
 map =
     Internal.map
 
 
-{-| Run an ordinary Elm command, such as an HTTP request.
+{-| Run an ordinary Elm command, such as an HTTP request:
+
+    Effect.fromCmd
+        (Http.get
+            { url = "/api/todos"
+            , expect = Http.expectJson GotTodos (Decode.list todoDecoder)
+            }
+        )
+
 -}
 fromCmd : Cmd msg -> Effect msg
 fromCmd cmd =
@@ -129,21 +153,32 @@ fromCmd cmd =
 
 
 {-| Focus the element with this `id`, once the DOM has caught up with the
-update that asked for it.
+update that asked for it, so it can be an element the same update shows for
+the first time:
+
+    StartEditing ->
+        ( { model | editing = True }, Effect.focus "title-input" )
+
 -}
 focus : String -> Effect msg
 focus id =
     instruction "focus" [ ( "id", Encode.string id ) ]
 
 
-{-| Take focus away from the element with this `id`.
+{-| Take focus away from the element with this `id`:
+
+    Effect.blur "search"
+
 -}
 blur : String -> Effect msg
 blur id =
     instruction "blur" [ ( "id", Encode.string id ) ]
 
 
-{-| Scroll the element with this `id` into view.
+{-| Scroll the element with this `id` into view:
+
+    Effect.scrollIntoView ("message-" ++ String.fromInt message.id)
+
 -}
 scrollIntoView : String -> Effect msg
 scrollIntoView id =
@@ -151,8 +186,21 @@ scrollIntoView id =
 
 
 {-| Send `update` this message just before the next render: after the
-current batch of messages, and before the view is diffed. Good for measuring
-or settling state the view depends on.
+current batch of messages, and before the view is diffed. Good for settling
+state the view depends on once, however many messages changed it:
+
+    Received item ->
+        ( { model | pending = item :: model.pending }
+        , if List.isEmpty model.pending then
+            Effect.beforePaint Sort
+
+          else
+            Effect.none
+        )
+
+    Sort ->
+        ( { model | items = sortItems (model.pending ++ model.items), pending = [] }, Effect.none )
+
 -}
 beforePaint : msg -> Effect msg
 beforePaint msg =
@@ -160,7 +208,15 @@ beforePaint msg =
 
 
 {-| Send `update` this message once the next render's patches and patcher
-instructions have been applied to the DOM.
+instructions have been applied to the DOM. Good for measuring what the view
+just put on the page:
+
+    OpenMenu ->
+        ( { model | menuOpen = True }, Effect.afterPaint MenuShown )
+
+    MenuShown ->
+        ( model, Effect.fromCmd (Task.attempt GotMenuSize (Browser.Dom.getElement "menu")) )
+
 -}
 afterPaint : msg -> Effect msg
 afterPaint msg =
@@ -321,7 +377,10 @@ subscribe key decoder =
     Internal.Effect [ Subscribe key decoder ]
 
 
-{-| Stop hearing about a key.
+{-| Stop hearing about a key:
+
+    Effect.unsubscribe "theme"
+
 -}
 unsubscribe : String -> Effect msg
 unsubscribe key =

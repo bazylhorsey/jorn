@@ -29,20 +29,29 @@ type alias Patch =
 
 {-| The patches that turn the first tree into the second. Applying them in
 order is always valid. Identical trees produce `[]`.
+
+    Patch.diff (view model) (view newModel)
+
 -}
 diff : Element msg -> Element msg -> List Patch
 diff =
     Internal.diff
 
 
-{-| Encode patches as a JSON array.
+{-| Encode patches as a JSON array, for a port:
+
+    patches (Patch.encode (Patch.diff (view model) (view newModel)))
+
 -}
 encode : List Patch -> Value
 encode =
     Internal.encode
 
 
-{-| Encode a whole tree, for the initial mount.
+{-| Encode a whole tree, for the initial mount:
+
+    mount (Patch.encodeHtml (view model))
+
 -}
 encodeHtml : Element msg -> Value
 encodeHtml element =

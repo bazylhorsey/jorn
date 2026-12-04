@@ -61,6 +61,9 @@ import Json.Encode as Encode
 
 {-| The element that shows a server component. Its contents come from the
 server, so it takes no children.
+
+    ServerComponent.element [ ServerComponent.route "/chat" ]
+
 -}
 element : List (Attribute msg) -> Element msg
 element attributes =
@@ -69,6 +72,11 @@ element attributes =
 
 {-| Where the component's socket is, like `"/chat"`. A relative address is
 resolved against the page's.
+
+    ServerComponent.route "/chat"
+
+It's the `path` the server gave `attach`.
+
 -}
 route : String -> Attribute msg
 route =
@@ -77,6 +85,17 @@ route =
 
 {-| Flags to send the server when the component connects. The server's
 `flags` function decides whether to use them, since a page can send anything.
+
+    ServerComponent.flags (Encode.object [ ( "room", Encode.string room.id ) ])
+
+On the server, `attach` gets them as `page`:
+
+    attach(server, {
+      path: "/chat",
+      program: Elm.Chat,
+      flags: ({ page, request }) => ({ room: page.room, user: userFor(request) }),
+    });
+
 -}
 flags : Value -> Attribute msg
 flags value =
@@ -85,6 +104,17 @@ flags value =
 
 {-| A token for the server's `authorize` function to check before it starts
 a session, for when the origin check isn't enough.
+
+    ServerComponent.csrfToken model.csrfToken
+
+On the server:
+
+    attach(server, {
+      path: "/chat",
+      program: Elm.Chat,
+      authorize: ({ request, csrfToken }) => csrfToken === tokenFor(request),
+    });
+
 -}
 csrfToken : String -> Attribute msg
 csrfToken =
@@ -130,6 +160,9 @@ type Transport
 `<jorn-server-component>`, for pages that don't load it already. A page that
 starts a Jorn app with `start` can call `defineServerComponent` itself
 instead, which is also how to give components `Effect.client` functions.
+
+    Html.head [] [ ServerComponent.script "/jorn.js" ]
+
 -}
 script : String -> Element msg
 script address =
@@ -148,7 +181,16 @@ script address =
 
 {-| Turn an event the page reported, `{"path": [...], "name": "...",
 "event": {...}}`, into a message, by finding the handler that produced it
-in the view that's on the page.
+in the view that's on the page. For a server of your own, which keeps the
+view it last sent:
+
+    case ServerComponent.decodeEvent model.view event of
+        Ok msg ->
+            update msg model
+
+        Err error ->
+            ( model, log (ServerComponent.errorToString error) )
+
 -}
 decodeEvent : Element msg -> Value -> Result Error msg
 decodeEvent view value =

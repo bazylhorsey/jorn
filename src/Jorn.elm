@@ -118,6 +118,37 @@ type alias Message msg =
 
 {-| An app with no effects: `init` is the first model and `update` returns
 the next one.
+
+    type Msg
+        = Increment
+        | Decrement
+
+    main : Jorn.Program () Int Msg
+    main =
+        Jorn.simple
+            { init = 0
+            , update = update
+            , view = view
+            , ports = { toJorn = toJorn, fromJorn = fromJorn }
+            }
+
+    update : Msg -> Int -> Int
+    update msg count =
+        case msg of
+            Increment ->
+                count + 1
+
+            Decrement ->
+                count - 1
+
+    view : Int -> Element Msg
+    view count =
+        Html.div []
+            [ Html.button [ Event.onClick Decrement ] [ Element.text "-" ]
+            , Element.text (String.fromInt count)
+            , Html.button [ Event.onClick Increment ] [ Element.text "+" ]
+            ]
+
 -}
 simple :
     { init : model
@@ -137,7 +168,41 @@ simple config =
 
 
 {-| An app whose `init` and `update` return effects, and which can subscribe
-to anything Elm offers, such as time or its own ports.
+to anything Elm offers, such as time or its own ports:
+
+    main : Jorn.Program () Model Msg
+    main =
+        Jorn.application
+            { init = \() -> ( { posts = [] }, fetchPosts )
+            , update = update
+            , view = view
+            , subscriptions = \_ -> Time.every 60000 (\_ -> Refresh)
+            , ports = { toJorn = toJorn, fromJorn = fromJorn }
+            }
+
+    update : Msg -> Model -> ( Model, Effect Msg )
+    update msg model =
+        case msg of
+            Refresh ->
+                ( model, fetchPosts )
+
+            GotPosts (Ok posts) ->
+                ( { model | posts = posts }, Effect.none )
+
+            GotPosts (Err _) ->
+                ( model, Effect.none )
+
+    fetchPosts : Effect Msg
+    fetchPosts =
+        Effect.fromCmd
+            (Http.get
+                { url = "/api/posts"
+                , expect = Http.expectJson GotPosts (Decode.list postDecoder)
+                }
+            )
+
+`init` gets the flags the page passes to `start`, as `start(Elm.Main,
+element, { flags })`, decoded as an Elm program's flags are.
 
 Messages are batched: however many arrive before the next animation frame,
 the view is diffed once and the patches go out together.

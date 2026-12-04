@@ -78,7 +78,12 @@ type App flags model msg
         }
 
 
-{-| An app with no effects, like `Jorn.simple`.
+{-| An app with no effects, like `Jorn.simple`:
+
+    counter : Simulate.App () Int Msg
+    counter =
+        Simulate.simple { init = 0, update = update, view = view }
+
 -}
 simple :
     { init : model
@@ -95,6 +100,11 @@ simple app =
 
 
 {-| An app with effects, like `Jorn.application`. Its effects aren't run.
+
+    app : Simulate.App () Model Msg
+    app =
+        Simulate.application { init = init, update = update, view = view }
+
 -}
 application :
     { init : flags -> ( model, Effect msg )
@@ -122,7 +132,10 @@ type alias Running model msg =
     }
 
 
-{-| Start an app with its flags.
+{-| Start an app with its flags:
+
+    Simulate.start { user = "ada" } app
+
 -}
 start : flags -> App flags model msg -> Simulation model msg
 start flags (App app) =
@@ -267,7 +280,10 @@ event target name fields (Simulation simulation) =
 
 
 {-| A click with no event fields, for `Event.onClick` and handlers that
-don't read the event.
+don't read the event:
+
+    Simulate.click (Query.element (Query.text "Save"))
+
 -}
 click : Query -> Simulation model msg -> Simulation model msg
 click target =
@@ -353,7 +369,10 @@ submit target fields =
 
 {-| Log a problem in the simulation's `history` and carry on. For helpers
 built on this module, like one that follows links, to say when something
-didn't work.
+didn't work:
+
+    Simulate.problem { name = "followLink", message = "No link says " ++ label } simulation
+
 -}
 problem : { name : String, message : String } -> Simulation model msg -> Simulation model msg
 problem details (Simulation simulation) =
@@ -391,7 +410,14 @@ log happened simulation =
 -- INSPECTING
 
 
-{-| The app's model now.
+{-| The app's model now:
+
+    counter
+        |> Simulate.start ()
+        |> Simulate.click (Query.element (Query.text "+"))
+        |> Simulate.model
+        |> Expect.equal 1
+
 -}
 model : Simulation model msg -> model
 model (Simulation simulation) =
@@ -406,7 +432,11 @@ view (Simulation simulation) =
     simulation.html
 
 
-{-| Everything sent to the app and every problem, oldest first.
+{-| Everything sent to the app and every problem, oldest first. A test that
+fails can show it, to say how the app got where it is:
+
+    Debug.toString (Simulate.history simulation)
+
 -}
 history : Simulation model msg -> List (Event msg)
 history (Simulation simulation) =

@@ -155,6 +155,9 @@ onPropertyChange name decoder =
 {-| A message for when the component's element is added to the page, and
 again each time it's added back after being taken out. On a server, when a
 page connects or reconnects to the component's session.
+
+    Component.onConnect Connected
+
 -}
 onConnect : msg -> Option msg
 onConnect =
@@ -165,6 +168,17 @@ onConnect =
 It keeps running and can be added back, so this is the time to stop
 subscriptions it doesn't need while it's out. On a server, when the page's
 connection drops.
+
+    options =
+        [ Component.onConnect Connected, Component.onDisconnect Disconnected ]
+
+    subscriptions model =
+        if model.connected then
+            Time.every 1000 Tick
+
+        else
+            Sub.none
+
 -}
 onDisconnect : msg -> Option msg
 onDisconnect =
@@ -210,6 +224,14 @@ delegatesFocus =
 {-| Make the component's element take part in forms. Its value, set with
 `setFormValue`, goes with the form under the element's `name` attribute,
 and it's disabled when a `<fieldset>` around it is.
+
+    options : List (Component.Option Msg)
+    options =
+        [ Component.formAssociated
+        , Component.onFormReset Reset
+        , Component.onFormRestore Restore
+        ]
+
 -}
 formAssociated : Option msg
 formAssociated =
@@ -253,13 +275,21 @@ onFormDisabled =
 
 {-| Set the value the component's element sends with its form. Only for a
 component that's `formAssociated`.
+
+    Picked color ->
+        ( { model | color = Just color }, Component.setFormValue color )
+
 -}
 setFormValue : String -> Effect msg
 setFormValue value =
     instruction "form-value" [ ( "value", Encode.string value ) ]
 
 
-{-| Send nothing with the form, like an empty `<input>` that isn't required.
+{-| Send nothing with the form, like an empty `<input>` that isn't required:
+
+    Cleared ->
+        ( { model | color = Nothing }, Component.clearFormValue )
+
 -}
 clearFormValue : Effect msg
 clearFormValue =
@@ -283,7 +313,10 @@ setPseudoState name =
     instruction "state" [ ( "name", Encode.string name ), ( "on", Encode.bool True ) ]
 
 
-{-| Turn off a custom state.
+{-| Turn off a custom state:
+
+    Component.removePseudoState "loading"
+
 -}
 removePseudoState : String -> Effect msg
 removePseudoState name =
@@ -312,6 +345,13 @@ defaultSlot =
 
 {-| Where the children of the component's element go that have this name in
 their `slot` attribute. What's in the list shows when there are none.
+
+    Html.header [] [ Component.namedSlot "title" [] [ Element.text "Untitled" ] ]
+
+The page fills it like this:
+
+    <my-card><h2 slot="title">Hello</h2></my-card>
+
 -}
 namedSlot : String -> List (Attribute msg) -> List (Element msg) -> Element msg
 namedSlot name attributes =
@@ -331,7 +371,12 @@ slot =
     Attribute.attribute "slot"
 
 
-{-| Name an element of the component's view as a part the page can style.
+{-| Name an element of the component's view as a part the page can style:
+
+    Html.button [ Component.part "button" ] [ Element.text model.label ]
+
+The page's CSS then reaches it as `my-counter::part(button)`.
+
 -}
 part : String -> Attribute msg
 part =
@@ -364,6 +409,9 @@ parts names =
 {-| Pass the parts of a component inside this one on to the page, so its CSS
 can style those too. Each is a part's name, or a name and the name to pass it
 on as, like `"label: inner-label"`.
+
+    Element.element "my-button" [ Component.exportparts [ "label: button-label" ] ] []
+
 -}
 exportparts : List String -> Attribute msg
 exportparts names =

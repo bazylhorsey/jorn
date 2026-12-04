@@ -35,7 +35,10 @@ import Jorn.Element exposing (Element)
 import Jorn.Internal.Vdom as Vdom
 
 
-{-| An element with any tag name and keyed children.
+{-| An element with any tag name and keyed children:
+
+    Keyed.element "todo-list" [] (List.map (\todo -> ( todo.id, viewTodo todo )) todos)
+
 -}
 element : String -> List (Attribute msg) -> List ( String, Element msg ) -> Element msg
 element tag attributes children =
@@ -62,31 +65,36 @@ key ( name, child ) =
     Vdom.Keyed name child
 
 
-{-| -}
+{-| `<ul>`, with keyed `li` children.
+-}
 ul : List (Attribute msg) -> List ( String, Element msg ) -> Element msg
 ul =
     element "ul"
 
 
-{-| -}
+{-| `<ol>`, with keyed `li` children.
+-}
 ol : List (Attribute msg) -> List ( String, Element msg ) -> Element msg
 ol =
     element "ol"
 
 
-{-| -}
+{-| `<div>`, with keyed children.
+-}
 div : List (Attribute msg) -> List ( String, Element msg ) -> Element msg
 div =
     element "div"
 
 
-{-| -}
+{-| `<tbody>`, with keyed `tr` children, for a table whose rows reorder.
+-}
 tbody : List (Attribute msg) -> List ( String, Element msg ) -> Element msg
 tbody =
     element "tbody"
 
 
-{-| -}
+{-| `<dl>`, with keyed children.
+-}
 dl : List (Attribute msg) -> List ( String, Element msg ) -> Element msg
 dl =
     element "dl"
