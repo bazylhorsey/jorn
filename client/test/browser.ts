@@ -5,11 +5,11 @@
 // without disconnecting it. And server components over server-sent events and
 // polling, with the browser's own fetch.
 //
-// Usage: node client/test/browser.ts
+// Usage: node client/test/browser.ts [chromium | firefox | webkit]
 // Build first: cd client/test/elm && elm make src/ComponentSpec.elm src/ThemeSpec.elm src/PlainSpec.elm src/PrerenderSpec.elm --output=build/components.js
 // and elm make src/RuntimeSpec.elm --output=build/runtime.js
-// Needs Playwright with Chromium: npm install --no-save playwright, then
-// npx playwright install chromium.
+// Needs Playwright with that browser, Chromium by default: npm install
+// --no-save playwright, then npx playwright install chromium.
 
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -18,12 +18,18 @@ import type { AddressInfo } from "node:net";
 import { patcher } from "../../cli/build.ts";
 import { attach, render } from "../../server/jorn.ts";
 
+const engines = { chromium: "Chromium", firefox: "Firefox", webkit: "WebKit" };
+const engine = process.argv[2] ?? "chromium";
+if (!Object.hasOwn(engines, engine)) {
+  console.error(`Usage: node browser.ts [${Object.keys(engines).join(" | ")}]`);
+  process.exit(1);
+}
 const require = createRequire(import.meta.url);
 let playwright;
 try {
   playwright = require("playwright");
 } catch {
-  console.error("The browser tests need Playwright: npm install --no-save playwright && npx playwright install chromium");
+  console.error(`The browser tests need Playwright: npm install --no-save playwright && npx playwright install ${engine}`);
   process.exit(1);
 }
 const { Elm } = require("./elm/build/components.js");
@@ -82,7 +88,7 @@ const quiet = { info: () => {}, warn: (line) => console.log(line), error: (line)
 const app = attach(server, { program: Runtime.RuntimeSpec, path: "/app", flags: ({ page }) => page, log: quiet });
 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 
-const browser = await playwright.chromium.launch();
+const browser = await playwright[engine].launch();
 const page = await browser.newPage();
 const problems = [];
 page.on("pageerror", (error) => problems.push(error.message));
@@ -231,5 +237,5 @@ if (failed) {
   process.exit(1);
 }
 console.log(
-  "PASSED: in a browser, a prerendered component shows before it's registered and is taken over as it is, takes part in its form, matches its states, delegates focus, adopts the page's styles, and can be moved, server components work over server-sent events and polling, another script's nodes among an app's don't throw it off, and fields show what update made of a change.",
+  `PASSED: in ${engines[engine]}, a prerendered component shows before it's registered and is taken over as it is, takes part in its form, matches its states, delegates focus, adopts the page's styles, and can be moved, server components work over server-sent events and polling, another script's nodes among an app's don't throw it off, and fields show what update made of a change.`,
 );
