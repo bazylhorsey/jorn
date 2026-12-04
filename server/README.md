@@ -79,7 +79,8 @@ Commands run where the program runs, so its requests, clock and randomness are t
   - They can reach anything your server can, including addresses on your private network. Build URLs from values you trust, not from what a visitor typed.
 - **Time** is the server's. `Time.now` and `Time.every` work as usual, but `Time.here` gives the server's time zone. If your view shows local times, pass the page's offset in the flags (`-new Date().getTimezoneOffset()`, in minutes) and make a zone with `Time.customZone`.
 - **Random** works as usual, seeded from the server's clock.
-- `File.Select` and `File.Download` from `elm/file` need a page, so they don't work on the server. `Debug.log` prints on the server.
+- **`Browser.Dom`, `Browser.Events` and `elm/file`** need a page. On the server, `Browser.Events` subscriptions never fire, and `Browser.Dom` tasks, `File.Select` and `File.Download` throw an error that stops the Node process, and every session with it. Jorn's own effects do those jobs from the page: `Effect.focus`, `Effect.blur` and `Effect.scrollIntoView`, and `Effect.call` with a function the page registers for anything else, like measuring an element or picking a file.
+- `Debug.log` prints on the server.
 
 ## URL routing
 
