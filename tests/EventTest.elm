@@ -154,7 +154,7 @@ suite =
                 Html.form [ Events.onSubmitFields Submitted ] []
                     |> Jorn.Patch.encodeHtml
                     |> Encode.encode 0
-                    |> Expect.equal """{"tag":"form","namespace":"","attrs":{},"props":{},"events":{"submit":{"preventDefault":true,"stopPropagation":false,"include":["formFields"]}},"children":[]}"""
+                    |> Expect.equal """{"tag":"form","events":{"submit":{"preventDefault":true,"include":["formFields"]}}}"""
         , test "an advanced handler answers with its message and what to prevent" <|
             \_ ->
                 [ "Enter", "a", "Escape" ]
@@ -181,7 +181,7 @@ suite =
                 Html.input [ Events.include [ "key" ] (Events.preventDefault (Events.advanced "keydown" (Decode.map (\k -> { message = Typed k, preventDefault = False, stopPropagation = False }) Events.key))) ]
                     |> Jorn.Patch.encodeHtml
                     |> Encode.encode 0
-                    |> Expect.equal """{"tag":"input","namespace":"","attrs":{},"props":{},"events":{"keydown":{"preventDefault":true,"stopPropagation":false,"include":["key"],"advanced":true}},"children":[]}"""
+                    |> Expect.equal """{"tag":"input","events":{"keydown":{"preventDefault":true,"include":["key"],"advanced":true}}}"""
         , test "options wrap a handler of your own, and the result goes in an element's list" <|
             \_ ->
                 Html.input
@@ -197,10 +197,10 @@ suite =
                     |> Jorn.Patch.encodeHtml
                     |> Encode.encode 0
                     |> Expect.equal
-                        ("{\"tag\":\"input\",\"namespace\":\"\",\"attrs\":{\"id\":\"name\"},\"props\":{},\"events\":{"
-                            ++ "\"blur\":{\"preventDefault\":true,\"stopPropagation\":false,\"include\":[],\"throttle\":10},"
-                            ++ "\"focus\":{\"preventDefault\":false,\"stopPropagation\":false,\"include\":[]},"
-                            ++ "\"keydown\":{\"preventDefault\":false,\"stopPropagation\":true,\"include\":[\"key\"],\"debounce\":50}},\"children\":[]}"
+                        ("{\"tag\":\"input\",\"attrs\":{\"id\":\"name\"},\"events\":{"
+                            ++ "\"blur\":{\"preventDefault\":true,\"throttle\":10},"
+                            ++ "\"focus\":{},"
+                            ++ "\"keydown\":{\"stopPropagation\":true,\"include\":[\"key\"],\"debounce\":50}}}"
                         )
         , test "routes through a memo to what it built" <|
             \_ ->

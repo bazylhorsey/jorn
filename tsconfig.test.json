@@ -3,5 +3,5 @@
   "compilerOptions": {
     "strict": false
   },
-  "include": ["client/test/*.ts", "server/test/*.ts", "cli/test/*.ts"]
+  "include": ["client/test/*.ts", "server/test/*.ts", "cli/test/*.ts", "bench/*.ts"]
 }

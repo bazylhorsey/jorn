@@ -35,10 +35,12 @@ export type Path = number[];
 
 /** How the page listens for an event. Elm's `Vdom.EventOptions`. */
 export type EventOptions = {
-  preventDefault: boolean;
-  stopPropagation: boolean;
-  /** The dotted event fields to send, like `"target.value"`. */
-  include: string[];
+  /** Left out when false. */
+  preventDefault?: boolean;
+  /** Left out when false. */
+  stopPropagation?: boolean;
+  /** The dotted event fields to send, like `"target.value"`. Left out when there are none. */
+  include?: string[];
   /** Milliseconds. Left out when not used. */
   debounce?: number;
   /** Milliseconds. Left out when not used. */
@@ -50,14 +52,15 @@ export type EventOptions = {
 /** A text node. */
 export type NodeText = { text: string };
 
-/** An element. `namespace` is `""` for HTML. */
+/** An element. Every field but `tag` is left out when it's empty. */
 export type NodeElement = {
   tag: string;
-  namespace: string;
-  attrs: Record<string, string>;
-  props: Record<string, unknown>;
-  events: Record<string, EventOptions>;
-  /** Left out when the element holds `html`. */
+  /** Left out, or `""`, for HTML. */
+  namespace?: string;
+  attrs?: Record<string, string>;
+  props?: Record<string, unknown>;
+  events?: Record<string, EventOptions>;
+  /** Left out when there are none, and when the element holds `html`. */
   children?: Node[];
   /** Only for an element made with `Element.unsafeRawHtml`, in place of `children`. */
   html?: string;
@@ -208,7 +211,11 @@ const XHTML = "http://www.w3.org/1999/xhtml";
 const SVG = "http://www.w3.org/2000/svg";
 
 // The version of the server mode messages in PROTOCOL.md.
-const PROTOCOL = 1;
+const PROTOCOL = 2;
+
+// What a node or an event's options leave out when it's empty.
+const NONE: Readonly<Record<string, never>> = Object.freeze({});
+const NO_FIELDS: readonly string[] = Object.freeze([]);
 
 // What the live state of a field was when the page reported it.
 type Reported = { value: unknown[]; checked: unknown[] };
@@ -274,7 +281,8 @@ export function connect(
     if ("text" in node) return doc.createTextNode(node.text);
 
     const el = isScript(node) ? inertScript(node.namespace) : node.namespace ? doc.createElementNS(node.namespace, node.tag) : doc.createElement(node.tag);
-    for (const [name, value] of Object.entries(node.attrs)) if (!runsScript(name)) el.setAttribute(name, safeAttribute(name, value));
+    const attrs = node.attrs ?? NONE;
+    for (const name in attrs) if (Object.hasOwn(attrs, name) && !runsScript(name)) el.setAttribute(name, safeAttribute(name, attrs[name]));
     // Children before live state and properties, so a <select> has its
     // options by the time its value is set.
     if (typeof node.html === "string") {
@@ -283,9 +291,9 @@ export function connect(
     } else {
       for (const child of node.children ?? []) el.appendChild(create(child));
     }
-    for (const name of Object.keys(LIVE)) if (Object.hasOwn(node.attrs, name)) syncLive(el, name);
-    for (const [name, value] of Object.entries(node.props)) setProperty(el, name, value);
-    for (const [name, options] of Object.entries(node.events)) setEvent(el, name, options);
+    for (const name in LIVE) if (Object.hasOwn(attrs, name)) syncLive(el, name);
+    if (node.props) for (const [name, value] of Object.entries(node.props)) setProperty(el, name, value);
+    if (node.events) for (const [name, options] of Object.entries(node.events)) setEvent(el, name, options);
     return el;
   }
 
@@ -293,7 +301,7 @@ export function connect(
   // from. One made by parsing HTML into an element outside the document is
   // marked as already started, so adding it to the page, giving it a `src`
   // or changing its text doesn't run it either.
-  function inertScript(namespace: string) {
+  function inertScript(namespace: string | undefined) {
     const holder = doc.createElement("div");
     holder.innerHTML = namespace === SVG ? "<svg><script></script></svg>" : "<script></script>";
     const script = holder.getElementsByTagName("script")[0];
@@ -439,7 +447,7 @@ export function connect(
 
     // Attributes. HTML elements' attribute names are case-insensitive.
     const html = namespace === XHTML;
-    const attrs = Object.entries(node.attrs).filter(([name]) => !runsScript(name));
+    const attrs = Object.entries(node.attrs ?? NONE).filter(([name]) => !runsScript(name));
     const wanted = new Set(attrs.map(([name]) => (html ? name.toLowerCase() : name)));
     const live = new Set<string>();
     for (const { name } of [...dom.attributes]) {
@@ -469,10 +477,12 @@ export function connect(
     // clicked before the app started stays. Then properties and handlers,
     // which HTML can't carry.
     for (const name of live) syncLive(dom, name);
-    for (const name of [...(assigned.get(dom) ?? [])]) if (!Object.hasOwn(node.props, name)) resetProperty(dom, name);
-    for (const [name, value] of Object.entries(node.props)) setProperty(dom, name, value);
-    for (const name of [...(handlers.get(dom)?.keys() ?? [])]) if (!Object.hasOwn(node.events, name)) removeEvent(dom, name);
-    for (const [name, options] of Object.entries(node.events)) setEvent(dom, name, options);
+    const props = node.props ?? NONE;
+    const events = node.events ?? NONE;
+    for (const name of [...(assigned.get(dom) ?? [])]) if (!Object.hasOwn(props, name)) resetProperty(dom, name);
+    for (const [name, value] of Object.entries(props)) setProperty(dom, name, value);
+    for (const name of [...(handlers.get(dom)?.keys() ?? [])]) if (!Object.hasOwn(events, name)) removeEvent(dom, name);
+    for (const [name, options] of Object.entries(events)) setEvent(dom, name, options);
     return dom;
   }
 
@@ -538,8 +548,9 @@ export function connect(
     const path = pathOf(el);
     if (!path) return;
     remember(el);
-    const payload: Record<string, unknown> = raw ? (event as unknown as Record<string, unknown>) : pick(event, options.include);
-    if (options.include.includes("formFields")) payload.formFields = formFields(event);
+    const include = options.include ?? NO_FIELDS;
+    const payload: Record<string, unknown> = raw ? (event as unknown as Record<string, unknown>) : pick(event, include);
+    if (include.includes("formFields")) payload.formFields = formFields(event);
     // An advanced handler decides for itself, on top of its options. Its
     // program is in this page, so it can answer before we return.
     if (options.advanced && decide) {
@@ -1399,7 +1410,7 @@ function otherPorts(ports: Ports, toJorn: string, fromJorn: string): Ports {
 
 // Copy the requested dotted fields (like "target.value") off an event into
 // plain JSON, keeping their nesting.
-function pick(event: Event, include: string[]): Record<string, unknown> {
+function pick(event: Event, include: readonly string[]): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const dotted of include) {
     const keys = dotted.split(".");

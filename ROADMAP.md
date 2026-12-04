@@ -94,4 +94,4 @@ The full feature set comes first. These build on it, and start once 1.0 is out.
 
 ## Performance
 
-The goal is for Jorn to be as fast as Elm allows. The diff already skips attribute work entirely for elements with no attributes, which is most of them, and keyed children turn reorders into a handful of moves. `Element.memo` skips the parts of a view whose dependencies didn't change, so in a long list where one item changes, only that item is built and diffed.
+The goal is for Jorn to be as fast as Elm allows. [`bench/`](bench/README.md) renders the same table with Jorn and with elm/html through the cases framework benchmarks usually measure, and has the latest numbers. The diff skips attributes that are the same as last time, keyed children whose keys didn't change at either end of a list are diffed in place, and reordering n keyed children takes O(n log n) with the fewest moves there can be. `Element.memo` skips the parts of a view whose dependencies didn't change, so in a long list where one item changes, only that item is built and diffed.

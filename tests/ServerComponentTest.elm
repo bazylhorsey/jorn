@@ -49,12 +49,12 @@ suite =
                         , ServerComponent.csrfToken "abc"
                         ]
                         |> encode
-                        |> Expect.equal """{"tag":"jorn-server-component","namespace":"","attrs":{"csrf-token":"abc","flags":"{\\"room\\":\\"elm\\"}","route":"/chat"},"props":{},"events":{},"children":[]}"""
+                        |> Expect.equal """{"tag":"jorn-server-component","attrs":{"csrf-token":"abc","flags":"{\\"room\\":\\"elm\\"}","route":"/chat"}}"""
             , test "script imports the client and defines the element" <|
                 \_ ->
                     ServerComponent.script "/jorn.js"
                         |> encode
-                        |> Expect.equal """{"tag":"script","namespace":"","attrs":{"type":"module"},"props":{},"events":{},"children":[{"text":"import { defineServerComponent } from \\"/jorn.js\\";\\ndefineServerComponent();"}]}"""
+                        |> Expect.equal """{"tag":"script","attrs":{"type":"module"},"children":[{"text":"import { defineServerComponent } from \\"/jorn.js\\";\\ndefineServerComponent();"}]}"""
             , test "script can't be closed early by its address" <|
                 \_ ->
                     ServerComponent.script "/a</script><b>"

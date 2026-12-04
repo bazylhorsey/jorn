@@ -373,7 +373,7 @@ function closed(socket: WebSocket): Promise<{ code?: number; reason?: string; st
 
   // A session whose onSession throws doesn't start.
   const unlucky = connectRaw("/hooked");
-  unlucky.on("open", () => unlucky.send(JSON.stringify({ join: { protocol: 1, flags: 13 } })));
+  unlucky.on("open", () => unlucky.send(JSON.stringify({ join: { protocol: 2, flags: 13 } })));
   check((await closed(unlucky)).code === 1011, "a session onSession throws for closes the socket");
   check(hooks.sessions === 0, "and doesn't keep running", { sessions: hooks.sessions });
   check(log.lines.some((line) => line.includes("unlucky")), "and says why in the log", { lines: log.lines });
@@ -442,11 +442,11 @@ function closed(socket: WebSocket): Promise<{ code?: number; reason?: string; st
   check((await closed(garbled)).code === 1007, "a message that isn't JSON closes the socket");
 
   const forged = connectRaw("/guarded");
-  forged.on("open", () => forged.send(JSON.stringify({ join: { protocol: 1, csrfToken: "guess" } })));
+  forged.on("open", () => forged.send(JSON.stringify({ join: { protocol: 2, csrfToken: "guess" } })));
   check((await closed(forged)).code === 1008, "a page authorize turns down is closed");
 
   const failing = connectRaw("/broken");
-  failing.on("open", () => failing.send(JSON.stringify({ join: { protocol: 1 } })));
+  failing.on("open", () => failing.send(JSON.stringify({ join: { protocol: 2 } })));
   check((await closed(failing)).code === 1011, "a session that can't start closes the socket");
   check(log.lines.some((line) => line.includes("no database")), "and says why in the log", { lines: log.lines });
 
