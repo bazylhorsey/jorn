@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- The `jorn` command's logic is Elm now, in `cli/elm`: its arguments, the usage and the `jorn` section of `package.json`, checking what a site sends and planning where each file goes, reading what a site imports from `jorn.js`, and checking `jorn dev`'s proxies. The package comes with it compiled, and a clone compiles it the first time it runs. The TypeScript that's left reads and writes files, runs elm, terser and Tailwind, and serves. `cli/config.ts` is gone. Its tests are in elm-test.
+
 ## 1.0.1 (2026-12-04)
 
 The first release with the JavaScript package, `jorn-1.0.1.tgz`, and `jorn.js` with its types on it. The Elm package is the same as 1.0.0's apart from the README, whose links now point at these files.

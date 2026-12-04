@@ -13,7 +13,7 @@ npx jorn build
 
 It runs on Node 22.18 or newer, Deno and Bun. With Bun, `bun add --dev` the same address and run `bunx jorn build`. Deno can't install a package from an address, so install it with npm and run `deno run -A node_modules/jorn/cli/jorn.js build`.
 
-From a clone of this repository, run it with any of the three, which run the TypeScript as it is:
+From a clone of this repository, run it with any of the three, which run the TypeScript as it is. The first time each run needs it, the command compiles its own Elm side, in [elm/](elm), with the `elm` that `npm install` put in the clone, or else the one on your PATH:
 
 ```
 node path/to/jorn/cli/jorn.ts build
@@ -126,8 +126,12 @@ const { pages, files, warnings } = await build({ site: "src/Site.elm", out: "bui
 const server = await dev({ site: "src/Site.elm", port: 1234 }); // server.url, server.close()
 ```
 
-It takes `elm`, `minify`, `terser`, `cwd` and `log` too, `dev` takes `host`, `port` and `proxy`, and both throw an `Error` whose message says what went wrong. They don't read `package.json`: `readConfig` in [config.ts](config.ts) does, for the command.
+It takes `elm`, `minify`, `terser`, `cwd` and `log` too, `dev` takes `host`, `port` and `proxy`, and both throw an `Error` whose message says what went wrong. They don't read `package.json`: the command does.
+
+## How it's made
+
+The command's logic is Elm, in [elm/](elm): reading its arguments and the `jorn` section of `package.json`, the usage, checking what the site sends, finding files that would collide and planning where each goes, reading which parts of `jorn.js` the site imports, and checking `jorn dev`'s proxies. [worker.ts](worker.ts) asks it each of those by starting it with the question as its flags, and it answers through a port. A release has it compiled, as `cli/cli.js`. What's left in TypeScript is what needs a computer: reading and writing files, running `elm`, terser and Tailwind, hashing, and `jorn dev`'s server, proxy and file watching.
 
 ## Tests
 
-[test/dev.ts](test/dev.ts) runs `jorn dev` on a copy of the example site: what it serves, that it stays inside the site, requests, event streams and websockets through a proxy to a server of its own, and rebuilding and reloading after a change, and after a change that doesn't compile. Then it checks the settings in `package.json`, and runs the command with some of them and a flag. [test/build.ts](test/build.ts) builds small sites in a project of their own: every kind of page path and asset, hashes, a site in a folder, the mistakes `jorn build` has to stop at without touching the last build, and stylesheets built with Tailwind, whole, utilities only and minified, with no CLI and with a mistake. CI runs it, and builds [examples/site](../examples/site), which [client/test/site.ts](../client/test/site.ts) opens in jsdom. [test/package.ts](test/package.ts) installs the package a release attaches, from `npm run package`, into a copy of the example site, and builds it with the package's own command.
+[test/dev.ts](test/dev.ts) runs `jorn dev` on a copy of the example site: what it serves, that it stays inside the site, requests, event streams and websockets through a proxy to a server of its own, and rebuilding and reloading after a change, and after a change that doesn't compile. Then it runs the command with a setting it doesn't know, `--help`, a command it doesn't have and a port it can't use, and with settings in `package.json` and a flag. [elm/tests](elm/tests) checks the Elm side on its own: every argument and setting, and its mistakes, the plan and its collisions, the parts of `jorn.js` a site imports, and the proxies. [test/build.ts](test/build.ts) builds small sites in a project of their own: every kind of page path and asset, hashes, a site in a folder, the mistakes `jorn build` has to stop at without touching the last build, and stylesheets built with Tailwind, whole, utilities only and minified, with no CLI and with a mistake. CI runs it, and builds [examples/site](../examples/site), which [client/test/site.ts](../client/test/site.ts) opens in jsdom. [test/package.ts](test/package.ts) installs the package a release attaches, from `npm run package`, into a copy of the example site, and builds it with the package's own command.

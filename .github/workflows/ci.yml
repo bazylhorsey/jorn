@@ -40,8 +40,8 @@ jobs:
         if: matrix.elm == '0.19.1'
         run: |
           npm install --no-save elm@0.19.1-6 elm-test@0.19.1-revision15
-          sed -i 's/"elm-version": "0.19.3"/"elm-version": "0.19.1"/' examples/*/elm.json client/test/elm/elm.json server/test/elm/elm.json
-      - run: npx elm-format --validate src tests examples client/test/elm/src server/test/elm/src
+          sed -i 's/"elm-version": "0.19.3"/"elm-version": "0.19.1"/' examples/*/elm.json client/test/elm/elm.json server/test/elm/elm.json cli/elm/elm.json
+      - run: npx elm-format --validate src tests examples client/test/elm/src server/test/elm/src cli/elm/src cli/elm/tests
       - run: npx elm make --docs=docs.json
       - run: npx elm-test --fuzz 1000
       - name: An event option around anything but a handler doesn't compile
@@ -61,6 +61,9 @@ jobs:
       - name: Site example
         run: $GITHUB_WORKSPACE/node_modules/.bin/elm-test --compiler $GITHUB_WORKSPACE/node_modules/.bin/elm
         working-directory: examples/site
+      - name: The jorn command's Elm side
+        run: $GITHUB_WORKSPACE/node_modules/.bin/elm-test --compiler $GITHUB_WORKSPACE/node_modules/.bin/elm
+        working-directory: cli/elm
 
   client:
     name: ${{ matrix.check }}
@@ -83,7 +86,7 @@ jobs:
         if: matrix.elm == '0.19.1'
         run: |
           npm install --no-save elm@0.19.1-6 elm-test@0.19.1-revision15
-          sed -i 's/"elm-version": "0.19.3"/"elm-version": "0.19.1"/' examples/*/elm.json client/test/elm/elm.json server/test/elm/elm.json
+          sed -i 's/"elm-version": "0.19.3"/"elm-version": "0.19.1"/' examples/*/elm.json client/test/elm/elm.json server/test/elm/elm.json cli/elm/elm.json
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/ClientSpec.elm --optimize --output=build/spec.js
         working-directory: client/test/elm
       - name: Browser patcher, unit and randomized tests
@@ -148,7 +151,7 @@ jobs:
         if: matrix.elm == '0.19.1'
         run: |
           npm install --no-save elm@0.19.1-6 elm-test@0.19.1-revision15
-          sed -i 's/"elm-version": "0.19.3"/"elm-version": "0.19.1"/' examples/*/elm.json client/test/elm/elm.json server/test/elm/elm.json
+          sed -i 's/"elm-version": "0.19.3"/"elm-version": "0.19.1"/' examples/*/elm.json client/test/elm/elm.json server/test/elm/elm.json cli/elm/elm.json
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/RuntimeSpec.elm --output=build/runtime.js
         working-directory: client/test/elm
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/RouterSpec.elm --output=build/router.js

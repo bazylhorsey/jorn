@@ -13,7 +13,7 @@ npm install
 ## Before you open a pull request
 
 ```
-npx elm-format --validate src tests
+npx elm-format --validate src tests cli/elm/src cli/elm/tests
 npx elm-test
 npx elm make --docs=docs.json
 ```
@@ -51,6 +51,7 @@ If you touch `cli/`, `Jorn.Static` or the site example, build the example site w
 (cd examples/site && node ../../cli/jorn.ts build)
 (cd client/test && node site.ts)
 (cd cli/test && node build.ts && node dev.ts)
+(cd cli/elm && ../../node_modules/.bin/elm-test --compiler ../../node_modules/.bin/elm)
 ```
 
 If you touch `server/` or `stream`, build `RuntimeSpec.elm`, `RouterSpec.elm` and the todos example as above, and the server's HTTP test app and the chat example, then run the server's tests, and the todos example and the routing test in server mode:
