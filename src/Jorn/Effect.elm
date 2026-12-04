@@ -5,6 +5,7 @@ module Jorn.Effect exposing
     , focus, blur, scrollIntoView
     , beforePaint, afterPaint
     , event, client, call, CallError(..)
+    , provide, subscribe, unsubscribe
     )
 
 {-| Effects as values. `update` returns a description of what should happen,
@@ -70,6 +71,18 @@ Each takes an element's `id`.
 # Talking to the page
 
 @docs event, client, call, CallError
+
+
+# Contexts
+
+A context is a value an app or component provides to the elements inside
+it, which any of them can subscribe to without it being passed down through
+every attribute. A theme, the signed-in user, or a form's state shared by
+the fields in it are typical. It works with any element that speaks the
+[context protocol](https://github.com/webcomponents-cg/community-protocols/blob/main/proposals/context.md),
+not only Jorn's.
+
+@docs provide, subscribe, unsubscribe
 
 -}
 
@@ -247,6 +260,48 @@ outcome decoder answer =
         )
         answer
         |> Result.withDefault (decodeWith Encode.null)
+
+
+{-| Provide a value under a key to every element inside this app or
+component that asks for it, including components in its slots:
+
+    Effect.provide "theme" (Encode.string "dark")
+
+Providing the same key again sends the new value to everyone who
+subscribed. The first app or component above an element that provides a key
+is the one that answers it.
+
+In server mode the value goes to the page, and is what a page's elements get.
+
+-}
+provide : String -> Value -> Effect msg
+provide key value =
+    Internal.Effect [ Provide key value ]
+
+
+{-| Ask the app or component above this one for the value of a key, and get a
+message now and every time it changes:
+
+    Effect.subscribe "theme" (Decode.map ThemeChanged Decode.string)
+
+Only an element above that already provides the key answers, so subscribe
+once it's there, as a component usually is by the time it starts. A
+component that's moved to another place in the page asks again there.
+Subscribing to a key again replaces the decoder.
+
+In server mode the page asks, and sends what it gets to the server as JSON.
+
+-}
+subscribe : String -> Decoder msg -> Effect msg
+subscribe key decoder =
+    Internal.Effect [ Subscribe key decoder ]
+
+
+{-| Stop hearing about a key.
+-}
+unsubscribe : String -> Effect msg
+unsubscribe key =
+    Internal.Effect [ Unsubscribe key ]
 
 
 instruction : String -> List ( String, Value ) -> Effect msg

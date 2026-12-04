@@ -95,11 +95,16 @@ Effects that have to touch the DOM travel as instructions, applied in order righ
 | `focus` | `id` | `focus()` the element |
 | `blur` | `id` | `blur()` the element |
 | `scroll-into-view` | `id` | `scrollIntoView()` the element |
-| `event` | `name`, `detail` | Dispatch a `CustomEvent` from the container that bubbles and is composed |
+| `event` | `name`, `detail` | Dispatch a `CustomEvent` from the container, or a component's element, that bubbles and is composed |
 | `client` | `name`, `payload` | Call the function the page registered under `name`, with `payload` |
 | `call` | `id`, `name`, `payload` | The same, and send back what the function gives (below) |
+| `provide` | `key`, `value` | Provide `value` under `key` to the elements inside the container that ask for it, and send it to those that subscribed (see [Contexts](#contexts)) |
+| `subscribe` | `key` | Ask the elements above for `key`, and send the program each value it gets (see [Contexts](#contexts)) |
+| `unsubscribe` | `key` | Stop listening for `key` |
+| `form-value` | `value` | Set a component's form value with its element's `ElementInternals.setFormValue`: a string, or `null` for none |
+| `state` | `name`, `on` | Add a custom state to a component's element, for CSS `:state()`, or remove it when `on` is `false` |
 
-An `id` that matches nothing, or a `client` name nobody registered, is reported with a console warning and skipped.
+An `id` that matches nothing, or a `client` name nobody registered, is reported with a console warning and skipped, and so is a `form-value` or `state` for an element that can't have one.
 
 **Calls.** A `call` is numbered by the program with `id`, counting up from 1. The page runs the function straight away, like `client`, and answers once it's done, never before `run` returns, with one of these:
 
@@ -144,6 +149,7 @@ Program to page, on `toJorn`:
 | `{ "seq": n, "navigate": instruction }` | Change the address (see [URL routing](#url-routing)) |
 | `{ "html": "...", "title": "..." }` | The answer to `html`: the view as HTML, written by `Element.toString`, with the title if the program sets one |
 | `{ "resumed": { "messages": [...], "remounted": bool } }` | The answer to `resume` (see [Server mode](#server-mode)) |
+| `{ "component": description }` | The answer to `describe` (see [Components](#components)): what a component's element passes on, or `null` for a program that isn't a component |
 | `{ "error": "..." }` | Log it. The program got an event or message it couldn't read |
 
 A program with URL routing adds `"routing": true` to every `mount`, and `"title": "..."` to a `mount` and to any `patches` message whose view changed the title. The page sets `document.title` to it.
@@ -154,7 +160,7 @@ Page to program, on `fromJorn`:
 
 | Message | Program behavior |
 |---|---|
-| `{ "url": "..." }` | Sent once when the page starts the program, and again whenever the address changes. A program with URL routing starts with the first, and gets `onUrlChange` for the rest. Others ignore it |
+| `{ "url": "..." }` | Sent once when the page starts the program, and again whenever the address changes. A program with URL routing starts with the first, and gets `onUrlChange` for the rest. A component starts with the first too. Others ignore it |
 | `{ "event": { "path", "name", "event" }, "seen": n }` | Route the event to its handler in the view the page showed, and run `update` |
 | `{ "decide": { "path", "name", "event" }, "seen": n, "reply": object }` | Run the handler's decoder, but not `update`, and answer through `reply` before `send` returns (below) |
 | `{ "link": "..." }` | Someone clicked a link (see [URL routing](#url-routing)) |
@@ -162,6 +168,12 @@ Page to program, on `fromJorn`:
 | `{ "painted": true }` | Run `afterPaint` messages |
 | `{ "remount": true, "seen": n }` | Send the whole view again, as `mount`. `seen` is the message the page couldn't apply, which it skipped with every message after it, so the program follows the `mount` with a `patches` message holding the calls from those, which the page never ran. Without `seen`, it sends only the `mount` |
 | `{ "call": n, ... }` | The answer to a call (see [Calls](#patcher-instructions)). Run `update` with the message it makes |
+| `{ "context": { "key": "...", "value": ... } }` | The value of a context the program subscribed to. Run `update` with the message its decoder makes, if it still listens for `key` |
+| `{ "describe": true }` | Answer with `component`, started or not |
+| `{ "attribute": { "name": "...", "value": ... } }` | A component's element has this attribute now, or not, with `null`. Run `update` with the message the component's decoder for it makes, if it has one |
+| `{ "property": { "name": "...", "value": ... } }` | The same for a property |
+| `{ "lifecycle": "connect" }`, `"disconnect"`, `"adopt"` | A component's element was added to the page, taken out, or moved to another document. In server mode the server sends `connect` and `disconnect`, when the page connects and when its connection drops |
+| `{ "formReset": true }`, `{ "formRestore": "..." }`, `{ "formAutofill": "..." }`, `{ "formDisabled": bool }` | What a form-associated component's element hears from its form |
 | `{ "html": true }` | Send the view as HTML. `render` in the server runtime asks for it, for the first load of a page |
 | `{ "keep": n }` | Keep the last `n` messages for the page, so a page that reconnects can be sent what it missed. The server sends it first. Without it, none are kept |
 | `{ "resume": n }` | A page that applied everything up to `seq` `n` is back. Answer with `resumed` (see [Server mode](#server-mode)) |
@@ -202,6 +214,8 @@ Page to server:
 | `{ "painted": true }` | Pass it to the program |
 | `{ "remount": true, "seen": n }` | The page couldn't apply message `n`. Pass it to the program, which sends the whole view again, and the calls the page skipped |
 | `{ "call": n, ... }` | The answer to a call. Pass it to the program |
+| `{ "context": { "key", "value" } }` | The value of a context the program subscribed to. Pass it to the program |
+| `{ "attribute": { "name", "value" } }`, `{ "property": { "name", "value" } }` | What the component's `<jorn-server-component>` was given (see [Components](#components)). Pass it to the program |
 | `{ "url": "..." }`, `{ "link": "..." }` | Pass it to the program (see [URL routing](#url-routing)) |
 | `{ "ping": true }` | Answer `{ "pong": true }` |
 
@@ -215,7 +229,9 @@ Anything else from the page is ignored. Server to page, numbered by the program 
 | `{ "seq": n, "navigate": instruction }` | As in client mode: change the address, and report it |
 | `{ "pong": true }` | Nothing. It only shows the server is there |
 
-`mount` and `patches` carry `routing` and `title` as in client mode.
+`mount` and `patches` carry `routing` and `title` as in client mode, and `mount` carries `component` and `contexts`.
+
+The server tells the program `{ "lifecycle": "connect" }` when a page starts a session, and again when it resumes one, and `{ "lifecycle": "disconnect" }` when a page's connection drops and the session waits for it. Only a component listens for them.
 
 The program sends `mount` with `painted` when it answers `remount`, so `afterPaint` messages waiting on patches the page never applied still run.
 
@@ -224,6 +240,34 @@ The program sends `mount` with `painted` when it answers `remount`, so `afterPai
 **Heartbeats.** The server pings every socket (with websocket ping frames, every 30 seconds by default) and drops one that hasn't answered the last ping. The page sends `{ "ping": true }` when it hasn't heard from the server for a while, and reconnects if no answer comes.
 
 The server closes the socket with 1002 if the first message isn't a `join` for a protocol it speaks, 1007 if a message isn't JSON, 1008 if it won't let the page in or the page sends too many messages, 1013 if it's running as many sessions as it allows, and 1011 if the session can't start. A page doesn't reconnect after 1002, 1007 or 1008.
+
+## Components
+
+A program made with `Jorn.component` runs in each element of a custom element that `register` in `jorn.js` defines. A whole view from it carries a description of the component, which `describe` also answers with:
+
+```json
+{ "attributes": ["count", "disabled"], "properties": ["items"], "formAssociated": false, "openShadowRoot": true, "delegatesFocus": false, "adoptStyles": true }
+```
+
+`register` starts the program once without its address, so it doesn't start, and asks it to `describe` itself, since an element's observed attributes and whether it's form-associated are fixed when it's defined. Then it stops that program and defines the element. Each element attaches a shadow root as the description says, unless it has a declarative one from HTML, and starts its own program in it when it's first added to the page. Before the program's `url`, the element sends the attributes and properties it was given, which a waiting component applies after `init`, so its first view shows them. From then on it sends every change, its lifecycle, and its form callbacks. The element's properties are accessors on its prototype, and a property set before the element was defined is set again through them.
+
+A `<jorn-server-component>` showing a component on a server reads the description from each `mount`. It watches the component's attributes on itself, defines its properties on itself, and sends their values after each `mount` and after the server says it resumed the session, and every change in between. It has no shadow root and no part in forms, and its own `ElementInternals` hold the component's states.
+
+## Contexts
+
+Contexts follow the [context protocol](https://github.com/webcomponents-cg/community-protocols/blob/main/proposals/context.md) for web components. To subscribe, the page dispatches a `context-request` event from the program's element, the container or the component's element, that bubbles and is composed, with the key as `context`, the element as `contextTarget`, a `callback`, and `subscribe` set to `true`. The first element above that provides the key stops the event and calls `callback` with the value and a function to unsubscribe, and calls it again whenever the value changes. The page sends each value to the program, `null` for `undefined`. Only answers to the latest request for a key count. A component's element lets go of its providers when it's taken out of the page and asks again when it's added back.
+
+Elements start in any order, so a request can come before its provider. When the page starts providing a key, it dispatches a `context-provider` event from the program's element, bubbling and composed, with the key as `context`, and a request nobody has answered yet is made again then.
+
+The page listens for `context-request` events on the container, or on the component's shadow root, which also hears the requests of the elements in its slots, and answers those for keys the program provides, but not the program's own requests.
+
+A whole view carries every context the program provides and every key it subscribes to, left out when there are none:
+
+```json
+{ "seq": 1, "mount": { ... }, "contexts": { "provide": { "theme": "dark" }, "subscribe": ["user"] } }
+```
+
+The page provides and subscribes to exactly those, dropping the rest, so after a remount or a new session it has what the program has. In server mode values travel as JSON.
 
 ## Semantics worth knowing
 

@@ -34,6 +34,15 @@ describeItems (Internal.Effect items) =
 
                 AfterPaint msg ->
                     "after " ++ Debug.toString msg
+
+                Provide key value ->
+                    "provide " ++ key ++ " " ++ Encode.encode 0 value
+
+                Subscribe key _ ->
+                    "subscribe " ++ key
+
+                Unsubscribe key ->
+                    "unsubscribe " ++ key
         )
         items
 
@@ -92,6 +101,24 @@ suite =
                         , """navigate {"reload":false}"""
                         , """navigate {"reload":true}"""
                         ]
+        , test "contexts are provided, subscribed to and let go of by key" <|
+            \_ ->
+                Effect.batch
+                    [ Effect.provide "theme" (Encode.string "dark")
+                    , Effect.subscribe "user" Decode.string
+                    , Effect.unsubscribe "user"
+                    ]
+                    |> describeItems
+                    |> Expect.equal [ "provide theme \"dark\"", "subscribe user", "unsubscribe user" ]
+        , test "a context's value becomes a message, through map" <|
+            \_ ->
+                case Effect.map String.length (Effect.subscribe "user" Decode.string) of
+                    Internal.Effect [ Subscribe "user" decoder ] ->
+                        Decode.decodeString decoder "\"Jorn\""
+                            |> Expect.equal (Ok 4)
+
+                    _ ->
+                        Expect.fail "expected one subscription"
         , test "a call carries its name and payload, and its number comes later" <|
             \_ ->
                 Effect.batch [ Effect.call "measure" (Encode.string "chart") Decode.int identity, Effect.focus "a" ]

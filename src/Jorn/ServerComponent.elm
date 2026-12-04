@@ -23,6 +23,18 @@ The component talks to the page around it with `Effect.event`, which
 dispatches a DOM event from this element. Listen for it with `Event.on`, as
 above.
 
+A component made with `Jorn.component` hears this element's other
+attributes and properties, the ones its options listen for, so a page passes
+it values the same way whether it runs in the page or on a server:
+
+    ServerComponent.element
+        [ ServerComponent.route "/counter"
+        , Attribute.attribute "count" "5"
+        ]
+
+Its states, from `Component.setPseudoState`, are this element's. It has no
+shadow root and no part in forms.
+
 
 # Embedding
 

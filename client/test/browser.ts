@@ -1,0 +1,135 @@
+// Tests for components in a real browser, for what jsdom can't do: the
+// declarative shadow root Component.prerender writes, which the component
+// takes over without building its view again, forms, custom states, focus
+// that the shadow root delegates, the page's stylesheets in the shadow root,
+// and moving an element without disconnecting it.
+//
+// Usage: node client/test/browser.ts
+// Build first: cd client/test/elm && elm make src/ComponentSpec.elm src/ThemeSpec.elm src/PlainSpec.elm src/PrerenderSpec.elm --output=build/components.js
+// Needs Playwright with Chromium: npm install --no-save playwright, then
+// npx playwright install chromium.
+
+import { readFile } from "node:fs/promises";
+import { createServer } from "node:http";
+import { createRequire } from "node:module";
+import type { AddressInfo } from "node:net";
+import { patcher } from "../../cli/build.ts";
+import { render } from "../../server/jorn.ts";
+
+const require = createRequire(import.meta.url);
+let playwright;
+try {
+  playwright = require("playwright");
+} catch {
+  console.error("The browser tests need Playwright: npm install --no-save playwright && npx playwright install chromium");
+  process.exit(1);
+}
+const { Elm } = require("./elm/build/components.js");
+
+let failed = 0;
+function check(condition, what, detail = {}) {
+  if (!condition) {
+    failed++;
+    console.log(`FAILED: ${what}`, JSON.stringify(detail));
+  }
+}
+
+// The page: a form with the counter in it, as the server renders it.
+const { html } = await render(Elm.PrerenderSpec);
+const files = {
+  "/": {
+    type: "text/html",
+    body: `<!doctype html><html><head><link rel="stylesheet" href="/style.css"></head><body>${html}
+      <script src="/components.js"></script>
+      <script type="module">
+        import { register } from "/jorn.js";
+        window.registerCounter = () => register(Elm.ComponentSpec, "counter-spec");
+      </script></body></html>`,
+  },
+  "/jorn.js": { type: "text/javascript", body: await patcher() },
+  "/components.js": { type: "text/javascript", body: await readFile(new URL("./elm/build/components.js", import.meta.url), "utf8") },
+  "/style.css": { type: "text/css", body: "button { color: rgb(1, 2, 3); }" },
+};
+const server = createServer((request, response) => {
+  const file = files[new URL(request.url ?? "/", "http://localhost").pathname];
+  if (!file) return response.writeHead(404).end();
+  response.writeHead(200, { "content-type": file.type }).end(file.body);
+});
+await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+
+const browser = await playwright.chromium.launch();
+const page = await browser.newPage();
+const problems = [];
+page.on("pageerror", (error) => problems.push(error.message));
+page.on("console", (message) => {
+  if (["warning", "error"].includes(message.type()) && !message.text().startsWith("Compiled in DEV mode")) problems.push(message.text());
+});
+await page.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}/`);
+
+const before = await page.evaluate(() => {
+  const root = document.getElementById("counter").shadowRoot;
+  // Keep a node of the prerendered view, to see that it stays.
+  (window as unknown as { prerendered: unknown }).prerendered = root?.getElementById("count");
+  return { count: root?.getElementById("count")?.textContent, log: root?.getElementById("log")?.textContent };
+});
+check(before.count === "5", "the browser shows the prerendered view, with the attributes applied, before the component is registered", before);
+check(before.log === "init|count 5", "as init and update made it", before);
+
+await page.evaluate(() => (window as unknown as { registerCounter: () => Promise<void> }).registerCounter());
+const log = () => page.evaluate(() => document.getElementById("counter").shadowRoot.getElementById("log").textContent);
+await page.waitForFunction(() => document.getElementById("counter").shadowRoot.getElementById("log").textContent.endsWith("|connect"));
+check((await log()) === "init|count 5|connect", "the component starts from the same model", { log: await log() });
+
+await page.click("#inc");
+await page.waitForFunction(() => document.getElementById("counter").shadowRoot.getElementById("count").textContent === "6");
+const after = await page.evaluate(() => ({
+  same: document.getElementById("counter").shadowRoot.getElementById("count") === (window as unknown as { prerendered: unknown }).prerendered,
+  value: new FormData(document.getElementById("form") as HTMLFormElement).get("clicks"),
+  even: document.getElementById("counter").matches(":state(even)"),
+}));
+check(after.same, "the component takes over the prerendered nodes instead of building them again", after);
+check(after.value === "6", "its form value goes with its form, under its name", after);
+check(after.even, "its states match :state()", after);
+await page.click("#inc");
+await page.waitForFunction(() => !document.getElementById("counter").matches(":state(even)"));
+
+await page.evaluate(() => (document.getElementById("form") as HTMLFormElement).reset());
+await page.waitForFunction(() => document.getElementById("counter").shadowRoot.getElementById("log").textContent.endsWith("|reset"));
+await page.evaluate(() => ((document.getElementById("fieldset") as HTMLFieldSetElement).disabled = true));
+await page.waitForFunction(() => document.getElementById("counter").shadowRoot.getElementById("log").textContent.endsWith("|reset|disabled"));
+await page.evaluate(() => ((document.getElementById("fieldset") as HTMLFieldSetElement).disabled = false));
+await page.waitForFunction(() => document.getElementById("counter").shadowRoot.getElementById("log").textContent.endsWith("|disabled|enabled"));
+
+const focused = await page.evaluate(() => {
+  document.getElementById("counter").focus();
+  return document.getElementById("counter").shadowRoot.activeElement?.id;
+});
+check(focused === "inc", "focusing the element focuses the first thing in its view that can take focus", { focused });
+
+await page.waitForFunction(() => getComputedStyle(document.getElementById("counter").shadowRoot.getElementById("inc")).color === "rgb(1, 2, 3)", null, {
+  timeout: 2000,
+}).catch(() => check(false, "the page's stylesheets style the view"));
+
+const moved = await page.evaluate(async () => {
+  const element = document.getElementById("counter");
+  if (!("moveBefore" in Element.prototype)) return null;
+  const log = () => element.shadowRoot.getElementById("log").textContent;
+  const was = log();
+  (document.body as unknown as { moveBefore: (node: Node, child: Node | null) => void }).moveBefore(element, null);
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  return { was, now: log() };
+});
+check(moved === null || moved.was === moved.now, "moving the element with moveBefore doesn't disconnect it", { moved });
+
+check(problems.length === 0, "no errors or warnings in the page", { problems });
+
+await browser.close();
+await new Promise((resolve) => server.close(resolve));
+
+if (failed) {
+  console.log(`${failed} check(s) failed`);
+  process.exit(1);
+}
+console.log(
+  "PASSED: in a browser, a prerendered component shows before it's registered and is taken over as it is, takes part in its form, matches its states, delegates focus, adopts the page's styles, and can be moved.",
+);

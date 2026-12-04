@@ -1,9 +1,9 @@
 // Jorn server runtime, for Node.
 //
-// Runs a compiled Jorn program (Jorn.simple or Jorn.application) on the
-// server, one instance per connected page, and streams it to the page over a
-// websocket in the wire format of PROTOCOL.md. The page side is `stream` in
-// client/jorn.ts.
+// Runs a compiled Jorn program (Jorn.simple, Jorn.application or
+// Jorn.component) on the server, one instance per connected page, and streams
+// it to the page over a websocket in the wire format of PROTOCOL.md. The page
+// side is `stream` in client/jorn.ts.
 //
 //   import { createServer } from "node:http";
 //   import { attach } from "jorn/server";
@@ -57,6 +57,8 @@ export type Session = {
   receive(message: unknown): void;
   /** A page that applied everything up to `seen` is back: what it missed. */
   resume(seen: number): Promise<Resumed>;
+  /** The page connected, or its connection dropped, for a component's `onConnect` and `onDisconnect`. */
+  connected(yes: boolean): void;
   /** Stop the program. */
   close(): void;
 };
@@ -212,12 +214,13 @@ export function session(
     /**
      * Pass on a message from the page: an event, word that it painted, a
      * request for the whole view because it lost track, its new address, a
-     * link someone clicked, or the answer to a call.
+     * link someone clicked, the answer to a call, the value of a context, or
+     * what a component's element was given.
      */
     receive(received) {
       if (!running || received === null || typeof received !== "object") return;
       const message = received as Record<string, unknown>;
-      // Only these. Frames and shutdown are the server's to decide.
+      // Only these. Frames, lifecycle and shutdown are the server's to decide.
       if (message.event !== undefined) {
         const event = message.event as Extract<ToProgram, { event: unknown }>["event"];
         tell(Number.isInteger(message.seen) ? { event, seen: message.seen as number } : { event });
@@ -226,6 +229,14 @@ export function session(
       else if (typeof message.url === "string") tell({ url: message.url });
       else if (typeof message.link === "string") tell({ link: message.link });
       else if (Number.isInteger(message.call)) tell(answerOf(message));
+      else if (named(message.context, "key")) tell({ context: { key: message.context.key, value: message.context.value ?? null } });
+      else if (named(message.attribute, "name") && (typeof message.attribute.value === "string" || message.attribute.value === null)) {
+        tell({ attribute: { name: message.attribute.name, value: message.attribute.value as string | null } });
+      } else if (named(message.property, "name")) tell({ property: { name: message.property.name, value: message.property.value ?? null } });
+    },
+
+    connected(yes) {
+      if (running) tell({ lifecycle: yes ? "connect" : "disconnect" });
     },
 
     /**
@@ -252,6 +263,11 @@ export function session(
       for (const resolve of resuming.splice(0)) resolve({ messages: [], remounted: false });
     },
   };
+}
+
+// An object with a string under `field`, like `{ "key": "theme", ... }`.
+function named<F extends string>(value: unknown, field: F): value is Record<F, string> & Record<string, unknown> {
+  return typeof value === "object" && value !== null && typeof (value as Record<string, unknown>)[field] === "string";
 }
 
 // An answer to a call, with only what an answer can hold.
@@ -409,6 +425,7 @@ export function attach(
       for (const message of messages) this.send(message);
       // The page may have moved while it was away, with the back button.
       if (typeof url === "string" && url !== this.url) this.address(url);
+      this.program?.connected(true);
     }
 
     address(url: string) {
@@ -426,6 +443,7 @@ export function attach(
       } else {
         info(`Jorn: ${this.name} lost its page (${socket.reason ?? `code ${code}`}), waiting ${linger} ms for it to come back`);
         this.expiry = setTimeout(() => this.end("the page didn't come back"), linger);
+        this.program?.connected(false);
       }
     }
 
@@ -526,6 +544,7 @@ export function attach(
           started.program = session(program, { flags: value, url: started.url, ports, replay, log, send: (out) => started.send(out) });
           const ended = onSession?.({ ports: started.program.ports, flags: value, request });
           if (typeof ended === "function") started.ended = ended;
+          started.program.connected(true);
         } catch (error) {
           started.program?.close();
           live.delete(started.id);
