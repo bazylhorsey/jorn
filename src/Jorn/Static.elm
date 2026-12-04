@@ -408,16 +408,16 @@ the page's `<title>`:
 
     shell : { title : String, body : Element msg } -> Element msg
     shell app =
-        Html.html [ Attr.lang "en" ]
+        Html.html [ Attribute.lang "en" ]
             [ Html.head []
-                [ Html.meta [ Attr.charset "utf-8" ]
+                [ Html.meta [ Attribute.charset "utf-8" ]
                 , Html.title [] [ Element.text app.title ]
-                , Html.link [ Attr.rel "stylesheet", Attr.href "/style.css" ]
+                , Html.link [ Attribute.rel "stylesheet", Attribute.href "/style.css" ]
                 ]
             , Html.body []
-                [ Html.div [ Attr.id "app" ] [ app.body ]
-                , Html.script [ Attr.src "/main.js" ] []
-                , Html.script [ Attr.type_ "module" ]
+                [ Html.div [ Attribute.id "app" ] [ app.body ]
+                , Html.script [ Attribute.src "/main.js" ] []
+                , Html.script [ Attribute.type_ "module" ]
                     [ Element.text "import { start } from \"/jorn.js\";\nstart(Elm.Main, document.getElementById(\"app\"));" ]
                 ]
             ]

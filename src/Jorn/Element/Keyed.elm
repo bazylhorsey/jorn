@@ -13,7 +13,7 @@ someone has typed into it stay with the right item, and long lists update with
 a handful of moves instead of a rewrite.
 
     Keyed.ul []
-        (List.map (\todo -> ( todo.id, viewTodo todo )) todos)
+        (List.map (\todo -> ( String.fromInt todo.id, viewTodo todo )) todos)
 
 Keys only need to be unique among siblings. If a key repeats, its occurrences
 are matched in order.
@@ -37,7 +37,7 @@ import Jorn.Internal.Vdom as Vdom
 
 {-| An element with any tag name and keyed children:
 
-    Keyed.element "todo-list" [] (List.map (\todo -> ( todo.id, viewTodo todo )) todos)
+    Keyed.element "todo-list" [] (List.map (\todo -> ( String.fromInt todo.id, viewTodo todo )) todos)
 
 -}
 element : String -> List (Attribute msg) -> List ( String, Element msg ) -> Element msg
