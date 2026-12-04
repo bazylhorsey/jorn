@@ -105,7 +105,7 @@ A release is a tag on `main` named for its version, like `1.2.0`, with no `v`, s
    git push origin 1.2.0
    ```
 
-5. Publish a GitHub release for the tag, with its part of the changelog as the notes. The release workflow attaches the JavaScript package, and `jorn.js` with its types.
+5. The tag starts the release workflow. It checks that the tag is `package.json`'s version, builds and tests the JavaScript package, and publishes the GitHub release, with the version's part of the changelog as the notes, and the package, and `jorn.js` with its types, attached. Releases here are immutable, so once one is published it takes no more files: don't publish the release yourself, or it won't have them.
 6. From the tagged commit, with nothing changed, publish the Elm package: `npx elm publish`.
 
 ## How the code is laid out

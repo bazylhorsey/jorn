@@ -1,25 +1,35 @@
 name: Release
+# Pushing a version's tag, like 1.2.0, releases that version. Releases here
+# are immutable, so once one is published it takes no more files: the
+# workflow makes the release with its files already on it.
 on:
-  release:
-    types: [published]
+  push:
+    tags: ["[0-9]+.[0-9]+.[0-9]+"]
 permissions:
   contents: write
 jobs:
-  attach:
+  release:
     runs-on: ubuntu-latest
+    env:
+      TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+      - name: Check the tag is package.json's version
+        run: test "$(node -p 'require("./package.json").version')" = "$TAG"
       - run: npm ci
       - name: Build the package
         run: npm run package
       - name: Install it in an empty project and use it
         run: node package.ts
         working-directory: cli/test
-      - name: Attach it, and the page's jorn.js with its types, to the release
-        run: gh release upload "$TAG" jorn-*.tgz dist/client/jorn.js dist/client/jorn.d.ts --clobber
+      - name: Take the version's part of the changelog for the notes
+        run: |
+          awk -v heading="## $TAG " 'index($0, "## ") == 1 { if (notes) exit; notes = index($0, heading) == 1; next } notes' CHANGELOG.md > notes.md
+          test -s notes.md
+      - name: Publish the release with the package, and the page's jorn.js with its types
+        run: gh release create "$TAG" jorn-*.tgz dist/client/jorn.js dist/client/jorn.d.ts --verify-tag --title "$TAG" --notes-file notes.md
         env:
           GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.event.release.tag_name }}
