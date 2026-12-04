@@ -125,7 +125,7 @@ That's a chat room: `say` is a port the program sends on when someone posts, and
 
 ## Dropped connections and limits
 
-A page whose connection drops reconnects by itself and resumes its session. The session waits `linger` milliseconds for it (30 seconds by default), keeping its last `replay` messages (256) to catch the page up. A page that missed more gets the whole view again. A page that closes on purpose, or a tab that closes, ends its session straight away.
+A page whose connection drops reconnects by itself and resumes its session. The session waits `linger` milliseconds for it (30 seconds by default), and the program keeps its last `replay` messages (256) to catch the page up. A page that missed more gets the whole view again. A page that closes on purpose, or a tab that closes, ends its session straight away.
 
 The server pings every socket every `heartbeat` milliseconds (30 seconds) and drops one that didn't answer the last ping, so dead connections don't hold sessions forever.
 
@@ -146,7 +146,7 @@ Each session gets a number in the logs. `attach` logs to `log.info` when a sessi
 |---|---|
 | `attach(server, { program, path, flags, authorize, origins, ports, onSession, linger, replay, heartbeat, maxSessions, maxMessagesPerSecond, maxPayload, log })` | Serve `program` to pages that connect to `path` on an HTTP server. Leaves other paths alone. Returns `{ sessions, close() }`. |
 | `render(program, { flags, url, ports, timeout, log })` | The program's first view as HTML: a promise of `{ html, title }`, with `title` only for an app that sets one. Rejects if the program won't start, or has no view within `timeout` milliseconds (5000). An app with URL routing needs `url`. |
-| `session(program, { send, flags, url, ports, log })` | Start one instance of `program` with no transport. Hand the page's messages to `.receive(message)` and call `.close()` when it goes away. `url` is the page's address, which an app with URL routing needs to start. `.ports` are the program's own ports. For hosts that move the messages themselves. |
+| `session(program, { send, flags, url, ports, replay, log })` | Start one instance of `program` with no transport. Hand the page's messages to `.receive(message)` and call `.close()` when it goes away. `url` is the page's address, which an app with URL routing needs to start. `.ports` are the program's own ports. Every message for the page has a `seq`. With `replay`, the program keeps that many of the last ones, and `.resume(seen)` gives a promise of what a page that comes back after applying `seen` should get before anything newer: `{ messages, remounted }`. For hosts that move the messages themselves. |
 | `XMLHttpRequest` | The one the first session defines for `elm/http` when the process has none. Set `globalThis.XMLHttpRequest` to it yourself if something needs it before then. |
 
 If your program's ports aren't called `toJorn` and `fromJorn`, pass `ports: { toJorn: "...", fromJorn: "..." }`.

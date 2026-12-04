@@ -8,6 +8,13 @@ A program that routes waits for the page to say where it is before it
 starts, since its `init` takes the URL. Addresses travel as strings, and the
 program that routes turns them into `Url`s.
 
+Everything the page applies (mounts, patches and navigation) is numbered, and
+the page sends the number of the last one it applied with every event. The
+program keeps the views it sent recently, so an event is routed against the
+view the page showed when it fired, even if newer patches were on their way.
+On a server, the program also keeps the last messages it sent, so a page that
+reconnects can be sent what it missed.
+
 -}
 
 import Jorn.Effect exposing (Effect)
@@ -29,7 +36,7 @@ type alias Ports msg =
 
 
 type State model msg
-    = Waiting (String -> Maybe ( model, Effect msg ))
+    = Waiting Int (String -> Maybe ( model, Effect msg ))
     | Running (Live model msg)
     | Stopped
 
@@ -44,7 +51,20 @@ type alias Live model msg =
     , afterPaint : List msg
     , painting : List msg
     , instructions : List Value
+    , seq : Int
+    , views : List ( Int, Element msg )
+    , keep : Int
+    , sent : List ( Int, Value )
     }
+
+
+{-| How many recent views to keep for routing events. A page that's further
+behind than this when an event fires has its event dropped. Views the page
+has moved past are let go as soon as an event says so.
+-}
+maxViews : Int
+maxViews =
+    32
 
 
 type Message msg
@@ -95,15 +115,15 @@ program config =
             \flags ->
                 case config.init flags of
                     Now started ->
-                        begin config "" started
+                        begin config "" 0 started
 
                     AtUrl starting ->
-                        ( Waiting starting, Cmd.none )
+                        ( Waiting 0 starting, Cmd.none )
         , update = step config
         , subscriptions =
             \state ->
                 case state of
-                    Waiting _ ->
+                    Waiting _ _ ->
                         config.ports.fromJorn FromClient
 
                     Running live ->
@@ -114,8 +134,8 @@ program config =
         }
 
 
-begin : Config flags model msg -> String -> ( model, Effect msg ) -> ( State model msg, Cmd (Message msg) )
-begin config url ( model, effect ) =
+begin : Config flags model msg -> String -> Int -> ( model, Effect msg ) -> ( State model msg, Cmd (Message msg) )
+begin config url keep ( model, effect ) =
     let
         view =
             config.view model
@@ -133,22 +153,34 @@ begin config url ( model, effect ) =
             , afterPaint = []
             , painting = []
             , instructions = []
+            , seq = 0
+            , views = []
+            , keep = keep
+            , sent = []
             }
 
+        ( mounted, mountCmd ) =
+            mount config False initial
+
         ( live, cmd ) =
-            perform config effect initial
+            perform config effect mounted
     in
     ( Running live
-    , Cmd.batch [ config.ports.toJorn (mount config live False), cmd ]
+    , Cmd.batch [ mountCmd, cmd ]
     )
 
 
 {-| The whole view, saying whether the page should follow links and the
 browser's history for the program, and what the page's title is.
 -}
-mount : Config flags model msg -> Live model msg -> Bool -> Value
-mount config live painted =
-    Encode.object
+mount : Config flags model msg -> Bool -> Live model msg -> ( Live model msg, Cmd (Message msg) )
+mount config painted live =
+    Tuple.mapSecond config.ports.toJorn (mountMessage config painted live)
+
+
+mountMessage : Config flags model msg -> Bool -> Live model msg -> ( Live model msg, Value )
+mountMessage config painted live =
+    numbered
         (( "mount", Jorn.Patch.encodeHtml live.screen )
             :: List.filterMap identity
                 [ ifTrue painted ( "painted", Encode.bool True )
@@ -156,6 +188,46 @@ mount config live painted =
                 , Maybe.map (\title -> ( "title", Encode.string title )) live.title
                 ]
         )
+        True
+        live
+
+
+{-| Send the page something to apply.
+-}
+toPage : Config flags model msg -> List ( String, Value ) -> Bool -> Live model msg -> ( Live model msg, Cmd (Message msg) )
+toPage config fields newView live =
+    Tuple.mapSecond config.ports.toJorn (numbered fields newView live)
+
+
+{-| A message for the page, numbered after the last, and kept for a page
+that reconnects. A new view is kept too, for routing events.
+-}
+numbered : List ( String, Value ) -> Bool -> Live model msg -> ( Live model msg, Value )
+numbered fields newView live =
+    let
+        seq =
+            live.seq + 1
+
+        message =
+            Encode.object (( "seq", Encode.int seq ) :: fields)
+    in
+    ( { live
+        | seq = seq
+        , views =
+            if newView then
+                List.take maxViews (( seq, live.screen ) :: live.views)
+
+            else
+                live.views
+        , sent =
+            if live.keep > 0 then
+                List.take live.keep (( seq, message ) :: live.sent)
+
+            else
+                []
+      }
+    , message
+    )
 
 
 ifTrue : Bool -> a -> Maybe a
@@ -173,17 +245,20 @@ step config message state =
         Stopped ->
             ( state, Cmd.none )
 
-        Waiting starting ->
+        Waiting keep starting ->
             case message of
                 FromClient value ->
                     case Decode.decodeValue incoming value of
                         Ok (Url url) ->
                             case starting url of
                                 Just started ->
-                                    begin config url started
+                                    begin config url keep started
 
                                 Nothing ->
                                     ( state, send config "error" (Encode.string (unreadable url)) )
+
+                        Ok (Keep count) ->
+                            ( Waiting (max 0 count) starting, Cmd.none )
 
                         Ok Shutdown ->
                             ( Stopped, Cmd.none )
@@ -226,17 +301,22 @@ unreadable url =
 receive : Config flags model msg -> Incoming -> Live model msg -> ( Live model msg, Cmd (Message msg) )
 receive config kind live =
     case kind of
-        Event event ->
-            case Events.route event live.screen of
-                Ok msg ->
-                    updateWith config msg live
+        Event event seen ->
+            case viewSeen seen live of
+                Just ( screen, pruned ) ->
+                    case Events.route event screen of
+                        Ok msg ->
+                            updateWith config msg pruned
 
-                Err problem ->
-                    ( live, send config "error" (Encode.string (Events.errorToString problem)) )
+                        Err problem ->
+                            ( pruned, send config "error" (Encode.string (Events.errorToString problem)) )
 
-        Decide event reply ->
-            case Events.decide event live.screen of
-                Ok handler ->
+                Nothing ->
+                    ( live, send config "error" (Encode.string (gone event)) )
+
+        Decide event seen reply ->
+            case Maybe.map Tuple.first (viewSeen seen live) |> Maybe.map (Events.decide event) of
+                Just (Ok handler) ->
                     -- Reading `reply` is the answer, so what decoding it
                     -- returns doesn't matter.
                     case Decode.decodeValue (answer handler) reply of
@@ -246,7 +326,7 @@ receive config kind live =
                         Err _ ->
                             ( live, Cmd.none )
 
-                Err _ ->
+                _ ->
                     ( live, Cmd.none )
 
         Frame ->
@@ -256,7 +336,7 @@ receive config kind live =
             List.foldl (\msg acc -> andThen (updateWith config msg) acc) ( { live | painting = [] }, Cmd.none ) live.painting
 
         Remount ->
-            ( live, config.ports.toJorn (mount config live (not (List.isEmpty live.painting))) )
+            mount config (not (List.isEmpty live.painting)) live
 
         Html ->
             ( live
@@ -267,6 +347,12 @@ receive config kind live =
                     )
                 )
             )
+
+        Keep count ->
+            ( { live | keep = max 0 count, sent = List.take (max 0 count) live.sent }, Cmd.none )
+
+        Resume seen ->
+            resume config seen live
 
         Url url ->
             case config.routing of
@@ -295,6 +381,84 @@ receive config kind live =
             ( live, Cmd.none )
 
 
+{-| The view the page showed when it last applied message `seen`: the newest
+kept view at or before it. Events arrive in order, so views older than that
+can go. With no number, as from a host that doesn't send one, it's the
+newest view.
+-}
+viewSeen : Maybe Int -> Live model msg -> Maybe ( Element msg, Live model msg )
+viewSeen seen live =
+    case seen of
+        Nothing ->
+            Just ( live.screen, live )
+
+        Just number ->
+            case dropWhile (\( seq, _ ) -> seq > number) live.views of
+                ( seq, view ) :: _ ->
+                    Just ( view, { live | views = List.filter (\( kept, _ ) -> kept >= seq) live.views } )
+
+                [] ->
+                    Nothing
+
+
+dropWhile : (a -> Bool) -> List a -> List a
+dropWhile drop items =
+    case items of
+        first :: rest ->
+            if drop first then
+                dropWhile drop rest
+
+            else
+                items
+
+        [] ->
+            []
+
+
+gone : Events.Incoming -> String
+gone event =
+    "Dropped a \"" ++ event.name ++ "\" event from a view the page showed too long ago to route it"
+
+
+{-| A page reconnected, having applied everything up to `seen`. If every
+message after it is still kept, send them again, in order. Otherwise send the
+whole view. Either way they go in one message, which the server passes on
+before anything newer, so the page gets them in order.
+-}
+resume : Config flags model msg -> Int -> Live model msg -> ( Live model msg, Cmd (Message msg) )
+resume config seen live =
+    let
+        missed =
+            List.filter (\( seq, _ ) -> seq > seen) live.sent
+                |> List.reverse
+
+        complete =
+            case missed of
+                ( first, _ ) :: _ ->
+                    first == seen + 1
+
+                [] ->
+                    False
+
+        replayable =
+            seen == live.seq || (seen >= 0 && seen < live.seq && complete)
+    in
+    if replayable then
+        ( live, resumed config False (List.map Tuple.second missed) )
+
+    else
+        let
+            ( mounted, message ) =
+                mountMessage config (not (List.isEmpty live.painting)) live
+        in
+        ( mounted, resumed config True [ message ] )
+
+
+resumed : Config flags model msg -> Bool -> List Value -> Cmd (Message msg)
+resumed config remounted messages =
+    send config "resumed" (Encode.object [ ( "messages", Encode.list identity messages ), ( "remounted", Encode.bool remounted ) ])
+
+
 {-| What the page sends: an event, a question about an event that's still
 firing, the animation frame we asked for, word that the last patches are on
 the page, a request for the whole view because the page lost track of it,
@@ -306,12 +470,14 @@ else happens: the event itself follows as an ordinary `Event`.
 
 -}
 type Incoming
-    = Event Events.Incoming
-    | Decide Events.Incoming Value
+    = Event Events.Incoming (Maybe Int)
+    | Decide Events.Incoming (Maybe Int) Value
     | Frame
     | Painted
     | Remount
     | Html
+    | Keep Int
+    | Resume Int
     | Url String
     | Link String
     | Shutdown
@@ -320,16 +486,23 @@ type Incoming
 incoming : Decode.Decoder Incoming
 incoming =
     Decode.oneOf
-        [ Decode.field "event" (Decode.map Event Events.decoder)
-        , Decode.map2 Decide (Decode.field "decide" Events.decoder) (Decode.field "reply" Decode.value)
+        [ Decode.map2 Event (Decode.field "event" Events.decoder) seenField
+        , Decode.map3 Decide (Decode.field "decide" Events.decoder) seenField (Decode.field "reply" Decode.value)
         , Decode.field "frame" (Decode.succeed Frame)
         , Decode.field "painted" (Decode.succeed Painted)
         , Decode.field "remount" (Decode.succeed Remount)
         , Decode.field "html" (Decode.succeed Html)
+        , Decode.field "keep" (Decode.map Keep Decode.int)
+        , Decode.field "resume" (Decode.map Resume Decode.int)
         , Decode.field "url" (Decode.map Url Decode.string)
         , Decode.field "link" (Decode.map Link Decode.string)
         , Decode.field "shutdown" (Decode.succeed Shutdown)
         ]
+
+
+seenField : Decode.Decoder (Maybe Int)
+seenField =
+    Decode.maybe (Decode.field "seen" Decode.int)
 
 
 {-| Answer a handler made with `Event.advanced`, which decides
@@ -386,7 +559,11 @@ perform config (Effect.Effect items) live =
                             ( acc, Cmd.map Got cmd :: cs, frame )
 
                         Navigate instruction ->
-                            ( acc, send config "navigate" instruction :: cs, frame )
+                            let
+                                ( navigated, navigateCmd ) =
+                                    toPage config [ ( "navigate", instruction ) ] False acc
+                            in
+                            ( navigated, navigateCmd :: cs, frame )
 
                         Client instruction ->
                             ( { acc | instructions = instruction :: acc.instructions }, cs, True )
@@ -456,29 +633,45 @@ render config live =
                 , frameRequested = False
             }
 
-        sendCmd =
+        ( sent, sendCmd ) =
             if List.isEmpty patches && List.isEmpty instructions && List.isEmpty ready.afterPaint && title == Nothing then
-                Cmd.none
+                -- The page's view stays as it is, so events from it reach
+                -- this one, whose handlers may have changed.
+                ( { painted | views = replaceNewest painted.seq next painted.views }, Cmd.none )
 
             else
-                config.ports.toJorn
-                    (Encode.object
-                        ([ ( "patches", Jorn.Patch.encode patches )
-                         , ( "instructions", Encode.list identity instructions )
-                         , ( "painted", Encode.bool (not (List.isEmpty ready.afterPaint)) )
-                         ]
-                            ++ List.filterMap identity [ title ]
-                        )
+                toPage config
+                    ([ ( "patches", Jorn.Patch.encode patches )
+                     , ( "instructions", Encode.list identity instructions )
+                     , ( "painted", Encode.bool (not (List.isEmpty ready.afterPaint)) )
+                     ]
+                        ++ List.filterMap identity [ title ]
                     )
+                    True
+                    painted
 
         ( after, nextFrame ) =
             if List.isEmpty ready.beforePaint then
-                ( painted, Cmd.none )
+                ( sent, Cmd.none )
 
             else
-                requestFrame config painted
+                requestFrame config sent
     in
     ( after, Cmd.batch [ beforeCmds, sendCmd, nextFrame ] )
+
+
+replaceNewest : Int -> Element msg -> List ( Int, Element msg ) -> List ( Int, Element msg )
+replaceNewest seq view views =
+    case views of
+        ( newest, _ ) :: older ->
+            if newest == seq then
+                ( seq, view ) :: older
+
+            else
+                ( seq, view ) :: views
+
+        [] ->
+            [ ( seq, view ) ]
 
 
 andThen : (Live model msg -> ( Live model msg, Cmd (Message msg) )) -> ( Live model msg, Cmd (Message msg) ) -> ( Live model msg, Cmd (Message msg) )

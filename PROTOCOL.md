@@ -1,4 +1,4 @@
-# Jorn wire protocol (version 0)
+# Jorn wire protocol (version 1)
 
 Everything on the wire is JSON. The format is pinned by the golden tests in `tests/DiffTest.elm`, and `tests/Reference.elm` is an executable spec of the client patcher. [`client/jorn.js`](client/jorn.js) is the browser implementation, tested against random diffs in `client/test/`.
 
@@ -118,28 +118,33 @@ Program to page, on `toJorn`:
 
 | Message | Page behavior |
 |---|---|
-| `{ "mount": node }` | Render the first view |
+| `{ "seq": n, "mount": node }` | Render the first view |
 | `{ "frame": true }` | Send `{ "frame": true }` back on the next animation frame |
-| `{ "patches": [...], "instructions": [...], "painted": bool }` | Apply the patches, then run the instructions. If `painted` is `true`, send `{ "painted": true }` back once both are done |
-| `{ "mount": node, "painted": bool }` | The answer to `remount`. Render the view, and send `{ "painted": true }` back if `painted` is `true` |
-| `{ "navigate": instruction }` | Change the address (see [URL routing](#url-routing)) |
+| `{ "seq": n, "patches": [...], "instructions": [...], "painted": bool }` | Apply the patches, then run the instructions. If `painted` is `true`, send `{ "painted": true }` back once both are done |
+| `{ "seq": n, "mount": node, "painted": bool }` | The answer to `remount`. Render the view, and send `{ "painted": true }` back if `painted` is `true` |
+| `{ "seq": n, "navigate": instruction }` | Change the address (see [URL routing](#url-routing)) |
 | `{ "html": "...", "title": "..." }` | The answer to `html`: the view as HTML, written by `Element.toString`, with the title if the program sets one |
+| `{ "resumed": { "messages": [...], "remounted": bool } }` | The answer to `resume` (see [Server mode](#server-mode)) |
 | `{ "error": "..." }` | Log it. The program got an event or message it couldn't read |
 
 A program with URL routing adds `"routing": true` to every `mount`, and `"title": "..."` to a `mount` and to any `patches` message whose view changed the title. The page sets `document.title` to it.
+
+**Numbering.** Every message the page applies, `mount`, `patches` and `navigate`, has a `seq`, counting up from 1. The page remembers the last one it applied, as `seen`, from just before it applies a message, so events that its instructions cause belong to it. Every `event` and `decide` carries `seen`, and the program routes it against the view the page showed then, which may not be its newest: patches can be on their way when the user clicks, through a port or over a network. The program keeps the views it sent recently, and lets go of the ones before `seen` once an event arrives, since events arrive in order. An event from a view it no longer keeps is dropped with an `error`. An event without `seen`, from a host that doesn't send one, goes to the newest view.
 
 Page to program, on `fromJorn`:
 
 | Message | Program behavior |
 |---|---|
 | `{ "url": "..." }` | Sent once when the page starts the program, and again whenever the address changes. A program with URL routing starts with the first, and gets `onUrlChange` for the rest. Others ignore it |
-| `{ "event": { "path", "name", "event" } }` | Route the event to its handler and run `update` |
-| `{ "decide": { "path", "name", "event" }, "reply": object }` | Run the handler's decoder, but not `update`, and answer through `reply` before `send` returns (below) |
+| `{ "event": { "path", "name", "event" }, "seen": n }` | Route the event to its handler in the view the page showed, and run `update` |
+| `{ "decide": { "path", "name", "event" }, "seen": n, "reply": object }` | Run the handler's decoder, but not `update`, and answer through `reply` before `send` returns (below) |
 | `{ "link": "..." }` | Someone clicked a link (see [URL routing](#url-routing)) |
 | `{ "frame": true }` | Run `beforePaint` messages, diff once, and send the patches and instructions |
 | `{ "painted": true }` | Run `afterPaint` messages |
 | `{ "remount": true }` | Send the whole view again, as `mount` |
 | `{ "html": true }` | Send the view as HTML. `render` in `server/jorn.js` asks for it, for the first load of a page |
+| `{ "keep": n }` | Keep the last `n` messages for the page, so a page that reconnects can be sent what it missed. The server sends it first. Without it, none are kept |
+| `{ "resume": n }` | A page that applied everything up to `seq` `n` is back. Answer with `resumed` (see [Server mode](#server-mode)) |
 | `{ "shutdown": true }` | Stop, and ignore everything after |
 
 The program asks for a frame only when something changed, and every message that arrives before the frame is handled before its one diff, so a burst of events costs one render.
@@ -172,18 +177,18 @@ Page to server:
 
 | Message | Server behavior |
 |---|---|
-| `{ "join": { "protocol": 0, "flags": ..., "csrfToken": "...", "session": "...", "seen": n, "url": "..." } }` | Must be first. Start a session for this page, or resume the one named by `session`. Everything but `protocol` is optional, and the server decides what to do with `flags` and `csrfToken`. `url` is the page's address: a new session's program gets it as its first `url`, and a resumed one gets it if it differs from the last address the page reported, since the page may have moved while it was away |
-| `{ "event": { "path", "name", "event" } }` | Pass it to the program. `event` holds only the fields in the handler's `include` |
+| `{ "join": { "protocol": 1, "flags": ..., "csrfToken": "...", "session": "...", "seen": n, "url": "..." } }` | Must be first. Start a session for this page, or resume the one named by `session`. Everything but `protocol` is optional, and the server decides what to do with `flags` and `csrfToken`. `url` is the page's address: a new session's program gets it as its first `url`, and a resumed one gets it if it differs from the last address the page reported, since the page may have moved while it was away |
+| `{ "event": { "path", "name", "event" }, "seen": n }` | Pass it to the program. `event` holds only the fields in the handler's `include`, and `seen` is the last `seq` the page applied |
 | `{ "painted": true }` | Pass it to the program |
 | `{ "remount": true }` | The page couldn't apply a patch. Pass it to the program, which sends the whole view again |
 | `{ "url": "..." }`, `{ "link": "..." }` | Pass it to the program (see [URL routing](#url-routing)) |
 | `{ "ping": true }` | Answer `{ "pong": true }` |
 
-Anything else from the page is ignored. Server to page, each with a `seq` that counts up from 1 within a session (`pong` has none):
+Anything else from the page is ignored. Server to page, numbered by the program as in client mode (`session` and `pong` have no `seq`):
 
 | Message | Page behavior |
 |---|---|
-| `{ "seq": 1, "session": "..." }` | First in every new session. Keep the id, to resume with it |
+| `{ "session": "..." }` | First in every new session. Keep the id, to resume with it, and start counting `seen` again |
 | `{ "seq": n, "mount": node, "painted": bool }` | Render the whole view, adopting what's there (below). If `painted` is `true`, send `{ "painted": true }` back |
 | `{ "seq": n, "patches": [...], "instructions": [...], "painted": bool }` | As in client mode: apply, run, and send `{ "painted": true }` back if asked |
 | `{ "seq": n, "navigate": instruction }` | As in client mode: change the address, and report it |
@@ -193,7 +198,7 @@ Anything else from the page is ignored. Server to page, each with a `seq` that c
 
 The program sends `mount` with `painted` when it answers `remount`, so `afterPaint` messages waiting on patches the page never applied still run.
 
-**Reconnecting.** When a socket drops without a close from either side on purpose, the session waits for its page for a while (30 seconds by default). A page that reconnects sends a `join` with its `session` and `seen`, the last `seq` it applied. If the server still has every message after `seen`, it sends them again, in order. If not, it sends the whole view. If the session is gone, the page gets a new one, with a new `session` message and a fresh mount, so it never keeps showing a view nobody is updating. Events the user causes while the page is disconnected are lost. A page that closes its socket with 1000 or 1001 ends its session straight away.
+**Reconnecting.** When a socket drops without a close from either side on purpose, the session waits for its page for a while (30 seconds by default). A page that reconnects sends a `join` with its `session` and `seen`, the last `seq` it applied. The server sends the program `{ "resume": seen }`, and the program answers with `resumed`: the messages after `seen`, if it still keeps every one of them (the last 256 by default), or else a fresh `mount`, numbered next, with `remounted` set. The server sends the page what's in `messages`, in order, before anything newer. Until then it sends the page nothing, since anything the program sent meanwhile is among them. The page ignores a message whose `seq` it has already applied. If the session is gone, the page gets a new one, with a new `session` message and a fresh mount, so it never keeps showing a view nobody is updating. Events the user causes while the page is disconnected are lost. A page that closes its socket with 1000 or 1001 ends its session straight away.
 
 **Heartbeats.** The server pings every socket (with websocket ping frames, every 30 seconds by default) and drops one that hasn't answered the last ping. The page sends `{ "ping": true }` when it hasn't heard from the server for a while, and reconnects if no answer comes.
 
@@ -203,7 +208,7 @@ The server closes the socket with 1002 if the first message isn't a `join` for a
 
 Within one element, the last attribute, property, or handler with a given name wins, except `class` and `style`, which accumulate: classes joined with spaces like `elm/html`, and style declarations joined with semicolons. The client only ever sees the joined attribute.
 
-Changing only a handler's message (same event name and options) produces no patch. Decoders stay in Elm and routing always uses the current tree. A memo whose dependencies didn't change is kept as it was built, handlers included, so events inside it are routed through those.
+Changing only a handler's message (same event name and options) produces no patch. Decoders stay in Elm, and an event is routed against the view the page showed when it fired (see [Numbering](#client-mode-runtime)), which has the new handler even when no patch was sent. A memo whose dependencies didn't change is kept as it was built, handlers included, so events inside it are routed through those.
 
 `Element.map` is eager: it walks the subtree and wraps every decoder. `elm/html` makes it lazy with kernel code, which a pure package can't do. It doesn't walk into a memo, which maps what it builds when it builds it.
 

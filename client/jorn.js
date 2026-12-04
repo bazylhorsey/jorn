@@ -30,6 +30,9 @@ const LIVE = {
 
 const XHTML = "http://www.w3.org/1999/xhtml";
 
+// The version of the server mode messages in PROTOCOL.md.
+const PROTOCOL = 1;
+
 /**
  * Take over `container` and return the patcher for it. The container's
  * contents belong to Jorn from here on: its only child is the root node.
@@ -680,11 +683,14 @@ export function start(program, container, { flags, effects = {}, ports = {} } = 
         return (answer.stopPropagation = true);
       },
     };
-    into.send({ decide: event, reply });
+    into.send({ decide: event, reply, seen });
     return answer;
   }
 
-  const jorn = connect(container, { send: (event) => into.send({ event }), decide, raw: true, effects });
+  // The last message from the program that's on the page. Events say which
+  // view they came from, so they reach the handlers the page showed.
+  let seen = 0;
+  const jorn = connect(container, { send: (event) => into.send({ event, seen }), decide, raw: true, effects });
   const view = container.ownerDocument.defaultView;
   const routes = router(container, (message) => running && into.send(message));
   // One render per animation frame, however many messages arrive before it.
@@ -696,6 +702,8 @@ export function start(program, container, { flags, effects = {}, ports = {} } = 
 
   function receive(message) {
     if (!running) return;
+    // Instructions can cause events, which belong to the view they run on.
+    if (Number.isInteger(message.seq)) seen = message.seq;
     draw(jorn, routes, message, () => into.send({ painted: true }));
     if (message.frame) nextFrame(() => running && into.send({ frame: true }));
     if (message.error) console.warn(`Jorn: ${message.error}`);
@@ -778,7 +786,7 @@ export function stream(container, url, { flags, csrfToken, effects = {}, heartbe
   const post = (message) => {
     if (running && socket?.readyState === socket?.OPEN) socket.send(JSON.stringify(message));
   };
-  const jorn = connect(container, { send: (event) => post({ event }), effects });
+  const jorn = connect(container, { send: (event) => post({ event, seen }), effects });
   const routes = router(container, post);
 
   // For CSS: connecting, open, reconnecting or closed.
@@ -789,7 +797,7 @@ export function stream(container, url, { flags, csrfToken, effects = {}, heartbe
     const current = (socket = new Socket(address.href));
     current.addEventListener("open", () => {
       post({
-        join: { protocol: 0, flags: typeof flags === "function" ? flags() : flags, csrfToken, session: session ?? undefined, seen, url: view?.location?.href },
+        join: { protocol: PROTOCOL, flags: typeof flags === "function" ? flags() : flags, csrfToken, session: session ?? undefined, seen, url: view?.location?.href },
       });
       status("open");
       attempt = 0;
@@ -835,10 +843,11 @@ export function stream(container, url, { flags, csrfToken, effects = {}, heartbe
   }
 
   function receive(message) {
-    if (message.session !== undefined && message.session !== session) {
+    if (message.session !== undefined) {
       // A new session: whatever came before is someone else's.
+      if (message.session !== session) seen = 0;
       session = message.session;
-      seen = 0;
+      return;
     }
     if (Number.isInteger(message.seq)) {
       if (message.seq <= seen) return;
