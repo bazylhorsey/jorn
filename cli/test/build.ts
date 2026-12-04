@@ -1,8 +1,9 @@
 // Tests for `jorn build` (cli/build.ts), with small sites in a project of
 // their own in a temporary folder: where each kind of path and asset goes,
 // the hashes in pages' URLs, a site served from a folder, replacing the last
-// build, minifying, every mistake it should stop at without touching the
-// last build, and stylesheets built with Tailwind.
+// build, minifying, with only what the site imports from jorn.js, every
+// mistake it should stop at without touching the last build, and
+// stylesheets built with Tailwind.
 //
 // Usage: node cli/test/build.ts
 // Needs `npm install` at the repository's root, or elm, terser and the
@@ -12,7 +13,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { copyFile, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -232,10 +233,121 @@ check(read("index.html").includes(`src="/project/app.js?v=${version("app.js")}"`
 check(read("style.css") === "body { color: red; }\n", "minify leaves stylesheets alone");
 const { Elm } = createRequire(import.meta.url)(join(out, "app.js"));
 check(typeof Elm?.App?.init === "function", "the minified app still loads");
+const everything = ["connect", "defineServerComponent", "register", "start", "stream"];
 const patcher = await import(pathToFileURL(join(out, "jorn.js")).href);
-check(["connect", "start", "stream", "defineServerComponent"].every((name) => typeof patcher[name] === "function"), "the minified jorn.js still exports its functions", {
+check(everything.every((name) => typeof patcher[name] === "function"), "jorn.js stays whole when nothing in the site imports from it", {
   exports: Object.keys(patcher),
 });
+
+// ---- jorn.js, minified ----------------------------------------------------
+
+// Minified, jorn.js keeps only the functions the site's pages and scripts
+// import by name, and stays whole when one loads it some other way.
+function importingSite(name, pages, assets = "[]") {
+  return String.raw`port module ${name} exposing (main)
+
+import Jorn.Attribute as Attr
+import Jorn.Element as Element exposing (Element)
+import Jorn.Element.Html as Html
+import Jorn.Static as Static
+import Json.Encode exposing (Value)
+import Url exposing (Url)
+
+
+port toJorn : Value -> Cmd msg
+
+
+main : Static.Program
+main =
+    Static.site toJorn
+        { url = "https://you.github.io/project/"
+        , pages = ${pages}
+        , assets = ${assets}
+        }
+
+
+page : List (Element msg) -> Url -> Element msg
+page scripts _ =
+    Html.html []
+        [ Html.head [] [ Html.link [ Attr.rel "modulepreload", Attr.href "/project/jorn.js" ] ]
+        , Html.body [] (Html.p [] [ Element.text "jorn.js, as in import * as Jorn from '/project/jorn.js'" ] :: scripts)
+        ]
+
+
+inline : String -> Element msg
+inline code =
+    Html.script [ Attr.type_ "module" ] [ Element.text code ]
+`;
+}
+
+// Each build's jorn.js is loaded from a copy with a name of its own, since
+// a module loaded once is loaded from then on, and Bun ignores a query.
+async function loadPatcher(name) {
+  const copy = join(project, "loaded", `${name}.mjs`);
+  await mkdir(dirname(copy), { recursive: true });
+  await copyFile(join(out, "jorn.js"), copy);
+  return import(pathToFileURL(copy).href);
+}
+
+async function buildImporting(name, pages, assets) {
+  await file(`src/${name}.elm`, importingSite(name, pages, assets));
+  const said = [];
+  await build({ cwd: project, site: `src/${name}.elm`, elm, minify: true, terser, log: { info: (line) => said.push(line), warn() {} } });
+  const exported = Object.keys(await loadPatcher(name)).sort();
+  return { exported, said: said.find((line) => line.startsWith("Minifying /jorn.js")) ?? "" };
+}
+
+const whole = read("jorn.js").length;
+const trimmed = await buildImporting(
+  "Importing",
+  String.raw`[ Static.page "/" (page [ inline "import { start } from '/project/jorn.js?v=1';\nstart(Elm.App, document.body);" ])
+            , Static.page "/live" (page [ inline "import {\n  start as go, // the app\n} from \"../jorn.js\";" ])
+            ]`,
+  String.raw`[ Static.compile "src/App.elm" "/app.js", Static.file "/parts.mjs" "export { register } from './jorn.js';" ]`,
+);
+check(JSON.stringify(trimmed.exported) === JSON.stringify(["register", "start"]), "minified, jorn.js exports only what the site imports", trimmed);
+check(read("jorn.js").length < whole * 0.8, "and is smaller for it", { whole, trimmed: read("jorn.js").length });
+check(trimmed.said === "Minifying /jorn.js with only what the site imports from it: start, register", "and the build says so", trimmed);
+check(read("index.html").includes(`from '/project/jorn.js?v=1'`), "a URL with a query of its own keeps it");
+check(read("live/index.html").includes(`from "../jorn.js"`), "and a relative one stays relative");
+
+// The trimmed jorn.js still starts an app.
+{
+  const { JSDOM } = await import("jsdom");
+  const { start } = await loadPatcher("Importing");
+  const { window } = new JSDOM(`<!doctype html><div id="app"></div>`, { url: "https://you.github.io/project/" });
+  let mounted = false;
+  const program = {
+    init(options) {
+      const app = Elm.App.init(options);
+      app.ports.toJorn.subscribe((message) => {
+        if (message.mount) mounted = true;
+      });
+      return app;
+    },
+  };
+  const app = start(program, window.document.getElementById("app"));
+  for (let tries = 0; !mounted && tries < 200; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+  check(mounted, "and the trimmed jorn.js still starts an app");
+  app.shutdown();
+  window.close();
+}
+
+for (const [name, pages, assets, why] of [
+  ["Namespace", `[ Static.page "/" (page [ inline "import * as Jorn from '/project/jorn.js';" ]) ]`, "[]", "index.html loads it without naming what it uses"],
+  ["Source", `[ Static.page "/" (page [ Html.script [ Attr.type_ "module", Attr.src "/project/jorn.js" ] [] ]) ]`, "[]", "index.html loads it without naming what it uses"],
+  [
+    "Dynamic",
+    `[ Static.page "/" (page [ inline "import { start } from '/project/jorn.js';" ]) ]`,
+    `[ Static.file "/later.js" "import('/project/jorn.js').then((jorn) => jorn.register);" ]`,
+    "later.js loads it without naming what it uses",
+  ],
+  ["Unknown", `[ Static.page "/" (page [ inline "import { start, hydrate } from '/project/jorn.js';" ]) ]`, "[]", "the site imports hydrate from it, which it doesn't have"],
+]) {
+  const result = await buildImporting(name, pages, assets);
+  check(JSON.stringify(result.exported) === JSON.stringify(everything), `jorn.js stays whole when ${why}`, result);
+  check(result.said === `Minifying /jorn.js whole, since ${why}`, `and the build says why: ${why}`, result);
+}
 
 // Sites with mistakes. Each one has to fail with a message that says what's
 // wrong, leave the last build as it was, and leave nothing else behind.
@@ -488,4 +600,6 @@ if (failed > 0) {
   console.log(`${failed} check(s) failed`);
   process.exit(1);
 }
-console.log(`jorn build writes every kind of page and asset, and stops at ${mistakes.length + 8} kinds of mistake, minifies, and builds stylesheets with Tailwind.`);
+console.log(
+  `jorn build writes every kind of page and asset, and stops at ${mistakes.length + 8} kinds of mistake, minifies with only what the site imports from jorn.js, and builds stylesheets with Tailwind.`,
+);

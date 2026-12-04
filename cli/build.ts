@@ -18,6 +18,11 @@
 //
 // A stylesheet that imports Tailwind CSS is built with the Tailwind CLI on
 // its way into the site, so it holds the classes the views use.
+//
+// Minified, jorn.js keeps only what the site's pages and scripts import from
+// it, so a site that only starts apps doesn't ship the code for components
+// and server components. The pages are rendered once more for that, before
+// the files have hashes, to read their scripts.
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -78,6 +83,12 @@ type Step = { to: string[] } & ({ copy: string } | { compile: string } | { text:
  * With `minify`, the scripts Jorn writes, each compiled Elm program and
  * jorn.js, are minified with terser, found the same way as elm, or given as
  * `terser`. Hashes are taken after, from the files as they're served.
+ * jorn.js keeps only the functions that the site's pages and scripts import
+ * by name, as in `import { start } from "/jorn.js"`, and what those use. It
+ * stays whole when a page or script loads it without naming what it uses,
+ * like `import * as`, `import()` or a script's `src`, since that could be
+ * anything, and when nothing in the site imports it, since then something
+ * else must.
  *
  * A stylesheet the site has, copied or written, that imports `tailwindcss`
  * (or a part of it, like `tailwindcss/utilities`) is built with the Tailwind
@@ -121,6 +132,25 @@ export async function build({
     },
   );
   const plan = await planSite(description, cwd, outDir, out);
+  const render = async (hashes: Record<string, string>) =>
+    check<Rendered>(
+      await program.run({ hashes }),
+      site,
+      (message) => message,
+      (found) => {
+        const candidate = found as Partial<Rendered> | undefined;
+        return Array.isArray(candidate?.pages) && Array.isArray(candidate.warnings);
+      },
+    );
+
+  // What the pages import from jorn.js doesn't depend on the hashes, so the
+  // pages without them can say, before jorn.js is written and hashed.
+  let patcherNote = "";
+  if (minify) {
+    const trimmed = trimPatcher(plan.patcher.text, await importers(plan, (await render({})).pages));
+    plan.patcher.text = trimmed.text;
+    patcherNote = trimmed.note;
+  }
 
   const partial = join(dirname(outDir), `.${basename(outDir)}.partial`);
   await rm(partial, { recursive: true, force: true });
@@ -153,6 +183,7 @@ export async function build({
         }
       } else {
         await writeFile(target, step.text);
+        if (step === plan.patcher && patcherNote) log.info(`Minifying /jorn.js ${patcherNote}`);
         if (minify && step.module) await minifyScript(terserCommand, target, ["--module", "--compress", "--mangle"]);
       }
     }
@@ -160,15 +191,7 @@ export async function build({
     // The site decides which of its files' URLs get their hash.
     const hashes: Record<string, string> = {};
     for (const step of plan.steps) hashes[step.to.join("/")] = hash(await readFile(join(partial, ...step.to)));
-    const rendered = check<Rendered>(
-      await program.run({ hashes }),
-      site,
-      (message) => message,
-      (found) => {
-        const candidate = found as Partial<Rendered> | undefined;
-        return Array.isArray(candidate?.pages) && Array.isArray(candidate.warnings);
-      },
-    );
+    const rendered = await render(hashes);
     for (const page of rendered.pages) {
       const target = join(partial, ...page.to);
       await mkdir(dirname(target), { recursive: true });
@@ -337,14 +360,102 @@ async function planSite(description: Description, cwd: string, outDir: string, o
     }
   }
   claim(["jorn.js"], "Jorn's own jorn.js");
-  steps.push({ text: await patcher(), module: true, to: ["jorn.js"] });
+  const patcherStep = { text: await patcher(), module: true, to: ["jorn.js"] };
+  steps.push(patcherStep);
 
   const pages: string[][] = [];
   for (const page of description.pages) {
     claim(page.to, `the page ${page.path}`);
     pages.push(page.to);
   }
-  return { steps, pages };
+  return { steps, pages, patcher: patcherStep };
+}
+
+/** A file of the site that can import from jorn.js. */
+type Importer = { name: string; html: boolean; text: string };
+
+// The files that can import from jorn.js: the pages, and the HTML and
+// scripts the site copies or writes. Compiled Elm programs can't.
+async function importers(plan: Awaited<ReturnType<typeof planSite>>, pages: Rendered["pages"]): Promise<Importer[]> {
+  const files = pages.map((page) => ({ name: page.to.join("/"), html: true, text: page.html }));
+  for (const step of plan.steps) {
+    const name = step.to.join("/");
+    const html = /\.(html?|xhtml|svg)$/i.test(name);
+    if (step === plan.patcher || "compile" in step || !(html || /\.m?js$/i.test(name))) continue;
+    files.push({ name, html, text: "copy" in step ? await readFile(step.copy, "utf8") : step.text });
+  }
+  return files;
+}
+
+// jorn.js with only the functions the site imports still exported, so that
+// terser leaves out the rest, unless it can't tell what the site uses. And
+// what to say about it.
+function trimPatcher(source: string, files: Importer[]): { text: string; note: string } {
+  const whole = (why: string) => ({ text: source, note: `whole, since ${why}` });
+  const names = new Set<string>();
+  for (const file of files) {
+    if (MENTION.test(file.text) && !(file.html ? readPage : readScript)(file.text, names)) {
+      return whole(`${file.name} loads it without naming what it uses`);
+    }
+  }
+  if (names.size === 0) return whole("nothing in the site imports from it");
+  const exported = [...source.matchAll(/^export function (\w+)\b/gm)].map((match) => match[1]);
+  const unknown = [...names].filter((name) => !exported.includes(name));
+  if (unknown.length > 0) return whole(`the site imports ${unknown.join(", ")} from it, which it doesn't have`);
+  // Any other kind of export could be what a page uses.
+  if ((source.match(/^[ \t]*export\b/gm) ?? []).length !== exported.length) return whole("it exports something jorn build can't take out");
+  return {
+    text: source.replace(/^export (function (\w+)\b)/gm, (statement, declaration: string, name: string) => (names.has(name) ? statement : declaration)),
+    note: `with only what the site imports from it: ${exported.filter((name) => names.has(name)).join(", ")}`,
+  };
+}
+
+// jorn.js, however a page or script refers to it: "/jorn.js",
+// "./jorn.js?v=..." or "https://you.github.io/project/jorn.js".
+const MENTION = /jorn\.js/i;
+
+// `import { a, b as c } from "..."`, or the same with `export`.
+const NAMED_IMPORT = /\b(?:import|export)\s*\{([^{}]*)\}\s*from\s*("[^"\r\n]*"|'[^'\r\n]*')/g;
+
+// One name in that list: `a`, `b as c` or `"a" as c`.
+const IMPORTED_NAME = /^\s*([\w$]+|"[^"]*"|'[^']*')(?:\s+as\s+[\w$]+)?\s*$/;
+
+// Add what a script imports from jorn.js to `names`. False when it refers to
+// jorn.js in any other way, which could use any of it.
+function readScript(code: string, names: Set<string>): boolean {
+  let named = true;
+  const rest = code.replace(NAMED_IMPORT, (statement, list: string, from: string) => {
+    if (!MENTION.test(from)) return statement;
+    for (const item of list.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, "").split(",")) {
+      const name = IMPORTED_NAME.exec(item)?.[1];
+      if (name !== undefined) names.add(name.replace(/^["']|["']$/g, ""));
+      else if (item.trim() !== "") named = false;
+    }
+    return "";
+  });
+  return named && !MENTION.test(rest);
+}
+
+// A start tag and its attributes, where a quoted value can hold a `>`.
+const START_TAG = /<([a-z][^\s/>]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
+
+// The same for a page, or any HTML: the code in its scripts, and in its
+// tags' attributes. Text is only text. A link's `href` only fetches the file,
+// as a `modulepreload` of jorn.js does, so that's fine too.
+function readPage(html: string, names: Set<string>): boolean {
+  const tags = new RegExp(START_TAG);
+  for (let tag = tags.exec(html); tag; tag = tags.exec(html)) {
+    const name = tag[1].toLowerCase();
+    const attributes = name === "link" ? tag[2].replace(/\shref\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+)/gi, "") : tag[2];
+    if (MENTION.test(attributes)) return false;
+    if (name === "script") {
+      const end = html.slice(tags.lastIndex).search(/<\/script/i);
+      const code = end === -1 ? html.slice(tags.lastIndex) : html.slice(tags.lastIndex, tags.lastIndex + end);
+      if (!readScript(code, names)) return false;
+      tags.lastIndex += code.length;
+    }
+  }
+  return true;
 }
 
 function hash(contents: Buffer) {
