@@ -123,6 +123,7 @@ Program to page, on `toJorn`:
 | `{ "patches": [...], "instructions": [...], "painted": bool }` | Apply the patches, then run the instructions. If `painted` is `true`, send `{ "painted": true }` back once both are done |
 | `{ "mount": node, "painted": bool }` | The answer to `remount`. Render the view, and send `{ "painted": true }` back if `painted` is `true` |
 | `{ "navigate": instruction }` | Change the address (see [URL routing](#url-routing)) |
+| `{ "html": "...", "title": "..." }` | The answer to `html`: the view as HTML, written by `Element.toString`, with the title if the program sets one |
 | `{ "error": "..." }` | Log it. The program got an event or message it couldn't read |
 
 A program with URL routing adds `"routing": true` to every `mount`, and `"title": "..."` to a `mount` and to any `patches` message whose view changed the title. The page sets `document.title` to it.
@@ -138,6 +139,7 @@ Page to program, on `fromJorn`:
 | `{ "frame": true }` | Run `beforePaint` messages, diff once, and send the patches and instructions |
 | `{ "painted": true }` | Run `afterPaint` messages |
 | `{ "remount": true }` | Send the whole view again, as `mount` |
+| `{ "html": true }` | Send the view as HTML. `render` in `server/jorn.js` asks for it, for the first load of a page |
 | `{ "shutdown": true }` | Stop, and ignore everything after |
 
 The program asks for a frame only when something changed, and every message that arrives before the frame is handled before its one diff, so a burst of events costs one render.

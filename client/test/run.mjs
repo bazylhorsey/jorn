@@ -9,8 +9,7 @@
 //    elements with a handler report it, with the right preventDefault, and
 //    that the event router sends each report back to the handler on that element.
 //    And each of A, B and C as an HTML string must be exactly what the
-//    browser's innerHTML gives once it's mounted, and the server's HTML for
-//    it (server/html.js) has to read the same.
+//    browser's innerHTML gives once it's mounted.
 // 3. Hydration: a third of the cases start from A's HTML string, parsed by
 //    the browser, and a third from B's, so A is mounted over HTML that fits
 //    it and over HTML that doesn't. The mount has to adopt what's there and
@@ -22,7 +21,6 @@
 import { JSDOM } from "jsdom";
 import { createRequire } from "node:module";
 import { connect } from "../jorn.js";
-import { toHtml } from "../../server/html.js";
 
 const CASES = Number(process.argv[2] ?? 2000);
 const SEED = Number(process.argv[3] ?? 42);
@@ -931,10 +929,6 @@ for (let caseId = 0; caseId < cases.length; caseId++) {
       mounted.jorn.mount(node);
       if (c.html[i] !== mounted.container.innerHTML) {
         fail("an HTML string isn't what the browser serializes once mounted", { caseId, view: "ABC"[i], string: c.html[i], mounted: mounted.container.innerHTML });
-      }
-      // The server's HTML for the view from the wire reads the same.
-      if (serialized(toHtml(node)) !== serialized(c.html[i])) {
-        fail("the server's HTML reads differently from Element.toString's", { caseId, view: "ABC"[i], server: toHtml(node), elm: c.html[i] });
       }
       mounted.container.remove();
     }

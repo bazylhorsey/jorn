@@ -14,6 +14,7 @@ import Jorn.Effect exposing (Effect)
 import Jorn.Element exposing (Element)
 import Jorn.Internal.Effect as Effect exposing (Item(..))
 import Jorn.Internal.Event as Events
+import Jorn.Internal.Html
 import Jorn.Internal.Patch
 import Jorn.Internal.Vdom as Vdom
 import Jorn.Patch
@@ -257,6 +258,16 @@ receive config kind live =
         Remount ->
             ( live, config.ports.toJorn (mount config live (not (List.isEmpty live.painting))) )
 
+        Html ->
+            ( live
+            , config.ports.toJorn
+                (Encode.object
+                    (( "html", Encode.string (Jorn.Internal.Html.toString live.screen) )
+                        :: List.filterMap identity [ Maybe.map (\title -> ( "title", Encode.string title )) live.title ]
+                    )
+                )
+            )
+
         Url url ->
             case config.routing of
                 Just routing ->
@@ -287,7 +298,8 @@ receive config kind live =
 {-| What the page sends: an event, a question about an event that's still
 firing, the animation frame we asked for, word that the last patches are on
 the page, a request for the whole view because the page lost track of it,
-the page's address, a link someone clicked, or a request to stop.
+the page's address, a link someone clicked, or a request to stop. A server
+can also ask for the view as HTML, for the first load of a page.
 
 The question comes with a reply object to answer on (see `answer`). Nothing
 else happens: the event itself follows as an ordinary `Event`.
@@ -299,6 +311,7 @@ type Incoming
     | Frame
     | Painted
     | Remount
+    | Html
     | Url String
     | Link String
     | Shutdown
@@ -312,6 +325,7 @@ incoming =
         , Decode.field "frame" (Decode.succeed Frame)
         , Decode.field "painted" (Decode.succeed Painted)
         , Decode.field "remount" (Decode.succeed Remount)
+        , Decode.field "html" (Decode.succeed Html)
         , Decode.field "url" (Decode.map Url Decode.string)
         , Decode.field "link" (Decode.map Link Decode.string)
         , Decode.field "shutdown" (Decode.succeed Shutdown)
