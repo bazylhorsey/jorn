@@ -8,6 +8,7 @@
 // Needs `npm install` at the repository's root, or elm, terser and the
 // Tailwind CLI on the PATH.
 
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { existsSync, readFileSync } from "node:fs";
@@ -20,6 +21,8 @@ import { build, patcher as patcherScript } from "../build.ts";
 const jorn = fileURLToPath(new URL("../../", import.meta.url));
 const installed = join(jorn, "node_modules", ".bin", "elm");
 const elm = existsSync(installed) ? installed : "elm";
+// An application's elm.json names the compiler that builds it, exactly.
+const elmVersion = execFileSync(elm, ["--version"], { encoding: "utf8" }).trim();
 const installedTerser = join(jorn, "node_modules", ".bin", "terser");
 const terser = existsSync(installedTerser) ? installedTerser : "terser";
 
@@ -46,7 +49,7 @@ await file(
   JSON.stringify({
     type: "application",
     "source-directories": ["src", join(jorn, "src")],
-    "elm-version": "0.19.1",
+    "elm-version": elmVersion,
     dependencies: { direct: { "elm/core": "1.0.5", "elm/json": "1.1.3", "elm/url": "1.0.0" }, indirect: {} },
     "test-dependencies": { direct: {}, indirect: {} },
   }),
