@@ -1,7 +1,7 @@
 module Jorn.Internal.Runtime exposing (Config, Message(..), Ports, Routing, Screen, Start(..), State, program)
 
 {-| The loop every app needs: mount the view, route each event to its
-handler, call `update`, diff, and send the patches to `client/jorn.js`.
+handler, call `update`, diff, and send the patches to `jorn.js`.
 `Jorn` and `Jorn.Navigation` make their programs with it.
 
 A program that routes waits for the page to say where it is before it

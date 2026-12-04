@@ -3,6 +3,21 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  types:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: Client, server and jorn command
+        run: npx tsc -p .
+      - name: The patcher, with only the browser's types
+        run: npx tsc -p client
+      - name: Tests
+        run: npx tsc -p tsconfig.test.json
+
   elm:
     runs-on: ubuntu-latest
     steps:
@@ -10,7 +25,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm install --no-save elm@0.19.1-6 elm-test@0.19.1-revision15 elm-format@0.8.8
+      - run: npm ci
       - run: npx elm-format --validate src tests examples client/test/elm/src server/test/elm/src
       - run: npx elm make --docs=docs.json
       - run: npx elm-test --fuzz 1000
@@ -31,45 +46,43 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm install --no-save elm@0.19.1-6 terser@5.31.6
+      - run: npm ci
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/ClientSpec.elm --optimize --output=build/spec.js
         working-directory: client/test/elm
-      - run: npm ci
-        working-directory: client/test
       - name: Browser patcher, unit and randomized tests
-        run: node run.mjs 5000
+        run: node run.ts 5000
         working-directory: client/test
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/RuntimeSpec.elm --output=build/runtime.js
         working-directory: client/test/elm
       - name: App runtime
-        run: node runtime.mjs
+        run: node runtime.ts
         working-directory: client/test
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/MemoSpec.elm --output=build/memo.js
         working-directory: client/test/elm
       - name: Memoized subtrees
-        run: node memo.mjs
+        run: node memo.ts
         working-directory: client/test
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/RouterSpec.elm --output=build/router.js
         working-directory: client/test/elm
       - name: URL routing
-        run: node routing.mjs
+        run: node routing.ts
         working-directory: client/test
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/Main.elm --output=build/main.js
         working-directory: examples/todos
       - name: Todos example
-        run: node example.mjs
+        run: node example.ts
         working-directory: client/test
       - name: Example site, built with jorn build
-        run: node ../../cli/jorn.mjs build
+        run: node ../../cli/jorn.ts build
         working-directory: examples/site
       - name: Example site in the browser
-        run: node site.mjs
+        run: node site.ts
         working-directory: client/test
       - name: jorn build
-        run: node build.mjs
+        run: node build.ts
         working-directory: cli/test
       - name: jorn dev
-        run: node dev.mjs
+        run: node dev.ts
         working-directory: cli/test
 
   server:
@@ -79,7 +92,7 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm install --no-save elm@0.19.1-6
+      - run: npm ci
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/RuntimeSpec.elm --output=build/runtime.js
         working-directory: client/test/elm
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/RouterSpec.elm --output=build/router.js
@@ -90,33 +103,41 @@ jobs:
         working-directory: examples/chat
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/HttpSpec.elm --optimize --output=build/http.js
         working-directory: server/test/elm
-      - run: npm ci
-        working-directory: server
-      - run: npm ci
-        working-directory: server/test
-      - run: npm ci
-        working-directory: client/test
       - name: Server runtime
-        run: node run.mjs
+        run: node run.ts
         working-directory: server/test
       - name: Reconnects, heartbeats and limits
-        run: node reconnect.mjs
+        run: node reconnect.ts
         working-directory: server/test
       - name: XMLHttpRequest for elm/http
-        run: node http.mjs
+        run: node http.ts
         working-directory: server/test
       - name: elm/http in a server component
-        run: node http-elm.mjs
+        run: node http-elm.ts
         working-directory: server/test
       - name: Chat example
-        run: node chat.mjs
+        run: node chat.ts
         working-directory: server/test
       - name: Todos example on a server
-        run: node example.mjs server
+        run: node example.ts server
         working-directory: client/test
       - name: URL routing on a server
-        run: node routing.mjs server
+        run: node routing.ts server
         working-directory: client/test
+
+  package:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: Build the package a release attaches
+        run: npm run package
+      - name: Install it in an empty project and use it
+        run: node package.ts
+        working-directory: cli/test
 
   elm-0-19-2:
     runs-on: ubuntu-latest
@@ -125,5 +146,4 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - run: npm install --no-save elm@0.19.2-0
-      - run: npx elm make --docs=docs.json
+      - run: npx --yes elm@0.19.2-0 make --docs=docs.json

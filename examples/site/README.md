@@ -5,10 +5,10 @@ A small blog, built as a static site. `src/Main.elm` is an ordinary app with URL
 Work on it in this folder with:
 
 ```
-node ../../cli/jorn.mjs dev
+node ../../cli/jorn.ts dev
 ```
 
-Then open http://localhost:1234/. Every change rebuilds the site and reloads the page. `node ../../cli/jorn.mjs build` writes the same site to `build/` for a static host.
+Then open http://localhost:1234/. Every change rebuilds the site and reloads the page. `node ../../cli/jorn.ts build` writes the same site to `build/` for a static host.
 
 ## What it shows
 
@@ -21,4 +21,4 @@ Then open http://localhost:1234/. Every change rebuilds the site and reloads the
 - **Hashed URLs.** Every page refers to `main.js`, `style.css` and `jorn.js` with `?v=` and a hash of their contents, including the `import` in the inline script.
 - **Links that stay in the app.** Once the app is running, a link pushes the address and scrolls to the top instead of loading a page. Before then, or without JavaScript, it loads that page's HTML.
 
-CI builds the site with `jorn build` and checks it with [client/test/site.mjs](../../client/test/site.mjs): the files, hashes and tags for search engines, each page in jsdom, where the app has to adopt every node of the page's HTML, and then the links, the back button and the filter.
+CI builds the site with `jorn build` and checks it with [client/test/site.ts](../../client/test/site.ts): the files, hashes and tags for search engines, each page in jsdom, where the app has to adopt every node of the page's HTML, and then the links, the back button and the filter.

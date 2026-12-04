@@ -28,7 +28,7 @@ effect:
   - **Elm commands**, through `fromCmd`. HTTP, time, random and the rest of
     the platform run in the Elm program, wherever it runs.
   - **Patcher instructions**: `focus`, `blur`, `scrollIntoView`, `event` and
-    `client`. They go to `client/jorn.js` with the next batch of patches and
+    `client`. They go to `jorn.js` with the next batch of patches and
     run right after the patches are applied, so they can refer to elements the
     same update created.
   - **Paint timing**: `beforePaint` and `afterPaint` send your `update` a
@@ -164,7 +164,7 @@ event name detail =
 
 
 {-| Run a JavaScript function the page registered with `start` in
-`client/jorn.js`, passing it this payload:
+`jorn.js`, passing it this payload:
 
     -- Elm
     Effect.client "copy" (Encode.string model.link)

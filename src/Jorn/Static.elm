@@ -42,8 +42,8 @@ the same app runs as a client app or builds as a static site. A page can
 also be any view of your own.
 
 `jorn build` writes each page to its path, as `about/index.html` for
-`"/about"`, copies and compiles the assets, and copies `client/jorn.js` to
-`/jorn.js`. Scripts and stylesheets that pages refer to from the site's root,
+`"/about"`, copies and compiles the assets, and writes Jorn's script for the
+page to `/jorn.js`. Scripts and stylesheets that pages refer to from the site's root,
 like `"/main.js"`, get a hash of their contents added to their URL, so a
 returning visitor never gets new HTML with an old script. That happens in
 `src` and `href` attributes and in quoted paths in inline scripts and

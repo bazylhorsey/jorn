@@ -6,7 +6,7 @@ module Jorn exposing
 
 {-| Run a Jorn app. Jorn provides the loop every app needs: mount the view,
 route each event to its handler, call `update`, diff, and send the patches
-to `client/jorn.js`.
+to `jorn.js`, Jorn's script for the page.
 
 An Elm package can't declare ports, so your app declares two and hands them
 over. That's the only glue:
@@ -29,7 +29,7 @@ over. That's the only glue:
             , ports = { toJorn = toJorn, fromJorn = fromJorn }
             }
 
-On the page, `start` from `client/jorn.js` connects the compiled program to
+On the page, `start` from `jorn.js` connects the compiled program to
 an element:
 
     import { start } from "./jorn.js";
@@ -37,7 +37,7 @@ an element:
     start(Elm.Main, document.getElementById("app"));
 
 The same program can run on a server instead, with `attach` from
-`server/jorn.js` on Node and `stream` from `client/jorn.js` in the page.
+`jorn/server` on Node and `stream` from `jorn.js` in the page.
 Nothing in your Elm code changes: `update`, `view` and commands run on the
 server, and focus, scrolling and `Effect.client` run in the page.
 

@@ -1,0 +1,7 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "strict": false
+  },
+  "include": ["client/test/*.ts", "server/test/*.ts", "cli/test/*.ts"]
+}

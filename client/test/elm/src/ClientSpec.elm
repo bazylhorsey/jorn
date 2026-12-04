@@ -1,6 +1,6 @@
 port module ClientSpec exposing (main)
 
-{-| Generates random view sequences A -> B -> C for client/test/run.mjs, and
+{-| Generates random view sequences A -> B -> C for client/test/run.ts, and
 routes the events the patcher reports back through `Jorn.Event`.
 
 The generators use small alphabets so that consecutive views collide often and

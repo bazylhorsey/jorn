@@ -1,6 +1,6 @@
 # Jorn wire protocol (version 1)
 
-Everything on the wire is JSON. The format is pinned by the golden tests in `tests/DiffTest.elm`, and `tests/Reference.elm` is an executable spec of the client patcher. [`client/jorn.js`](client/jorn.js) is the browser implementation, tested against random diffs in `client/test/`.
+Everything on the wire is JSON. The format is pinned by the golden tests in `tests/DiffTest.elm`, and `tests/Reference.elm` is an executable spec of the client patcher. [`client/jorn.ts`](client/jorn.ts) is the browser implementation, tested against random diffs in `client/test/`, and types each message here, named like its Elm counterpart.
 
 ## Paths
 
@@ -112,7 +112,7 @@ The client applies `preventDefault` and `stopPropagation` synchronously from the
 
 ## Client mode runtime
 
-A `Jorn.simple`, `Jorn.application` or `Jorn.Navigation.application` program running in the page talks to `start` in `client/jorn.js` through its two ports. Apps never see these messages. They're listed here for anyone hosting a program some other way.
+A `Jorn.simple`, `Jorn.application` or `Jorn.Navigation.application` program running in the page talks to `start` in `jorn.js` through its two ports. Apps never see these messages. They're listed here for anyone hosting a program some other way.
 
 Program to page, on `toJorn`:
 
@@ -142,7 +142,7 @@ Page to program, on `fromJorn`:
 | `{ "frame": true }` | Run `beforePaint` messages, diff once, and send the patches and instructions |
 | `{ "painted": true }` | Run `afterPaint` messages |
 | `{ "remount": true }` | Send the whole view again, as `mount` |
-| `{ "html": true }` | Send the view as HTML. `render` in `server/jorn.js` asks for it, for the first load of a page |
+| `{ "html": true }` | Send the view as HTML. `render` in the server runtime asks for it, for the first load of a page |
 | `{ "keep": n }` | Keep the last `n` messages for the page, so a page that reconnects can be sent what it missed. The server sends it first. Without it, none are kept |
 | `{ "resume": n }` | A page that applied everything up to `seq` `n` is back. Answer with `resumed` (see [Server mode](#server-mode)) |
 | `{ "shutdown": true }` | Stop, and ignore everything after |
@@ -171,7 +171,7 @@ A navigation the browser refuses, such as pushing an address on another site, is
 
 ## Server mode
 
-The same program can run on a server instead, in `server/jorn.js`, with `stream` from `client/jorn.js` on the page, or a `<jorn-server-component>` element, which calls `stream` for itself. The program's messages are the ones above. The server answers `frame` itself, at most once every 16 ms, and logs `error`, so neither goes over the wire. Everything else travels as one JSON text message per websocket message.
+The same program can run on a server instead, in Jorn's server runtime, with `stream` from `jorn.js` on the page, or a `<jorn-server-component>` element, which calls `stream` for itself. The program's messages are the ones above. The server answers `frame` itself, at most once every 16 ms, and logs `error`, so neither goes over the wire. Everything else travels as one JSON text message per websocket message.
 
 Page to server:
 

@@ -1,6 +1,6 @@
 port module RouterSpec exposing (main)
 
-{-| An app with URL routing for client/test/routing.mjs, with every kind of
+{-| An app with URL routing for client/test/routing.ts, with every kind of
 link and every navigation effect, so the test can drive the page's side of
 routing in jsdom, in the page and on a server.
 -}

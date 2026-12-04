@@ -1,6 +1,6 @@
-# server/jorn.js
+# server/jorn.ts
 
-The server side of Jorn. It runs a Jorn program on Node, one instance per connected page, and streams it to the page over a websocket, in [Jorn's wire protocol](../PROTOCOL.md). The page side is `stream` in [client/jorn.js](../client).
+The server side of Jorn. It runs a Jorn program on Node, one instance per connected page, and streams it to the page over a websocket, in [Jorn's wire protocol](../PROTOCOL.md). The page side is `stream` in [jorn.js](../client).
 
 Your program doesn't change. A `Jorn.simple` or `Jorn.application` program that runs in the page with `start` runs here as it is.
 
@@ -9,11 +9,11 @@ Your program doesn't change. A `Jorn.simple` or `Jorn.application` program that 
 ```js
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
-import { attach } from "./jorn.js";
+import { attach } from "jorn/server";
 
 const { Elm } = createRequire(import.meta.url)("./build/main.js");
 
-const server = createServer(servePage); // whatever serves your HTML and client/jorn.js
+const server = createServer(servePage); // whatever serves your HTML and jorn.js
 attach(server, {
   path: "/app",
   program: Elm.Main,
@@ -30,20 +30,26 @@ import { stream } from "./jorn.js";
 stream(document.getElementById("app"), "/app");
 ```
 
-Or put it anywhere in a page, or in a Jorn app's view, as an element, with `Jorn.ServerComponent.element` and `defineServerComponent` from `client/jorn.js`:
+Or put it anywhere in a page, or in a Jorn app's view, as an element, with `Jorn.ServerComponent.element` and `defineServerComponent` from `jorn.js`:
 
 ```html
 <jorn-server-component route="/app"></jorn-server-component>
 ```
 
-Install the one dependency, [ws](https://github.com/websockets/ws), with `npm install` in this folder. It needs Node 22 or newer.
+It's `jorn/server` in the package each release attaches, which brings its one dependency, [ws](https://github.com/websockets/ws). It needs Node 22.18 or newer:
+
+```
+npm install https://github.com/bazylhorsey/jorn/releases/download/1.0.0/jorn-1.0.0.tgz
+```
+
+From a clone of this repository, run `npm install` at its root, and import this file, which Node runs as it is.
 
 ## HTML on first load
 
 `render` runs a program just long enough to get its first view, and gives it back as HTML, so the page shows the app before any script has loaded, and search engines read it. Give it the flags and the address the app will start with:
 
 ```js
-import { render } from "./jorn.js";
+import { render } from "jorn/server";
 
 const { html, title } = await render(Elm.Main, { flags: await loadUser(request), url: pageUrl });
 // <div id="app">${html}</div>, and <title>${title}</title> if your app sets one
@@ -153,4 +159,4 @@ If your program's ports aren't called `toJorn` and `fromJorn`, pass `ports: { to
 
 ## Tests
 
-`test/run.mjs` runs a session on its own, then pages in jsdom against a real server over real sockets: batching, every kind of effect, separate sessions, and the refusals. `test/reconnect.mjs` puts a TCP proxy between the pages and the server and silences or cuts it, including halfway through a patch, to check that pages resume, catch up, remount or start over, that heartbeats find silent connections, and that the limits hold. `test/http.mjs` uses the `XMLHttpRequest` the way `elm/http` does, against a local HTTP server, and `test/http-elm.mjs` runs `elm/http` itself in a server component. `test/chat.mjs` runs the chat example with three pages. `client/test/example.mjs server` runs the todos example on the server, and `client/test/routing.mjs server` an app with URL routing. See [CONTRIBUTING.md](../CONTRIBUTING.md) for how to run them.
+`test/run.ts` runs a session on its own, then pages in jsdom against a real server over real sockets: batching, every kind of effect, separate sessions, and the refusals. `test/reconnect.ts` puts a TCP proxy between the pages and the server and silences or cuts it, including halfway through a patch, to check that pages resume, catch up, remount or start over, that heartbeats find silent connections, and that the limits hold. `test/http.ts` uses the `XMLHttpRequest` the way `elm/http` does, against a local HTTP server, and `test/http-elm.ts` runs `elm/http` itself in a server component. `test/chat.ts` runs the chat example with three pages. `client/test/example.ts server` runs the todos example on the server, and `client/test/routing.ts server` an app with URL routing. See [CONTRIBUTING.md](../CONTRIBUTING.md) for how to run them.
