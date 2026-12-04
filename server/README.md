@@ -79,7 +79,7 @@ Commands run where the program runs, so its requests, clock and randomness are t
   - They can reach anything your server can, including addresses on your private network. Build URLs from values you trust, not from what a visitor typed.
 - **Time** is the server's. `Time.now` and `Time.every` work as usual, but `Time.here` gives the server's time zone. If your view shows local times, pass the page's offset in the flags (`-new Date().getTimezoneOffset()`, in minutes) and make a zone with `Time.customZone`.
 - **Random** works as usual, seeded from the server's clock.
-- **`Browser.Dom`, `Browser.Events` and `elm/file`** need a page. On the server, `Browser.Events` subscriptions never fire, and `Browser.Dom` tasks, `File.Select` and `File.Download` throw an error that stops the Node process, and every session with it. Jorn's own effects do those jobs from the page: `Effect.focus`, `Effect.blur` and `Effect.scrollIntoView`, and `Effect.call` with a function the page registers for anything else, like measuring an element or picking a file.
+- **`Browser.Dom`, `Browser.Events` and `elm/file`** need a page. On the server, `Browser.Events` subscriptions never fire, and `Browser.Dom` tasks, `File.Select` and `File.Download` throw an error that stops the Node process, and every session with it (see [When a program throws](#when-a-program-throws)). Jorn's own effects do those jobs from the page: `Effect.focus`, `Effect.blur` and `Effect.scrollIntoView`, and `Effect.call` with a function the page registers for anything else, like measuring an element or picking a file.
 - `Debug.log` prints on the server.
 
 ## URL routing
@@ -186,13 +186,19 @@ The server pings every socket every `heartbeat` milliseconds (30 seconds) and dr
 
 Each session gets a number in the logs. `attach` logs to `log.info` when a session starts, resumes or ends and why, and to `log.warn` and `log.error` when something goes wrong. Pass your own `log` to send these elsewhere. One Node process can't measure how much memory each session uses, so to bound memory, bound `maxSessions`.
 
+## When a program throws
+
+Elm code can throw: `modBy 0` does, and so does a recursion too deep for the stack, which a large enough message from a page can set off. When `update` or `view` throws on a page's message, on a frame, or on a message server code sends into a port, only that session stops. The error is logged, the page reconnects and starts over in a new session, and every other session carries on. `session` hands the error to `onCrash`. What a subscriber to one of the program's ports throws is logged, and the session carries on.
+
+A throw while Elm runs a command, like `update` with a task's result or an HTTP response, happens inside the Elm runtime that every session of the program shares, and leaves it stuck. Then the process stops with the error, so whatever runs it can start it again. `Browser.Dom` tasks and `elm/file` stop it the same way.
+
 ## API
 
 | | |
 |---|---|
 | `attach(server, { program, path, flags, authorize, origins, ports, onSession, effects, linger, replay, heartbeat, poll, maxSessions, maxMessagesPerSecond, maxPayload, log })` | Serve `program` to pages that connect to `path` on an HTTP server, over websockets, server-sent events or polling. Leaves other requests alone. Returns `{ sessions, close() }`. |
 | `render(program, { flags, url, ports, timeout, log })` | The program's first view as HTML: a promise of `{ html, title }`, with `title` only for an app that sets one. Rejects if the program won't start, or has no view within `timeout` milliseconds (5000). An app with URL routing needs `url`. |
-| `session(program, { send, flags, url, ports, replay, effects, log })` | Start one instance of `program` with no transport. Hand the page's messages to `.receive(message)` and call `.close()` when it goes away. `url` is the page's address, which an app with URL routing needs to start. `.ports` are the program's own ports. Every message for the page has a `seq`. With `replay`, the program keeps that many of the last ones, and `.resume(seen)` gives a promise of what a page that comes back after applying `seen` should get before anything newer: `{ messages, remounted }`. For hosts that move the messages themselves. |
+| `session(program, { send, flags, url, ports, replay, effects, log, onCrash })` | Start one instance of `program` with no transport. Hand the page's messages to `.receive(message)` and call `.close()` when it goes away. `url` is the page's address, which an app with URL routing needs to start. `.ports` are the program's own ports. Every message for the page has a `seq`. With `replay`, the program keeps that many of the last ones, and `.resume(seen)` gives a promise of what a page that comes back after applying `seen` should get before anything newer: `{ messages, remounted }`. If the program throws, the session stops and `onCrash` gets the error. For hosts that move the messages themselves. |
 | `XMLHttpRequest` | The one the first session defines for `elm/http` when the process has none. Set `globalThis.XMLHttpRequest` to it yourself if something needs it before then. |
 
 If your program's ports aren't called `toJorn` and `fromJorn`, pass `ports: { toJorn: "...", fromJorn: "..." }`.

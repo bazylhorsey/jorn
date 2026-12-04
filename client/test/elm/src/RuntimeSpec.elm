@@ -22,7 +22,10 @@ port fromJorn : (Value -> msg) -> Sub msg
 
 
 {-| The app's own ports, for JavaScript around it: `add` adds to the count,
-and `total` reports the count after each `add`.
+and `total` reports the count after each `add`. Adding a negative number
+throws, as does typing "throw" in the field. Typing "throw in view" makes the
+view throw, and "throw in a task" makes the next Open's task throw, so tests
+can check what an exception stops.
 -}
 port add : (Int -> msg) -> Sub msg
 
@@ -85,7 +88,11 @@ update msg model =
             )
 
         Typed name ->
-            ( { model | name = name }, Effect.none )
+            if name == "throw" then
+                ( { model | count = modBy 0 model.count }, Effect.none )
+
+            else
+                ( { model | name = name }, Effect.none )
 
         Before ->
             ( { model | log = model.log ++ [ "before" ] }, Effect.none )
@@ -94,7 +101,11 @@ update msg model =
             ( { model | log = model.log ++ [ "painted" ] }, Effect.none )
 
         FromTask ->
-            ( { model | log = model.log ++ [ "task" ] }, Effect.none )
+            if model.name == "throw in a task" then
+                ( { model | count = modBy 0 model.count }, Effect.none )
+
+            else
+                ( { model | log = model.log ++ [ "task" ] }, Effect.none )
 
         Pressed key ->
             ( { model | keys = model.keys ++ [ key ] }, Effect.none )
@@ -103,7 +114,11 @@ update msg model =
             ( { model | keys = model.keys ++ [ "bubbled " ++ key ] }, Effect.none )
 
         Add n ->
-            ( { model | count = model.count + n }, Effect.fromCmd (total (model.count + n)) )
+            if n < 0 then
+                ( { model | count = modBy 0 n }, Effect.none )
+
+            else
+                ( { model | count = model.count + n }, Effect.fromCmd (total (model.count + n)) )
 
         -- Every way a call can end. `measure` reads the element this update
         -- adds, and the count changes too, so a page that lost track of the
@@ -152,7 +167,13 @@ view model =
 
           else
             Element.none
-        , Html.span [ Attr.id "name" ] [ Element.text model.name ]
+        , Html.span [ Attr.id "name" ]
+            [ if model.name == "throw in view" then
+                Element.text (String.fromInt (modBy 0 model.count))
+
+              else
+                Element.text model.name
+            ]
         , Html.span [ Attr.id "log" ] [ Element.text (String.join "," model.log) ]
         , Html.div [ Event.onKeydown Bubbled ]
             [ Html.input

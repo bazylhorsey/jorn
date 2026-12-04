@@ -32,7 +32,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
-import type { Answer, FromPage, FromProgram, Instruction, Ports, Program, Resumed, ToPage, ToProgram } from "../client/jorn.ts";
+import type { Answer, FromPage, FromProgram, Instruction, Port, Ports, Program, Resumed, ToPage, ToProgram } from "../client/jorn.ts";
 import { XMLHttpRequest } from "./http.ts";
 
 export { XMLHttpRequest };
@@ -163,6 +163,10 @@ export function render(
  * Every message for the page has a `seq`, counting up from 1. With `replay`,
  * the program keeps that many of the last ones, so `resume` can catch up a
  * page that reconnects.
+ *
+ * A program can throw, with `modBy 0` or a recursion too deep for the
+ * stack. Then this session stops, as if closed, and `onCrash` gets the error.
+ * Other sessions carry on.
  */
 export function session(
   program: Program,
@@ -174,6 +178,7 @@ export function session(
     replay = 0,
     effects = {},
     log = console,
+    onCrash,
   }: {
     send: (message: ToPage) => void;
     flags?: unknown;
@@ -182,6 +187,7 @@ export function session(
     replay?: number;
     effects?: Record<string, ServerEffect>;
     log?: Pick<Console, "warn">;
+    onCrash?: (error: unknown) => void;
   },
 ): Session {
   if (typeof send !== "function") {
@@ -195,9 +201,83 @@ export function session(
   if (!out?.subscribe || !into?.send) {
     throw new TypeError(`Jorn: session needs a program with ports called ${toJorn} and ${fromJorn}`);
   }
-  const tell = (message: ToProgram) => into.send(message);
 
   let running = true;
+  let started = false;
+  let failed = false; // While it started, so `session` throws.
+  let failure: unknown;
+
+  function tell(message: ToProgram) {
+    try {
+      into!.send(message);
+    } catch (error) {
+      crash(error);
+    }
+  }
+
+  // The program threw. Only this session stops.
+  function crash(error: unknown) {
+    if (!running) return;
+    // A throw while Elm ran a command, like update with a task's result,
+    // happens inside the Elm runtime, which every session of the program
+    // shares, and leaves it stuck. Nothing can run again, so the process
+    // stops, as it would for a throw in a timer. The ping goes first: a
+    // stopped program hears nothing.
+    stuck().then((yes) => {
+      if (!yes) return;
+      log.warn("Jorn: the Elm runtime every session shares is stuck after that throw, so the process has to stop");
+      setImmediate(() => {
+        throw error;
+      });
+    });
+    stop();
+    if (!started) {
+      failed = true;
+      failure = error;
+      return;
+    }
+    log.warn(`Jorn: the program threw, so its session stopped: ${messageOf(error)}`);
+    try {
+      onCrash?.(error);
+    } catch (more) {
+      log.warn(`Jorn: onCrash threw: ${messageOf(more)}`);
+    }
+  }
+
+  // Whether the Elm runtime has stopped running: it answers a ping if it
+  // runs. A port hands over its next command once its last batch's timer has
+  // fired, which is before these.
+  function stuck(): Promise<boolean> {
+    let answered = false;
+    const listen = (message: FromProgram) => {
+      if ("pong" in message) answered = true;
+    };
+    out!.subscribe(listen);
+    try {
+      into!.send({ ping: true } satisfies ToProgram);
+    } catch {
+      // One that throws at a ping isn't running.
+    }
+    const after = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms).unref?.());
+    return after(100)
+      .then(() => answered || after(2000))
+      .then(() => {
+        out!.unsubscribe(listen);
+        return !answered;
+      });
+  }
+
+  function stop() {
+    running = false;
+    if (frame) clearTimeout(frame);
+    out!.unsubscribe(fromProgram);
+    try {
+      into!.send({ shutdown: true } satisfies ToProgram);
+    } catch {
+      // It threw already, so it has nothing left running.
+    }
+    for (const resolve of resuming.splice(0)) resolve({ messages: [], remounted: false });
+  }
   let frame: ReturnType<typeof setTimeout> | null = null;
   let lastFrame = -Infinity;
   const resuming: ((resumed: Resumed) => void)[] = []; // Waiting for the program's answer, in order.
@@ -224,16 +304,22 @@ export function session(
   }
 
   // Frames are kept here and errors are logged here. Only what the page
-  // applies, numbered by the program, goes over the wire.
+  // applies, numbered by the program, goes over the wire. This runs inside
+  // the Elm runtime, which every session of the program shares, and a throw
+  // there would stop them all, so nothing gets out.
   function fromProgram(message: FromProgram) {
     if (!running) return;
-    if ("frame" in message) requestFrame();
-    if ("error" in message && message.error) log.warn(`Jorn: ${message.error}`);
-    if ("resumed" in message) {
-      const { messages, remounted } = message.resumed;
-      resuming.shift()?.({ messages: messages.map(serverSide), remounted });
+    try {
+      if ("frame" in message) requestFrame();
+      if ("error" in message && message.error) log.warn(`Jorn: ${message.error}`);
+      if ("resumed" in message) {
+        const { messages, remounted } = message.resumed;
+        resuming.shift()?.({ messages: messages.map(serverSide), remounted });
+      }
+      if ("seq" in message && Number.isInteger(message.seq)) send(serverSide(message as ToPage));
+    } catch (error) {
+      crash(error);
     }
-    if ("seq" in message && Number.isInteger(message.seq)) send(serverSide(message as ToPage));
   }
 
   // Calls and client effects that name one of `effects` run here, the first
@@ -274,14 +360,17 @@ export function session(
   if (replay > 0) tell({ keep: replay });
   // An app with URL routing starts once it knows where the page is.
   if (typeof url === "string") tell({ url });
+  started = true;
+  if (failed) throw failure;
 
   return {
     /**
      * The program's other ports, by name: `send` into the ones it subscribes
      * to, and `subscribe` to the ones it sends on. Elm leaves out ports the
-     * program never uses.
+     * program never uses. A throw in the program stops this session, and a
+     * throw in a subscriber is logged, so neither reaches other sessions.
      */
-    ports: otherPorts(app.ports ?? {}, toJorn, fromJorn),
+    ports: guardPorts(otherPorts(app.ports ?? {}, toJorn, fromJorn), crash, log),
 
     /**
      * Pass on a message from the page: an event, word that it painted, a
@@ -329,12 +418,7 @@ export function session(
 
     /** Stop the program. Anything after this is ignored, and its ports go quiet. */
     close() {
-      if (!running) return;
-      running = false;
-      if (frame) clearTimeout(frame);
-      out.unsubscribe(fromProgram);
-      tell({ shutdown: true });
-      for (const resolve of resuming.splice(0)) resolve({ messages: [], remounted: false });
+      if (running) stop();
     },
   };
 }
@@ -625,6 +709,13 @@ export function attach(
       }
     }
 
+    // Its program threw. The page gets a new session when it reconnects.
+    crashed() {
+      const page = this.socket ?? this.joining;
+      this.end("its program threw");
+      if (page) refuse(page, 1011, "The session stopped");
+    }
+
     end(reason: string) {
       clearTimeout(this.expiry);
       this.socket = null; // So its connection closing later doesn't wait for a page.
@@ -679,7 +770,16 @@ export function attach(
         const own = Object.fromEntries(
           Object.entries(effects).map(([name, effect]): [string, ServerEffect] => [name, (payload, context) => effect(payload, { ...context, request })]),
         );
-        started.program = session(program, { flags: value, url: started.url, ports, replay, effects: own, log, send: (out) => started.send(out) });
+        started.program = session(program, {
+          flags: value,
+          url: started.url,
+          ports,
+          replay,
+          effects: own,
+          log,
+          send: (out) => started.send(out),
+          onCrash: () => started.crashed(),
+        });
         const ended = onSession?.({ ports: started.program.ports, flags: value, request });
         if (typeof ended === "function") started.ended = ended;
         started.program.connected(true);
@@ -1047,6 +1147,50 @@ function tooBig(response: ServerResponse) {
 // A program's ports apart from the two Jorn talks to it on.
 function otherPorts(ports: Ports, toJorn: string, fromJorn: string): Ports {
   return Object.fromEntries(Object.entries(ports).filter(([name]) => name !== toJorn && name !== fromJorn));
+}
+
+// A session's ports for server code. What the program throws when it's sent
+// something stops its session, and what a subscriber throws is logged:
+// either one, thrown inside the Elm runtime, would stop every session.
+function guardPorts(ports: Ports, crash: (error: unknown) => void, log: Pick<Console, "warn">): Ports {
+  return Object.fromEntries(
+    Object.entries(ports).map(([name, port]): [string, Port] => {
+      const guarded: Partial<Port> = {};
+      if (typeof port.send === "function") {
+        guarded.send = (value) => {
+          try {
+            port.send(value);
+          } catch (error) {
+            crash(error);
+          }
+        };
+      }
+      if (typeof port.subscribe === "function") {
+        type Callback = (value: unknown) => void;
+        const wrapped = new Map<Callback, Callback>();
+        guarded.subscribe = (callback) => {
+          const given = callback as Callback;
+          if (wrapped.has(given)) return;
+          const safe = (value: unknown) => {
+            try {
+              given(value);
+            } catch (error) {
+              log.warn(`Jorn: a subscriber to the port ${name} threw: ${messageOf(error)}`);
+            }
+          };
+          wrapped.set(given, safe);
+          port.subscribe(safe);
+        };
+        guarded.unsubscribe = (callback) => {
+          const safe = wrapped.get(callback as Callback);
+          if (!safe) return;
+          wrapped.delete(callback as Callback);
+          port.unsubscribe(safe);
+        };
+      }
+      return [name, guarded as Port];
+    }),
+  );
 }
 
 function sameOrigin(origin: string, request: IncomingMessage) {

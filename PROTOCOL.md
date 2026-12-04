@@ -151,6 +151,7 @@ Program to page, on `toJorn`:
 | `{ "resumed": { "messages": [...], "remounted": bool } }` | The answer to `resume` (see [Server mode](#server-mode)) |
 | `{ "component": description }` | The answer to `describe` (see [Components](#components)): what a component's element passes on, or `null` for a program that isn't a component |
 | `{ "error": "..." }` | Log it. The program got an event or message it couldn't read |
+| `{ "pong": true }` | The answer to `ping` |
 
 A program with URL routing adds `"routing": true` to every `mount`, and `"title": "..."` to a `mount` and to any `patches` message whose view changed the title. The page sets `document.title` to it.
 
@@ -177,7 +178,8 @@ Page to program, on `fromJorn`:
 | `{ "html": true }` | Send the view as HTML. `render` in the server runtime asks for it, for the first load of a page |
 | `{ "keep": n }` | Keep the last `n` messages for the page, so a page that reconnects can be sent what it missed. The server sends it first. Without it, none are kept |
 | `{ "resume": n }` | A page that applied everything up to `seq` `n` is back. Answer with `resumed` (see [Server mode](#server-mode)) |
-| `{ "shutdown": true }` | Stop, and ignore everything after |
+| `{ "ping": true }` | Answer with `pong`, in any state. After a program throws, the server sends it to check that the Elm runtime still runs: a throw while Elm ran a command leaves the runtime stuck for every program in the same compiled file, and then nothing answers |
+| `{ "shutdown": true }` | Stop, and ignore everything after except `ping` |
 
 The program asks for a frame only when something changed, and every message that arrives before the frame is handled before its one diff, so a burst of events costs one render.
 

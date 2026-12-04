@@ -161,7 +161,8 @@ export type FromProgram =
   | { html: string; title?: string }
   | { resumed: Resumed }
   | { component: Description | null }
-  | { error: string };
+  | { error: string }
+  | { pong: true };
 
 /** What a component's element reports about itself. */
 export type FromElement =
@@ -192,6 +193,7 @@ export type ToProgram =
   | { html: true }
   | { keep: number }
   | { resume: number }
+  | { ping: true }
   | { shutdown: true };
 
 /** What a page sends first in server mode. Everything but `protocol` is optional. */

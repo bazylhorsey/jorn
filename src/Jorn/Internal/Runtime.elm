@@ -343,6 +343,29 @@ ifTrue yes value =
 
 step : Config flags model msg -> Message msg -> State model msg -> ( State model msg, Cmd (Message msg) )
 step config message state =
+    if pinged message then
+        ( state, send config "pong" (Encode.bool True) )
+
+    else
+        stepWith config message state
+
+
+{-| The server asks this after a session's program threw, in any state: a
+throw while Elm ran a command leaves the Elm runtime that every session
+shares stuck, and then nothing answers.
+-}
+pinged : Message msg -> Bool
+pinged message =
+    case message of
+        FromClient value ->
+            Decode.decodeValue (Decode.field "ping" Decode.bool) value == Ok True
+
+        Got _ ->
+            False
+
+
+stepWith : Config flags model msg -> Message msg -> State model msg -> ( State model msg, Cmd (Message msg) )
+stepWith config message state =
     case state of
         Stopped ->
             ( state, Cmd.none )

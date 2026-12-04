@@ -5,6 +5,7 @@
 // Build first: cd client/test/elm && elm make src/RuntimeSpec.elm --output=build/runtime.js
 
 import { JSDOM } from "jsdom";
+import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
@@ -270,6 +271,88 @@ function quietLog() {
   s.close();
 }
 
+// ---- A program that throws ---------------------------------------------------
+
+{
+  // An exception stops its own session, and only that one: the Elm runtime
+  // the sessions share keeps going.
+  const log = quietLog();
+  const crashes = [];
+  const start = (flags) => {
+    const sent = [];
+    const s = session(Elm.RuntimeSpec, { flags, send: (message) => sent.push(message), log, onCrash: (error) => crashes.push(String(error)) });
+    return { s, sent, click: (path) => s.receive({ event: { path, name: "click", event: {} }, seen: sent.at(-1)?.seq }) };
+  };
+  const type = ({ s, sent }, value) => s.receive({ event: { path: [2], name: "input", event: { target: { value } } }, seen: sent.at(-1)?.seq });
+  const bystander = start(20);
+  const counts = async (what) => {
+    bystander.sent.length = 0;
+    bystander.click([0]);
+    await until(() => bystander.sent.length > 0, what);
+  };
+  await wait(1);
+
+  const inUpdate = start(1);
+  await wait(1);
+  inUpdate.click([1]);
+  await until(() => JSON.stringify(inUpdate.sent).includes('"field"'), "the field opens");
+  let escaped = null;
+  try {
+    type(inUpdate, "throw");
+  } catch (error) {
+    escaped = error;
+  }
+  check(escaped === null, "a throw in update doesn't reach whoever passed the message on", { escaped: String(escaped) });
+  check(crashes.length === 1 && crashes[0].includes("mod"), "it stops the session, and onCrash gets the error", { crashes });
+  check(log.lines.some((line) => line.includes("the program threw")), "and it's logged", { lines: log.lines });
+  inUpdate.sent.length = 0;
+  inUpdate.click([0]);
+  await wait(40);
+  check(inUpdate.sent.length === 0, "a stopped session ignores the page", { sent: inUpdate.sent });
+  await counts("another session carries on after a throw in update");
+
+  const inView = start(2);
+  await wait(1);
+  inView.click([1]);
+  await until(() => JSON.stringify(inView.sent).includes('"field"'), "the field opens");
+  type(inView, "throw in view");
+  await until(() => crashes.length === 2, "a throw in view, on a frame, stops the session too");
+  await counts("and another session carries on");
+
+  const inPort = start(3);
+  await wait(1);
+  inPort.s.ports.add.send(-1);
+  check(crashes.length === 3, "so does a throw from a message server code sends into a port", { crashes });
+  await counts("and another session carries on after that too");
+
+  // A subscriber that throws is server code's mistake: it's logged, and the
+  // session carries on.
+  const subscribed = start(4);
+  await wait(1);
+  subscribed.s.ports.total.subscribe(() => {
+    throw new Error("subscriber broke");
+  });
+  subscribed.s.ports.add.send(1);
+  await until(() => log.lines.some((line) => line.includes("a subscriber to the port total threw: subscriber broke")), "a subscriber that throws is logged");
+  check(crashes.length === 3, "and doesn't stop the session", { crashes });
+  subscribed.sent.length = 0;
+  subscribed.click([0]);
+  await until(() => subscribed.sent.length > 0, "which carries on");
+  await counts("as do the others");
+
+  for (const { s } of [bystander, inUpdate, inView, inPort, subscribed]) s.close();
+}
+
+{
+  // A throw while Elm runs a command leaves the runtime the sessions share
+  // stuck. Rather than keep a server whose sessions can't run, the process
+  // stops, and says why.
+  const child = spawnSync(process.execPath, ["stuck.ts"], { cwd: import.meta.dirname, encoding: "utf8", timeout: 30_000 });
+  check(child.status !== 0 && !child.stdout.includes("still running"), "a throw inside a command stops the process", { status: child.status, stdout: child.stdout });
+  check(child.stdout.includes("the program threw") && child.stdout.includes("is stuck after that throw"), "and says why", { stdout: child.stdout });
+  check(child.stderr.includes("mod 0"), "with the program's error", { stderr: child.stderr.slice(0, 400) });
+}
+
 // ---- Pages streaming from a server ----------------------------------------------
 
 const log = quietLog();
@@ -466,6 +549,52 @@ function closed(socket: WebSocket): Promise<{ code?: number; reason?: string; st
   check((await closed(unlucky)).code === 1011, "a session onSession throws for closes the socket");
   check(hooks.sessions === 0, "and doesn't keep running", { sessions: hooks.sessions });
   check(log.lines.some((line) => line.includes("unlucky")), "and says why in the log", { lines: log.lines });
+}
+
+// ---- A page whose program throws ---------------------------------------------
+
+for (const transport of ["websocket", "polling"] as const) {
+  const before = app.sessions;
+  const pages = [5, 50].map((flags) => {
+    const { window } = new JSDOM("<!doctype html><html><body><div id=app></div></body></html>", { url: `${origin}/` });
+    const $ = (id) => window.document.getElementById(id);
+    const page = stream($("app"), "/app", { flags, transport, heartbeat: 200 });
+    const click = (id) => $(id).dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+    const type = (value) => {
+      $("field").value = value;
+      $("field").dispatchEvent(new window.Event("input", { bubbles: true }));
+    };
+    return { window, $, page, click, type };
+  });
+  const [failing, other] = pages;
+  await until(() => pages.every(({ $ }) => $("increment")?.textContent !== undefined), `${transport}: two pages mount`);
+  failing.click("increment");
+  await until(() => failing.$("increment").textContent === "6", `${transport}: the first page counts`);
+  failing.click("open");
+  await until(() => failing.$("field") !== null, `${transport}: its field opens`);
+  failing.type("throw");
+  await until(() => log.lines.some((line) => line.includes("the program threw")), `${transport}: a throw in update is logged`);
+  // The page gets a new session, which starts again from its flags.
+  await until(() => failing.$("increment")?.textContent === "5" && failing.$("field") === null, `${transport}: the page starts over in a new session`);
+  check(app.sessions === before + 2, `${transport}: and the old session is gone`, { sessions: app.sessions, before });
+  other.click("increment");
+  await until(() => other.$("increment").textContent === "51", `${transport}: the other page carries on`);
+
+  // A throw in view, on a frame, which used to stop the server.
+  failing.click("open");
+  await until(() => failing.$("field") !== null, `${transport}: the field opens again`);
+  const lines = log.lines.length;
+  failing.type("throw in view");
+  await until(() => log.lines.slice(lines).some((line) => line.includes("the program threw")), `${transport}: a throw in view is logged`);
+  await until(() => failing.$("field") === null, `${transport}: and the page starts over`);
+  other.click("increment");
+  await until(() => other.$("increment").textContent === "52", `${transport}: and the other page carries on`);
+
+  for (const { page, window } of pages) {
+    page.close();
+    window.close();
+  }
+  await until(() => app.sessions === before, `${transport}: the pages' sessions end`);
 }
 
 // ---- <jorn-server-component> ----------------------------------------------------
