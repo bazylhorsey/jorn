@@ -2,7 +2,7 @@
 
 ## 1.0.0 (2026-12-04)
 
-The full feature set: components as custom elements, server components over websockets, server-sent events or polling that can call your server code, effects that answer, events routed against the view the page saw, and the JavaScript in TypeScript. It's the first version on the Elm package registry, and from here on each release's version follows `elm diff`.
+The full feature set: components as custom elements, server components over websockets, server-sent events or polling that can call your server code, on Node, Deno or Bun, effects that answer, events routed against the view the page saw, and the JavaScript in TypeScript. It's the first version on the Elm package registry, and from here on each release's version follows `elm diff`.
 
 ### Components
 
@@ -16,6 +16,10 @@ The full feature set: components as custom elements, server components over webs
 - Events are routed against the view the page showed when they fired, not the program's newest one, so a click that lands while a patch is on its way reaches what the user clicked. The program numbers what it sends, keeps its recent views and the messages a page that reconnects may have missed, and the server runtime only moves messages.
 - `render` gets a program's first view as HTML from the program itself, written by `Element.toString`, so there's one HTML writer.
 - The wire protocol is version 2: nodes and event options leave out what's empty, which halves big patches. A page loaded before a deploy is turned away when it reconnects, and needs a reload.
+- The server runtime runs on Deno and Bun as well as Node, on their `node:http`, and so does the `jorn` command (#23). CI runs the server's and the command's tests on all three. `session`, which has no transport, lets a server like `Bun.serve` or `Deno.serve` move the messages itself.
+- A session whose program throws stops on its own. Its page starts over in a new session, every other session carries on, and `session`'s new `onCrash` gets the error. Before, the exception ended the process, and every session with it. A throw while Elm runs a command still leaves the Elm runtime the sessions share stuck, so then the process stops with the error, for whatever runs it to start it again.
+- Limits, so one page can't use up the server, set from what a session costs, which the new `bench/server.ts` measures. `attach` runs at most 4,000 sessions by default, where there was no limit, and takes 1,000 messages a second from a page, up from 100, not counting the `painted` messages the server asks for, since frames cost the server more than the events that cause them. `maxBuffered` takes a page that has 16 MiB waiting for it for gone, and `maxReplayBytes` keeps at most 1 MiB of messages for a page that comes back. A program keeps at most 1,024 calls waiting for an answer, and 32 views. `transports` says which ways pages may connect, and log lines quote at most 1,000 characters of what a page sent. server/README.md has the figures.
+- Pages recover from more of what goes wrong with a connection. One that doesn't open within two heartbeats is given up, like a kept-alive connection the network dropped, which a browser can reuse. A request the browser sends twice, as HTTP clients do when a connection dies before the answer, doesn't run its events twice or lose a poll's messages, since sends are numbered and polls count what they got. And a page that misses a message reconnects for it.
 
 ### Effects and events
 
@@ -23,10 +27,17 @@ The full feature set: components as custom elements, server components over webs
 - Event options type-check. They take an `Event.Listener`, which only a handler is, so `Event.debounce 300 (Attribute.class "x")` doesn't compile any more. Attributes carry a phantom type, `Attr kind msg`, and `Attribute msg` is `Attr () msg`, so code that uses `Attribute` doesn't change.
 - `start` takes `strict: true`, and `Simulate.strict` does the same in tests: handlers get only the event fields they `include`, as on a server, so a decoder that reads a field it doesn't include fails where it's written.
 - `Event.onDoubleClick`, and `Simulate.typing`, `Simulate.change` and `Simulate.check`.
+- A field shows what `update` made of a change, as with elm/html. When `update` turns a change down, like a letter in a field that takes only digits, or a box the model won't tick, the field goes back to what the view says once the program has handled its events, so typing ahead of a slow server isn't undone. A field the view leaves alone stays the user's.
 
 ### Safety
 
-- Nothing a view sets runs JavaScript, as with elm/html. Attributes named `on...` and the `innerHTML` and `outerHTML` properties are left out, a `javascript:` or `data:text/html` URL becomes `""` wherever the browser would follow or load it, SVG animations can't set either, and a `script` element a view adds never runs. The patcher applies the same rules to whatever it's sent. `Element.unsafeRawHtml` stays the one way to put unchecked HTML on the page.
+- Nothing a view sets runs JavaScript, as with elm/html, apart from the document in an `iframe`'s `srcdoc`, which elm/html runs too: give that frame `sandbox` when the HTML comes from outside. Attributes named `on...` and the `innerHTML` and `outerHTML` properties are left out, a `javascript:` or `data:text/html` URL becomes `""` wherever the browser would follow or load it, SVG animations can't set either, and a `script` element a view adds never runs. The patcher applies the same rules to whatever it's sent. `Element.unsafeRawHtml` stays the one way to put unchecked HTML on the page itself.
+- `Navigation.load` doesn't follow a `javascript:` or `data:text/html` address, in the program or in the page.
+- `Attribute.style` leaves out a declaration that would add others of its own: one whose property isn't a CSS name, or whose value ends it early with a `;` or a brace, or leaves a string, comment or bracket open.
+- Element and attribute names a browser would refuse are left out, an element with its children, in the page and in HTML, so a name from outside can't stop an app. `Html`, `Svg` and `MathMl`'s own elements and `Attribute`'s own attributes skip the check.
+- The HTML writer writes `<!--` in a script's text as `\u003C!--`, which means the same in JavaScript and JSON, so a value in a JSON-LD block can't make the browser read the rest of the page as script.
+- A page's answer reaches the program only for a call the page was sent, so a page can't answer for a server effect.
+- `jorn dev` answers only to local names, `localhost`, names ending in `.localhost`, IP addresses and `--host`, so a site can't point a name of its own at your computer and read what `jorn dev` serves.
 
 ### Elements, attributes and docs
 
@@ -40,6 +51,7 @@ The full feature set: components as custom elements, server components over webs
 - A `jorn` section in package.json holds the command's settings, and flags win over it (#55).
 - A stylesheet that imports `tailwindcss` is built with the Tailwind CLI on its way into the site, with the classes the views use, and `jorn dev` builds it again on every change (#81).
 - `Jorn.Static` checks page and asset paths and adds content hashes to URLs itself, on the view instead of the HTML.
+- `jorn dev`'s proxy gives the other server its own `Host`, with `jorn dev`'s in `X-Forwarded-Host`, and a page of `jorn dev`'s reaches it with the other server's origin, so `attach`'s origin check lets it in.
 
 ### Performance
 
@@ -47,12 +59,18 @@ The full feature set: components as custom elements, server components over webs
 
 ### JavaScript
 
-- The patcher, the server runtime and the `jorn` command are TypeScript that only adds types, so Node 22.18 and newer runs it as it is (#61). A release attaches the package, `jorn-1.0.0.tgz`, compiled to JavaScript with types: `jorn/client`, `jorn/server`, `jorn/build`, `jorn/dev` and the `jorn` command. It attaches `jorn.js` for pages too.
+- The patcher, the server runtime and the `jorn` command are TypeScript that only adds types, so Node 22.18 and newer, Deno and Bun run it as it is (#61). A release attaches the package, `jorn-1.0.0.tgz`, compiled to JavaScript with types: `jorn/client`, `jorn/server`, `jorn/build`, `jorn/dev` and the `jorn` command. It attaches `jorn.js` for pages too.
 - Each example has an elm-test suite, written with `Jorn.Dev.Simulate` and `Jorn.Dev.Query`, and the Node tests keep only what needs a page or a server.
+- The repository builds and tests with Elm 0.19.3, which npm installs, and CI checks 0.19.1 as well. The package takes any Elm 0.19. CI runs on Node 22, 24 and 26, and the tests that need a real browser in Chromium, Firefox and WebKit.
 
 ### Breaking changes
 
 - Protocol version 2. Pages loaded before you deploy 1.0 need a reload.
+- `Patch.encodeHtml` is `Patch.encodeElement`, since what it gives is JSON.
+- A field whose change `update` turns down goes back to what the view says. For a field that's the user's to fill, set `Attribute.defaultValue` or `defaultChecked` rather than `value` or `checked`.
+- `attach` turns pages away once 4,000 sessions are running, where there was no limit. Set `maxSessions` for your server.
+- Element and attribute names a browser would refuse are left out of views and of HTML.
+- A view whose root is a fragment with one child is wrapped in its `jorn-fragment`, as one with more children is, in the page and in HTML.
 - Code that wraps an event option around something typed `Attribute msg` has to type it `Attr listener msg`, and choosing between an option and `identity` no longer gives something an element's list takes. The `Event.Listener` docs show both fixes.
 - The JavaScript is TypeScript, so `client/jorn.js`, `server/jorn.js` and the `.mjs` files of the `jorn` command are `.ts` files. A Node project installs the package from a release instead of importing the repository's files, and a page gets `jorn.js` from a release or from `jorn build`.
 - Attributes and properties that would run JavaScript are dropped (see Safety).
@@ -63,6 +81,10 @@ The full feature set: components as custom elements, server components over webs
 - An included event field holding `NaN` or `Infinity`, like an empty number field's `valueAsNumber`, now arrives as `null`, as it does from a server.
 - `jorn dev`'s proxy lets go of the other server's answer when the page leaves, so a server behind it hears that an event stream's page went away.
 - Over a websocket, what a page sent straight after its join, like a click as it came back to its session, could arrive in the same packet and be dropped before the server had found the session. It now waits for the join.
+- What the page can't apply no longer stops every program compiled into the same file, which share one Elm scheduler. A property the element won't take is skipped with a warning, a client effect or context subscriber that throws is reported like an uncaught exception and the next instruction still runs, and a patch that doesn't fit makes the page ask for the whole view, in client mode too.
+- Events and patches count only Jorn's own nodes, so a node another script adds, like a browser extension's, doesn't send a click to the wrong handler.
+- A root fragment's second child coming or going no longer replaces its first, with its focus, scroll and what the user typed. A `Navigation.application`'s body is such a fragment, so a banner appearing above a form was enough.
+- HTML of a `pre`, `textarea` or `listing` whose content starts with a newline keeps it, since the browser's parser drops the first.
 
 ## v0.5 (2026-11-30)
 

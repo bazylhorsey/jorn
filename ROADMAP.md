@@ -62,7 +62,7 @@ Statuses: **done** is available today. **partial** is available with a stated di
 | Effects (`Effect.none`, `batch`, `map`, ...) | done | `Jorn.Effect`: Elm commands, focus and scrolling, paint timing, custom events, and functions the page registers, with `client`, or with `call`, which sends `update` what the function gives back, on a server too. Contexts go between components with `provide` and `subscribe`, by the community context protocol, so they work with other libraries' components too. |
 | Browser patcher (small JavaScript) | done | [client/jorn.ts](client/jorn.ts). Checked against [tests/Reference.elm](tests/Reference.elm)'s semantics with randomized diffs in `client/test/`. |
 | Server components in a page (`Jorn.ServerComponent.element`, `<jorn-server-component>`) | done | Connects while it's in the document, and keeps the connection when it moves. |
-| Server runtime over a websocket (Node, Bun, Deno) | partial | Node, in [server/jorn.ts](server/jorn.ts), with `stream` in the page. Pages reconnect to their sessions and catch up, heartbeats and limits keep the server healthy, and elm/http works on the server. Bun and Deno come after 1.0, with #23. |
+| Server runtime over a websocket (Node, Bun, Deno) | done | [server/jorn.ts](server/jorn.ts), with `stream` in the page, on Node and on Deno's and Bun's `node:http`, which CI tests all three on. Pages reconnect to their sessions and catch up, heartbeats and limits keep the server healthy, and elm/http works on the server. `session` runs a program with no transport, for a server like `Bun.serve` or `Deno.serve` to move its messages itself. |
 | Components as custom elements (attributes, properties, slots, form association) | done | `Jorn.component`, defined in the page with `register` from `jorn.js`. Attributes and properties become messages, the view goes in a shadow root that takes the page's stylesheets, and the element can take part in forms, have states for `:state()`, and name parts for `::part`. `Component.prerender` writes it as HTML with a declarative shadow root, which the element takes over. A component also runs on a server, in a `<jorn-server-component>`. |
 | Server-side rendering and hydration | done | `start` and `stream` adopt the HTML already in their element: nodes that fit the first view are kept and get their handlers, and only what differs is changed. Works with any HTML, from `jorn build`, a server, or elsewhere. `render` in [server/jorn.ts](server/jorn.ts) gives a program's first view as HTML. Apps pass their own flags into the page, since Jorn doesn't serialize the model. |
 | Server components over server-sent events or polling | done | For hosts and proxies that don't allow websockets. `attach` serves all three, and `stream`'s `transport` or the element's `ServerComponent.transport` picks one. Sessions resume, heartbeats and limits hold, and refusals say why, as over a websocket. |
@@ -78,7 +78,7 @@ Statuses: **done** is available today. **partial** is available with a stated di
 | Query a view (find by tag, class, id, text, ...) | done | `Jorn.Dev.Query`: selectors for tags, classes, attributes, styles and text, combined with `and`, and queries for children and descendants. `find`, `findAll` and `findPath` search a view as the page shows it, and `toReadableString` prints a query like a CSS selector. |
 | Simulate an app (send messages and events, inspect model and view) | done | `Jorn.Dev.Simulate` runs an app in `elm-test`: clicks, input, submits and any event go to the element a query finds, and its handler decodes them. Effects aren't run, so a test sends what they'd bring back with `message`. |
 | Dev server and build command | done | `jorn build` builds an app as a static site, and `--minify` minifies its scripts with terser. A stylesheet that imports Tailwind CSS is built with the Tailwind CLI, with the classes the views use. `jorn dev` serves it, rebuilds it on every change and reloads the page, and sends paths it's given to another server, websockets included, so an app's API and server components work through it. Settings can go in package.json. |
-| JavaScript written in TypeScript, with built files on each release | done | The page's script, the server and the `jorn` command are TypeScript, which Node 22.18 runs as it is, and `npm run package` builds the JavaScript package each release attaches. |
+| JavaScript written in TypeScript, with built files on each release | done | The page's script, the server and the `jorn` command are TypeScript, which Node 22.18, Deno and Bun run as it is, and `npm run package` builds the JavaScript package each release attaches. |
 
 ## After 1.0
 
@@ -90,7 +90,6 @@ The full feature set comes first. These build on it, and start once 1.0 is out.
 | Keeping sessions across a deploy | todo | Reattach each page to its session when the new version starts. |
 | Session snapshots and typed migrations across deploys | todo | |
 | Typed SQL queries | todo | Elm functions and decoders generated from `.sql` files and the types the database reports for them, running through server effects. |
-| Bun and Deno | todo | |
 
 ## Performance
 

@@ -4,7 +4,7 @@ Thanks for looking. Jorn is early, so issues that question the design are as wel
 
 ## Setup
 
-You need Node 22.18 or newer, which runs the TypeScript in `client/`, `server/` and `cli/` as it is. Everything else comes from npm, at the root:
+You need Node 22.18 or newer, which runs the TypeScript in `client/`, `server/` and `cli/` as it is. Everything else comes from npm, at the root, including Elm 0.19.3:
 
 ```
 npm install
@@ -18,7 +18,7 @@ npx elm-test
 npx elm make --docs=docs.json
 ```
 
-CI runs the same three, plus the browser patcher's, runtime's and server's tests and the examples. If you touch the TypeScript, check its types too: the code, the patcher with only the browser's types, and the tests.
+CI runs the same three, plus the browser patcher's, runtime's and server's tests and the examples, with Elm 0.19.3 and again with 0.19.1, which the package still supports, on Node 22, 24 and 26. It runs the server's tests and the `jorn` command's on Deno and Bun too, and the tests that need a real browser in Chromium, Firefox and WebKit. If you touch the TypeScript, check its types too: the code, the patcher with only the browser's types, and the tests.
 
 ```
 npx tsc -p .
@@ -62,6 +62,22 @@ If you touch `server/` or `stream`, build `RuntimeSpec.elm`, `RouterSpec.elm` an
 (cd client/test && node example.ts server && node routing.ts server)
 ```
 
+The server and the `jorn` command run on Deno and Bun as well. If you touch either, run their tests there too, with Deno and Bun from npm, in place of `node`. npm takes out what an earlier `npm install --no-save` added, so name everything you need in one, like `npm install --no-save deno bun playwright`:
+
+```
+npm install --no-save deno bun
+(cd server/test && npx deno run -A run.ts && npx bun run.ts)
+```
+
+If you touch `client/jorn.ts`, `stream` or components, run the tests that need a real browser, in Chromium, Firefox or WebKit, after building `RuntimeSpec.elm` as above and the components:
+
+```
+npm install --no-save playwright
+npx playwright install chromium firefox webkit
+(cd client/test/elm && ../../../node_modules/.bin/elm make src/ComponentSpec.elm src/ThemeSpec.elm src/PlainSpec.elm src/PrerenderSpec.elm --output=build/components.js)
+(cd client/test && node browser.ts chromium && node browser.ts firefox && node browser.ts webkit)
+```
+
 If you touch `package.json`, `elm.json`, what `client/`, `server/` or `cli/` import, or what `src/` exposes, build the package a release attaches and install it the way a project would. The same test checks that `elm.json` has `package.json`'s version, and that everything the Elm package exposes has docs:
 
 ```
@@ -101,6 +117,7 @@ A release is a tag on `main` named for its version, like `1.2.0`, with no `v`, s
 - `examples/` holds runnable examples. Each is an Elm application that pulls in `../../src`, written the way an app using Jorn would be, with elm-test tests in its `tests/` folder for what its views and updates do, written with `Jorn.Dev.Simulate` and `Jorn.Dev.Query`. What needs a page or a server is tested in Node: `client/test/example.ts` uses the todos example in jsdom, `server/test/chat.ts` the chat example, and `client/test/site.ts` the pages `jorn build` makes from the site example. `examples/serve.ts` serves them, and `examples/chat.ts` is the chat example's server code.
 - `cli/` is the `jorn` command. `cli/build.ts` runs a `Jorn.Static` site in Node and writes the site it describes, and `cli/dev.ts` serves it and builds it again on every change. `cli/test/build.ts` builds small sites in a temporary project, with every kind of path and asset and the mistakes the build has to stop at, and `cli/test/dev.ts` changes a copy of the example site while `jorn dev` serves it.
 - `server/jorn.ts` is the server runtime. `server/test/run.ts` runs a session on its own, then pages in jsdom against a real server and real sockets. `server/test/reconnect.ts` breaks those connections on purpose, and `server/test/transports.ts` does it over server-sent events and polling.
+- `bench/` has the benchmarks: `bench/run.ts` renders the same table with Jorn and with elm/html in Chromium, and `bench/server.ts` measures what a session of the server runtime costs, which its limits are set by.
 - `server/http.ts` is the `XMLHttpRequest` that elm/http uses on the server. `server/test/http.ts` uses it the way elm/http does, against a local HTTP server, and `server/test/http-elm.ts` runs elm/http itself in a server component.
 - `client/jorn.ts` is the browser patcher. `client/test/run.ts` checks it in jsdom: unit tests for live form state and events, then thousands of random view sequences generated in Elm, checking the DOM after every patch and routing every event back through `Jorn.Internal.Event`. `client/test/runtime.ts` runs a small app through `Jorn.application` and `start`, checking batching and every kind of effect. `client/test/memo.ts` counts how often the rows of a memoized list are built. `client/test/routing.ts` clicks every kind of link in an app with URL routing and runs every navigation effect, in the page and, with `server`, on a server.
 

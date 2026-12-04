@@ -1,6 +1,6 @@
 # server/jorn.ts
 
-The server side of Jorn. It runs a Jorn program on Node, one instance per connected page, and streams it to the page over a websocket, or server-sent events or long polling where websockets can't go, in [Jorn's wire protocol](../PROTOCOL.md). The page side is `stream` in [jorn.js](../client).
+The server side of Jorn. It runs a Jorn program on Node, Deno or Bun, one instance per connected page, and streams it to the page over a websocket, or server-sent events or long polling where websockets can't go, in [Jorn's wire protocol](../PROTOCOL.md). The page side is `stream` in [jorn.js](../client).
 
 Your program doesn't change. A `Jorn.simple` or `Jorn.application` program that runs in the page with `start` runs here as it is.
 
@@ -36,13 +36,19 @@ Or put it anywhere in a page, or in a Jorn app's view, as an element, with `Jorn
 <jorn-server-component route="/app"></jorn-server-component>
 ```
 
-It's `jorn/server` in the package each release attaches, which brings its one dependency, [ws](https://github.com/websockets/ws). It needs Node 22.18 or newer:
+It's `jorn/server` in the package each release attaches, which brings its one dependency, [ws](https://github.com/websockets/ws). It needs Node 22.18 or newer, Deno or Bun:
 
 ```
 npm install https://github.com/bazylhorsey/jorn/releases/download/1.0.0/jorn-1.0.0.tgz
 ```
 
 From a clone of this repository, run `npm install` at its root, and import this file, which Node runs as it is.
+
+### On Deno and Bun
+
+`attach` takes a `node:http` server, which Deno and Bun both have, so the same code runs on them: `deno run -A server.js` or `bun server.js`. Bun installs the package with `bun add` and the same address. Deno can't install a package from an address, so install it with npm, and Deno runs what's in `node_modules`. From a clone, both run this file as it is, as Node does. CI runs the server's tests on Deno 2.9 and Bun 1.4.
+
+To serve pages with `Bun.serve` or `Deno.serve` instead, run each page's program with `session`, which has no transport, and move its messages over that server's websockets yourself (see [API](#api) and [PROTOCOL.md](../PROTOCOL.md#server-mode)).
 
 ## HTML on first load
 
@@ -73,13 +79,13 @@ Effects `init` starts, like HTTP requests, are dropped with the program, so the 
 
 Commands run where the program runs, so its requests, clock and randomness are the server's.
 
-- **HTTP** works through `elm/http` as it does in the page. `elm/http` needs the browser's `XMLHttpRequest`, so the first session defines one built on Node's `fetch` ([http.js](http.js)), unless the process already has one. The requests are made by your server, not the visitor's browser, which changes three things:
+- **HTTP** works through `elm/http` as it does in the page. `elm/http` needs the browser's `XMLHttpRequest`, so the first session defines one built on `fetch` ([http.ts](http.ts)), unless the process already has one. The requests are made by your server, not the visitor's browser, which changes three things:
   - URLs must be absolute. There's no page to resolve `/api/todos` against, so a relative URL fails with `Http.BadUrl`. Pass your API's address in the flags.
   - Requests carry no cookies, so `Http.riskyRequest` is the same as `Http.request`. To call an API as the visitor, have `flags` take what you need from the request that opened the socket, and send it with `Http.header`.
   - They can reach anything your server can, including addresses on your private network. Build URLs from values you trust, not from what a visitor typed.
 - **Time** is the server's. `Time.now` and `Time.every` work as usual, but `Time.here` gives the server's time zone. If your view shows local times, pass the page's offset in the flags (`-new Date().getTimezoneOffset()`, in minutes) and make a zone with `Time.customZone`.
 - **Random** works as usual, seeded from the server's clock.
-- **`Browser.Dom`, `Browser.Events` and `elm/file`** need a page. On the server, `Browser.Events` subscriptions never fire, and `Browser.Dom` tasks, `File.Select` and `File.Download` throw an error that stops the Node process, and every session with it (see [When a program throws](#when-a-program-throws)). Jorn's own effects do those jobs from the page: `Effect.focus`, `Effect.blur` and `Effect.scrollIntoView`, and `Effect.call` with a function the page registers for anything else, like measuring an element or picking a file.
+- **`Browser.Dom`, `Browser.Events` and `elm/file`** need a page. On the server, `Browser.Events` subscriptions never fire, and `Browser.Dom` tasks, `File.Select` and `File.Download` throw an error that stops the process, and every session with it (see [When a program throws](#when-a-program-throws)). Jorn's own effects do those jobs from the page: `Effect.focus`, `Effect.blur` and `Effect.scrollIntoView`, and `Effect.call` with a function the page registers for anything else, like measuring an element or picking a file.
 - `Debug.log` prints on the server.
 
 ## URL routing
@@ -216,4 +222,4 @@ If your program's ports aren't called `toJorn` and `fromJorn`, pass `ports: { to
 
 ## Tests
 
-`test/run.ts` runs a session on its own, then pages in jsdom against a real server over real sockets: batching, every kind of effect, separate sessions, and the refusals. `test/reconnect.ts` puts a TCP proxy between the pages and the server and silences or cuts it, including halfway through a patch, to check that pages resume, catch up, remount or start over, that heartbeats find silent connections, and that the limits hold. `test/transports.ts` does the same over server-sent events and polling, and checks what the server answers each kind of request. `test/http.ts` uses the `XMLHttpRequest` the way `elm/http` does, against a local HTTP server, and `test/http-elm.ts` runs `elm/http` itself in a server component. `test/chat.ts` runs the chat example with three pages, and `test/stuck.ts` is a program that throws while Elm runs a command, which `test/run.ts` starts to check that the process stops and says why. `client/test/example.ts server` runs the todos example on the server, and `client/test/routing.ts server` an app with URL routing. See [CONTRIBUTING.md](../CONTRIBUTING.md) for how to run them.
+`test/run.ts` runs a session on its own, then pages in jsdom against a real server over real sockets: batching, every kind of effect, separate sessions, and the refusals. `test/reconnect.ts` puts a TCP proxy between the pages and the server and silences or cuts it, including halfway through a patch, to check that pages resume, catch up, remount or start over, that heartbeats find silent connections, and that the limits hold. `test/transports.ts` does the same over server-sent events and polling, and checks what the server answers each kind of request. `test/http.ts` uses the `XMLHttpRequest` the way `elm/http` does, against a local HTTP server, and `test/http-elm.ts` runs `elm/http` itself in a server component. `test/chat.ts` runs the chat example with three pages, and `test/stuck.ts` is a program that throws while Elm runs a command, which `test/run.ts` starts to check that the process stops and says why. `client/test/example.ts server` runs the todos example on the server, and `client/test/routing.ts server` an app with URL routing. CI runs them on Node, Deno and Bun. See [CONTRIBUTING.md](../CONTRIBUTING.md) for how to run them.
