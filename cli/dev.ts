@@ -9,12 +9,17 @@
 // It's `jorn build` in a loop, so what it serves is exactly what a build
 // writes, without minifying. A build that fails is reported, and the last
 // good one keeps being served until the next change.
+//
+// Requests under a path given in `proxy` go to another server instead, like
+// the server an app's API or server components run on, websockets included.
 
 import { watch } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
-import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import type { AddressInfo } from "node:net";
+import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
+import { request as httpsRequest } from "node:https";
+import type { AddressInfo, Socket } from "node:net";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import type { Duplex } from "node:stream";
 import { build, type Log } from "./build.ts";
 
 const types: Record<string, string> = {
@@ -48,13 +53,29 @@ const reloader = `<script>new EventSource(${JSON.stringify(events)}).addEventLis
 const ignored = new Set(["node_modules", "elm-stuff", ".git"]);
 
 /** What `dev` is given. See `dev`. */
-export type DevOptions = { site?: string; out?: string; elm?: string; cwd?: string; host?: string; port?: number; log?: Log };
+export type DevOptions = {
+  site?: string;
+  out?: string;
+  elm?: string;
+  cwd?: string;
+  host?: string;
+  port?: number;
+  proxy?: Record<string, string>;
+  log?: Log;
+};
 
 /**
  * Build the site, serve it on `host` and `port`, and rebuild and reload on
  * every change to the project's files and its elm.json's source folders.
  * `site`, `out`, `elm`, `cwd` and `log` are as for `build`. Port 0 picks a
  * free one.
+ *
+ * `proxy` sends requests under each of its paths to the address it gives,
+ * with the path swapped for the address's: `{ "/api": "http://localhost:3000/api" }`
+ * sends `/api/posts?page=2` to `http://localhost:3000/api/posts?page=2`.
+ * Websockets go through too, and the `Host` header stays this server's, so
+ * a server that checks where a websocket comes from, as `attach` does, lets
+ * the page in.
  *
  * Throws if the first build fails, so a mistake is seen straight away.
  */
@@ -65,19 +86,32 @@ export async function dev({
   cwd = process.cwd(),
   host = "localhost",
   port = 1234,
+  proxy = {},
   log = console,
 }: DevOptions = {}): Promise<{ url: string; close: () => Promise<void> }> {
   cwd = resolve(cwd);
   const outDir = resolve(cwd, out);
+  const proxies = proxyList(proxy);
   const options = { site, out, elm, cwd, log };
   await build(options);
 
   const listeners = new Set<ServerResponse>();
+  const tunnels = new Set<Duplex>();
   const server = createServer((request, response) => {
+    const target = proxied(proxies, request.url);
+    if (target) {
+      forward(request, response, target);
+      return;
+    }
     serve(outDir, request, response, listeners).catch((error) => {
       if (!response.headersSent) response.writeHead(500, { "content-type": "text/plain; charset=utf-8" });
       response.end(`Jorn couldn't serve this: ${(error as Error).message}\n`);
     });
+  });
+  server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
+    const target = proxied(proxies, request.url);
+    if (target) tunnel(request, socket, head, target, tunnels);
+    else socket.destroy();
   });
   await new Promise<void>((done, fail) => {
     server.once("error", fail);
@@ -86,6 +120,7 @@ export async function dev({
   const address = server.address() as AddressInfo;
   const url = `http://${host.includes(":") ? `[${host}]` : host}:${address.port}/`;
   log.info(`Serving ${relative(cwd, outDir) || "."} at ${url}`);
+  for (const { from, to } of proxies) log.info(`Sending ${from} to ${to.href}`);
 
   // One build at a time. Changes during a build start one more after it.
   let building = false;
@@ -129,10 +164,109 @@ export async function dev({
       clearTimeout(timer);
       for (const watcher of watchers) watcher.close();
       for (const response of listeners) response.end();
+      for (const socket of tunnels) socket.destroy();
+      server.closeAllConnections();
       await new Promise<void>((done) => server.close(() => done()));
     },
   };
 }
+
+// ---- Proxying ---------------------------------------------------------------
+
+type Proxy = { from: string; to: URL };
+
+// The paths to send elsewhere, longest first, so `/api/v2` wins over `/api`.
+function proxyList(proxy: Record<string, string>): Proxy[] {
+  return Object.entries(proxy)
+    .map(([from, to]) => {
+      if (!from.startsWith("/")) throw new Error(`A proxy's path starts with a slash, like "/api". ${JSON.stringify(from)} doesn't.`);
+      let url: URL;
+      try {
+        url = new URL(to);
+      } catch {
+        throw new Error(`The proxy for ${from} needs an address like http://localhost:3000${from}. ${JSON.stringify(to)} isn't one.`);
+      }
+      if (url.protocol !== "http:" && url.protocol !== "https:") {
+        throw new Error(`The proxy for ${from} needs an http or https address. ${JSON.stringify(to)} isn't one.`);
+      }
+      return { from: from.length > 1 ? from.replace(/\/+$/, "") : from, to: url };
+    })
+    .sort((a, b) => b.from.length - a.from.length);
+}
+
+// Where a request goes, if it's under one of the proxies' paths: the
+// proxy's address with the rest of the path, and the query.
+function proxied(proxies: Proxy[], url = "/"): URL | null {
+  if (proxies.length === 0) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(url, "http://localhost");
+  } catch {
+    return null;
+  }
+  const { pathname, search } = parsed;
+  if (pathname === events) return null;
+  for (const { from, to } of proxies) {
+    if (from !== "/" && pathname !== from && !pathname.startsWith(`${from}/`)) continue;
+    const target = new URL(to);
+    target.pathname = to.pathname.replace(/\/+$/, "") + (from === "/" ? pathname : pathname.slice(from.length)) || "/";
+    target.search = search;
+    return target;
+  }
+  return null;
+}
+
+function forward(request: IncomingMessage, response: ServerResponse, target: URL) {
+  const send = target.protocol === "https:" ? httpsRequest : httpRequest;
+  const upstream = send(target, { method: request.method, headers: request.headers }, (answer) => {
+    response.writeHead(answer.statusCode ?? 502, answer.statusMessage, answer.rawHeaders);
+    answer.pipe(response);
+  });
+  upstream.on("error", (error) => {
+    if (!response.headersSent) response.writeHead(502, { "content-type": "text/plain; charset=utf-8" });
+    response.end(`jorn dev couldn't reach ${target.origin}: ${error.message}\n`);
+  });
+  request.pipe(upstream);
+}
+
+// A websocket, or anything else that upgrades: ask the other server, and if
+// it agrees, join the two connections.
+function tunnel(request: IncomingMessage, socket: Duplex, head: Buffer, target: URL, tunnels: Set<Duplex>) {
+  const send = target.protocol === "https:" ? httpsRequest : httpRequest;
+  const upstream = send(target, { method: request.method, headers: request.headers });
+  const statusAndHeaders = (status: number, message: string | undefined, raw: string[]) => {
+    let lines = `HTTP/1.1 ${status} ${message ?? ""}\r\n`;
+    for (let i = 0; i + 1 < raw.length; i += 2) lines += `${raw[i]}: ${raw[i + 1]}\r\n`;
+    return `${lines}\r\n`;
+  };
+  upstream.on("upgrade", (answer, other: Socket, otherHead: Buffer) => {
+    tunnels.add(socket).add(other);
+    const done = () => {
+      tunnels.delete(socket);
+      tunnels.delete(other);
+      socket.destroy();
+      other.destroy();
+    };
+    socket.on("error", done).on("close", done);
+    other.on("error", done).on("close", done);
+    socket.write(statusAndHeaders(answer.statusCode ?? 101, answer.statusMessage, answer.rawHeaders));
+    if (otherHead.length) socket.write(otherHead);
+    if (head.length) other.write(head);
+    other.pipe(socket).pipe(other);
+  });
+  // It answered without upgrading, like a 403 for a websocket it refuses.
+  upstream.on("response", (answer) => {
+    socket.write(statusAndHeaders(answer.statusCode ?? 502, answer.statusMessage, answer.rawHeaders));
+    answer.pipe(socket);
+  });
+  upstream.on("error", (error) => {
+    socket.end(`HTTP/1.1 502 Bad Gateway\r\ncontent-type: text/plain; charset=utf-8\r\n\r\njorn dev couldn't reach ${target.origin}: ${error.message}\n`);
+  });
+  socket.on("error", () => upstream.destroy());
+  upstream.end();
+}
+
+// ---- Serving the site ---------------------------------------------------------
 
 // The project, and the elm.json's source folders outside it, like Jorn's own
 // src when the site uses a checkout of Jorn next to it.

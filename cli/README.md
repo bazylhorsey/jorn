@@ -40,12 +40,43 @@ To look at it, serve the folder with any static file server, such as `python3 -m
 ## Working on a site
 
 ```
-jorn dev [site] [--out folder] [--elm command] [--host name] [--port number]
+jorn dev [site] [--out folder] [--elm command] [--host name] [--port number] [--proxy path=address]
 ```
 
 `jorn dev` builds the site the way `jorn build` does, serves the folder at http://localhost:1234/, and builds it again whenever a file in the project, or in a source folder its `elm.json` lists, changes. Open pages reload once the new build is in place. A change that doesn't compile shows Elm's error in the terminal, and the last good build stays up until the next change.
 
 It serves the folder the way a static host does: a folder's `index.html`, a redirect to add the slash a folder needs, and `404.html` for anything missing. Pages get a small script that listens for new builds. Scripts aren't minified, so errors in the browser point at readable code. `--host` and `--port` say where it listens.
+
+`--proxy` sends requests under a path to another server, like your app's API: `--proxy /api=http://localhost:3000/api` sends `/api/posts?page=2` to `http://localhost:3000/api/posts?page=2`. Give it once for each path. Websockets go through too, and the `Host` header stays `jorn dev`'s, so a server that checks where a websocket comes from, as `attach` does, lets the page in. A server that isn't running gets a 502 that says so.
+
+## An app on a server
+
+Server components run on your server, with `attach` from `jorn/server`, and `jorn dev` serves the pages around them. Run your server as you would in production, on a port of its own, and send its socket's path to it:
+
+```
+node --watch-path=src --watch-path=server.ts server.ts
+npx jorn dev --proxy /socket=http://localhost:3000/socket
+```
+
+`--watch-path` restarts the server when a file in `src` or the server itself changes, so a server that compiles its program with `elm make` as it starts always runs the latest one. Pages reload after `jorn dev`'s next build, and reconnect to the new server. Any API the server has goes through the proxy the same way.
+
+## Settings in package.json
+
+Settings you'd otherwise give as flags each time can go in a `jorn` section of the project's `package.json`, and flags win over them:
+
+```json
+{
+  "jorn": {
+    "site": "src/Site.elm",
+    "out": "build",
+    "minify": true,
+    "port": 8000,
+    "proxy": { "/api": "http://localhost:3000/api" }
+  }
+}
+```
+
+It takes `site`, `out`, `elm`, `minify`, `host`, `port` and `proxy`. `minify` is for `jorn build`, and `host`, `port` and `proxy` are for `jorn dev`. A setting it doesn't know, or one of the wrong type, stops the command with a message.
 
 ## A site in a folder
 
@@ -63,8 +94,8 @@ const { pages, files, warnings } = await build({ site: "src/Site.elm", out: "bui
 const server = await dev({ site: "src/Site.elm", port: 1234 }); // server.url, server.close()
 ```
 
-It takes `elm`, `minify`, `terser`, `cwd` and `log` too, and throws an `Error` whose message says what went wrong.
+It takes `elm`, `minify`, `terser`, `cwd` and `log` too, `dev` takes `host`, `port` and `proxy`, and both throw an `Error` whose message says what went wrong. They don't read `package.json`: `readConfig` in [config.ts](config.ts) does, for the command.
 
 ## Tests
 
-[test/dev.ts](test/dev.ts) runs `jorn dev` on a copy of the example site: what it serves, that it stays inside the site, and rebuilding and reloading after a change, and after a change that doesn't compile. [test/build.ts](test/build.ts) builds small sites in a project of their own: every kind of page path and asset, hashes, a site in a folder, and the mistakes `jorn build` has to stop at without touching the last build. CI runs it, and builds [examples/site](../examples/site), which [client/test/site.ts](../client/test/site.ts) opens in jsdom. [test/package.ts](test/package.ts) installs the package a release attaches, from `npm run package`, into a copy of the example site, and builds it with the package's own command.
+[test/dev.ts](test/dev.ts) runs `jorn dev` on a copy of the example site: what it serves, that it stays inside the site, requests and websockets through a proxy to a server of its own, and rebuilding and reloading after a change, and after a change that doesn't compile. Then it checks the settings in `package.json`, and runs the command with some of them and a flag. [test/build.ts](test/build.ts) builds small sites in a project of their own: every kind of page path and asset, hashes, a site in a folder, and the mistakes `jorn build` has to stop at without touching the last build. CI runs it, and builds [examples/site](../examples/site), which [client/test/site.ts](../client/test/site.ts) opens in jsdom. [test/package.ts](test/package.ts) installs the package a release attaches, from `npm run package`, into a copy of the example site, and builds it with the package's own command.

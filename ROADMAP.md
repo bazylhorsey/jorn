@@ -77,8 +77,8 @@ Statuses: **done** is available today. **partial** is available with a stated di
 |---|---|---|
 | Query a view (find by tag, class, id, text, ...) | done | `Jorn.Dev.Query`: selectors for tags, classes, attributes, styles and text, combined with `and`, and queries for children and descendants. `find`, `findAll` and `findPath` search a view as the page shows it, and `toReadableString` prints a query like a CSS selector. |
 | Simulate an app (send messages and events, inspect model and view) | done | `Jorn.Dev.Simulate` runs an app in `elm-test`: clicks, input, submits and any event go to the element a query finds, and its handler decodes them. Effects aren't run, so a test sends what they'd bring back with `message`. |
-| Dev server and build command | partial | `jorn build` builds static sites, and `--minify` minifies their scripts with terser. `jorn dev` serves a static site, rebuilds it on every change and reloads the page. A dev server and production build for apps on a server come later. |
-| JavaScript written in TypeScript, with built files on each release | todo | |
+| Dev server and build command | done | `jorn build` builds an app as a static site, and `--minify` minifies its scripts with terser. `jorn dev` serves it, rebuilds it on every change and reloads the page, and sends paths it's given to another server, websockets included, so an app's API and server components work through it. Settings can go in package.json. |
+| JavaScript written in TypeScript, with built files on each release | done | The page's script, the server and the `jorn` command are TypeScript, which Node 22.18 runs as it is, and `npm run package` builds the JavaScript package each release attaches. |
 
 ## After 1.0
 
