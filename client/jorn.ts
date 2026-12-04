@@ -342,6 +342,18 @@ export function connect(
   let echoed = new Map<Element, Record<string, unknown>>(); // echoes skipped in the current batch
   let changing = false; // true while mount, patch or unmount is changing the DOM
 
+  // Nodes something else put among Jorn's, like a browser extension's or a
+  // widget's, and the elements they're in. Paths count only Jorn's nodes, so
+  // events and patches still find the right ones. A whole view clears them out.
+  const foreign = new WeakSet<object>();
+  const mixed = new WeakSet<object>();
+  // The nodes Jorn puts on the page in the change under way, to tell them
+  // from anything something else adds meanwhile.
+  const placed = new Set<object>();
+  const Observer = doc.defaultView?.MutationObserver;
+  const observer = typeof Observer === "function" ? new Observer(notice) : null;
+  let observing = false;
+
   // ---- Building nodes ------------------------------------------------------
 
   function create(node: Node): Text | Element {
@@ -493,26 +505,28 @@ export function connect(
       const isText = "text" in node;
       // Comments aren't Jorn's, and whitespace between elements is only
       // formatting, unless text belongs here.
-      while (at && (!isTextOrElement(at) || (!isText && isBlank(at)))) at = drop(at);
+      // Nor is anything something else put among Jorn's nodes.
+      while (at && (foreign.has(at) || !isTextOrElement(at) || (!isText && isBlank(at)))) at = drop(at);
       if (!at) {
-        parent.appendChild(create(node));
+        parent.appendChild(place(create(node)));
         continue;
       }
       if ("text" in node) {
         // The HTML parser joins adjacent text into one node, and makes no
         // node for empty text, so put them back.
         if (!isTextNode(at) || node.text === "") {
-          parent.insertBefore(create(node), at);
+          parent.insertBefore(place(create(node)), at);
           continue;
         }
         const next = children[i + 1];
         if (next && "text" in next && at.data.length > node.text.length && at.data.startsWith(node.text)) {
-          at.splitText(node.text.length);
+          place(at.splitText(node.text.length));
         }
       }
       at = adopt(at, node).nextSibling;
     }
     while (at) at = drop(at);
+    mixed.delete(parent);
   }
 
   // Make `dom` into `node`, and return what's in its place now: `dom`, or a
@@ -569,7 +583,7 @@ export function connect(
   }
 
   function replace(dom: ChildNode, node: Node) {
-    const fresh = create(node);
+    const fresh = place(create(node));
     dom.replaceWith(fresh);
     return fresh;
   }
@@ -739,24 +753,105 @@ export function connect(
   // Paths are computed when the event fires, so they're always correct for
   // the tree on screen, whatever patches have moved things around.
   function pathOf(node: ChildNode | ParentNode): Path | null {
+    catchUp();
+    const root = childOf(container, 0);
     const path: Path = [];
-    while (node !== container.firstChild) {
+    while (node !== root) {
       const parent = node.parentNode;
-      if (!parent || parent === container) return null;
-      path.push(Array.prototype.indexOf.call(parent.childNodes, node));
+      if (!parent || parent === container || foreign.has(node)) return null;
+      path.push(positionOf(parent, node as ChildNode));
       node = parent;
     }
     return path.reverse();
   }
 
+  // ---- Other nodes among Jorn's -------------------------------------------
+
+  // Watch the container for nodes something else adds, from the first
+  // mount on: until then, whatever it holds is there to be adopted. A
+  // mutation observer hears about Jorn's own changes too, so each one starts
+  // by taking note of what came before it, and ends by setting aside what it
+  // placed itself.
+  function watch() {
+    if (!observer || observing) return;
+    observer.observe(container, { childList: true, subtree: true });
+    observing = true;
+  }
+
+  function notice(records: MutationRecord[]) {
+    for (const record of records) {
+      if (!managed(record.target)) continue;
+      for (const added of record.addedNodes) {
+        if (placed.has(added)) continue;
+        foreign.add(added);
+        mixed.add(record.target);
+      }
+    }
+  }
+
+  // Take note of what changed since Jorn last changed anything.
+  function catchUp() {
+    if (observer && !changing) notice(observer.takeRecords());
+  }
+
+  // At the end of a change: whatever Jorn didn't place is someone else's,
+  // like what a custom element adds to itself as it's connected.
+  function settle() {
+    if (observer) notice(observer.takeRecords());
+    placed.clear();
+  }
+
+  function place<T extends ChildNode>(node: T): T {
+    if (observer) placed.add(node);
+    return node;
+  }
+
+  // Whether Jorn decides what's in `target`: the container, or an element of
+  // the view that isn't raw HTML or inside something else's node.
+  function managed(target: { parentNode: ParentNode | null }): boolean {
+    let at: { parentNode: ParentNode | null } | null = target;
+    while (at && at !== container) {
+      if (foreign.has(at) || rawHtml.has(at as Element)) return false;
+      at = at.parentNode;
+    }
+    return at === container;
+  }
+
+  // A child of `parent`, counting only Jorn's nodes.
+  function childOf(parent: ParentNode, index: number): ChildNode | null {
+    if (!mixed.has(parent)) return parent.childNodes.item(index);
+    let at = parent.firstChild;
+    for (let i = 0; at; at = at.nextSibling) {
+      if (foreign.has(at)) continue;
+      if (i++ === index) return at;
+    }
+    return null;
+  }
+
+  // How many of `parent`'s children are Jorn's.
+  function countOf(parent: ParentNode): number {
+    if (!mixed.has(parent)) return parent.childNodes.length;
+    let count = 0;
+    for (let at = parent.firstChild; at; at = at.nextSibling) if (!foreign.has(at)) count++;
+    return count;
+  }
+
+  // Where `node` is among `parent`'s children, counting only Jorn's.
+  function positionOf(parent: ParentNode, node: ChildNode): number {
+    if (!mixed.has(parent)) return Array.prototype.indexOf.call(parent.childNodes, node);
+    let index = 0;
+    for (let at = parent.firstChild; at && at !== node; at = at.nextSibling) if (!foreign.has(at)) index++;
+    return index;
+  }
+
   // ---- Patches -------------------------------------------------------------
 
   function resolve(path: Path): ChildNode {
-    let node: ChildNode | null | undefined = container.firstChild;
+    let node: ChildNode | null | undefined = childOf(container, 0);
     // `item` rather than indexing, so a step can only ever reach a child. Raw
     // HTML is opaque: no path leads inside it.
     for (const index of path) {
-      node = node && isElement(node) && !rawHtml.has(node) && Number.isInteger(index) ? node.childNodes.item(index) : undefined;
+      node = node && isElement(node) && !rawHtml.has(node) && Number.isInteger(index) ? childOf(node, index) : undefined;
     }
     if (!node) throw new Error(`Jorn: no node at path [${path}]`);
     return node;
@@ -776,7 +871,7 @@ export function connect(
   }
 
   function childAt(el: Element, index: number, path: Path): ChildNode {
-    const child = Number.isInteger(index) ? el.childNodes.item(index) : null;
+    const child = Number.isInteger(index) ? childOf(el, index) : null;
     if (!child) throw new Error(`Jorn: no child ${index} at path [${path}]`);
     return child;
   }
@@ -784,7 +879,7 @@ export function connect(
   function applyPatch(patch: Patch) {
     switch (patch.op) {
       case "replace": {
-        resolve(patch.path).replaceWith(create(patch.node));
+        resolve(patch.path).replaceWith(place(create(patch.node)));
         break;
       }
       case "set-text": {
@@ -827,27 +922,36 @@ export function connect(
       case "append": {
         const el = parentAt(patch.path);
         const fragment = doc.createDocumentFragment();
-        for (const node of patch.nodes) fragment.appendChild(create(node));
+        for (const node of patch.nodes) fragment.appendChild(place(create(node)));
         el.appendChild(fragment);
         break;
       }
       case "truncate": {
         const el = parentAt(patch.path);
-        while (el.childNodes.length > patch.length) el.lastChild?.remove();
+        if (mixed.has(el)) {
+          let kept = 0;
+          for (let at = el.firstChild; at; ) {
+            const next: ChildNode | null = at.nextSibling;
+            if (!foreign.has(at) && kept++ >= patch.length) at.remove();
+            at = next;
+          }
+        } else {
+          while (el.childNodes.length > patch.length) el.lastChild?.remove();
+        }
         break;
       }
       case "insert": {
         const el = parentAt(patch.path);
-        if (patch.index < 0 || patch.index > el.childNodes.length) throw new Error(`Jorn: no index ${patch.index} at path [${patch.path}]`);
-        el.insertBefore(create(patch.node), el.childNodes[patch.index] ?? null);
+        if (patch.index < 0 || patch.index > countOf(el)) throw new Error(`Jorn: no index ${patch.index} at path [${patch.path}]`);
+        el.insertBefore(place(create(patch.node)), childOf(el, patch.index));
         break;
       }
       case "move": {
         const el = parentAt(patch.path) as Element & { moveBefore?: (node: ChildNode, before: ChildNode | null) => void };
-        const child = childAt(el, patch.from, patch.path);
+        const child = place(childAt(el, patch.from, patch.path));
         // `to` counts siblings with the child already taken out.
-        if (patch.to < 0 || patch.to >= el.childNodes.length) throw new Error(`Jorn: no index ${patch.to} at path [${patch.path}]`);
-        const before = el.childNodes[patch.to < patch.from ? patch.to : patch.to + 1] ?? null;
+        if (patch.to < 0 || patch.to >= countOf(el)) throw new Error(`Jorn: no index ${patch.to} at path [${patch.path}]`);
+        const before = childOf(el, patch.to < patch.from ? patch.to : patch.to + 1);
         // moveBefore keeps focus, selection and running animations where
         // insertBefore would reset them. Older browsers fall back.
         if (typeof el.moveBefore === "function") el.moveBefore(child, before);
@@ -1081,16 +1185,20 @@ export function connect(
      * life without being rebuilt, and the rest is replaced.
      */
     mount(node) {
+      watch();
+      catchUp();
       changing = true;
       try {
         adoptChildren(container, [node]);
       } finally {
         changing = false;
+        settle();
       }
     },
 
     /** Apply a list of patches, strictly in order. */
     patch(patches) {
+      catchUp();
       echoed = new Map();
       changing = true;
       try {
@@ -1098,6 +1206,7 @@ export function connect(
       } finally {
         changing = false;
         echoed = new Map();
+        settle();
       }
     },
 
@@ -1155,6 +1264,9 @@ export function connect(
         container.replaceChildren();
       } finally {
         changing = false;
+        observer?.takeRecords();
+        observer?.disconnect();
+        observing = false;
       }
     },
   };

@@ -350,6 +350,50 @@ unit("patcher instructions run against the page", () => {
   check(document.activeElement === second, "and the rest still run");
 });
 
+unit("nodes something else adds are left alone, and don't throw paths off", () => {
+  const { container, sent, jorn } = setup();
+  const button = (id) => el("button", { attrs: { id }, events: { click: opts() } }, [text(id)]);
+  jorn.mount(el("div", {}, [button("a"), button("b"), button("c")]));
+  const list = container.firstChild;
+  const click = (id) => container.querySelector(`#${id}`).dispatchEvent(new window.Event("click"));
+  // An extension puts nodes of its own among the buttons, before the view,
+  // and inside a button.
+  const badge = document.createElement("span");
+  badge.id = "badge";
+  list.insertBefore(badge, list.childNodes[1]);
+  container.insertBefore(document.createElement("i"), list);
+  container.querySelector("#b").prepend(document.createElement("img"));
+  click("b");
+  click("c");
+  check(JSON.stringify(sent.map((event) => event.path)) === "[[1],[2]]", "events count only the page's own nodes", { sent });
+  jorn.patch([
+    { op: "set-text", path: [1, 0], text: "B" },
+    { op: "insert", path: [], index: 1, node: button("x") },
+    { op: "move", path: [], from: 3, to: 0 },
+    { op: "remove", path: [], index: 2 },
+    { op: "truncate", path: [], length: 2 },
+    { op: "append", path: [], nodes: [button("d")] },
+  ]);
+  check(
+    container.innerHTML === '<i></i><div><button id="c">c</button><button id="a">a</button><span id="badge"></span><button id="d">d</button></div>',
+    "patches count only the page's own nodes, and leave the others where they are",
+    { html: container.innerHTML },
+  );
+  sent.length = 0;
+  click("d");
+  click("c");
+  check(JSON.stringify(sent.map((event) => event.path)) === "[[2],[0]]", "and so do events after them", { sent });
+  jorn.mount(el("div", {}, [button("c"), button("a"), button("d")]));
+  check(
+    container.innerHTML === '<div><button id="c">c</button><button id="a">a</button><button id="d">d</button></div>',
+    "a whole view clears them out",
+    { html: container.innerHTML },
+  );
+  sent.length = 0;
+  click("d");
+  check(JSON.stringify(sent.map((event) => event.path)) === "[[2]]", "and events still find their way", { sent });
+});
+
 unit("detached elements stay quiet", () => {
   const { container, sent, jorn } = setup();
   jorn.mount(el("div", {}, [el("button", { events: { click: opts() } })]));

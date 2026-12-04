@@ -52,6 +52,16 @@ const files = {
   "/jorn.js": { type: "text/javascript", body: await patcher() },
   "/components.js": { type: "text/javascript", body: await readFile(new URL("./elm/build/components.js", import.meta.url), "utf8") },
   "/style.css": { type: "text/css", body: "button { color: rgb(1, 2, 3); }" },
+  "/runtime.js": { type: "text/javascript", body: await readFile(new URL("./elm/build/runtime.js", import.meta.url), "utf8") },
+  "/runtime": {
+    type: "text/html",
+    body: `<!doctype html><html><body><div id="app"></div>
+      <script src="/runtime.js"></script>
+      <script type="module">
+        import { start } from "/jorn.js";
+        start(Elm.RuntimeSpec, document.getElementById("app"), { flags: 0, effects: { record() {} } });
+      </script></body></html>`,
+  },
   "/stream": {
     type: "text/html",
     body: `<!doctype html><html><body><div id="sse"></div><div id="polling"></div>
@@ -166,6 +176,38 @@ while (app.sessions > 0 && Date.now() < ended) await new Promise((resolve) => se
 check(app.sessions === 0, "closing ends their sessions straight away", { sessions: app.sessions });
 check(streamProblems.length === 0, "no errors or warnings in the streamed page", { problems: streamProblems });
 
+// A node another script puts among the app's, like a browser extension's,
+// doesn't send a click to the wrong handler, and the app's patches leave it
+// where it is.
+const extended = await browser.newPage();
+const extendedProblems = [];
+extended.on("pageerror", (error) => extendedProblems.push(error.message));
+extended.on("console", (message) => {
+  if (["warning", "error"].includes(message.type()) && !message.text().startsWith("Compiled in DEV mode")) extendedProblems.push(message.text());
+});
+await extended.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}/runtime`);
+await extended.waitForFunction(() => document.getElementById("increment")?.textContent === "0");
+await extended.evaluate(() => {
+  const badge = document.createElement("span");
+  badge.id = "badge";
+  document.getElementById("open").before(badge);
+});
+await extended.click("#open");
+await extended
+  .waitForFunction(() => document.getElementById("field") !== null, null, { timeout: 2000 })
+  .catch(() => check(false, "a click after another script's node reaches its own handler"));
+await extended.click("#increment");
+await extended
+  .waitForFunction(() => document.getElementById("increment").textContent === "1", null, { timeout: 2000 })
+  .catch(() => check(false, "and so does one before it"));
+await extended.fill("#field", "Jorn");
+await extended
+  .waitForFunction(() => document.getElementById("name").textContent === "Jorn", null, { timeout: 2000 })
+  .catch(() => check(false, "and typing in a field the app added after it"));
+const order = await extended.evaluate(() => [...document.getElementById("app").firstElementChild.children].slice(0, 5).map((child) => child.id));
+check(JSON.stringify(order) === '["increment","badge","open","field","name"]', "the app's patches leave the other node where it was", { order });
+check(extendedProblems.length === 0, "no errors or warnings in that page", { problems: extendedProblems });
+
 await browser.close();
 await app.close();
 server.closeAllConnections();
@@ -176,5 +218,5 @@ if (failed) {
   process.exit(1);
 }
 console.log(
-  "PASSED: in a browser, a prerendered component shows before it's registered and is taken over as it is, takes part in its form, matches its states, delegates focus, adopts the page's styles, and can be moved, and server components work over server-sent events and polling.",
+  "PASSED: in a browser, a prerendered component shows before it's registered and is taken over as it is, takes part in its form, matches its states, delegates focus, adopts the page's styles, and can be moved, server components work over server-sent events and polling, and another script's nodes among an app's don't throw it off.",
 );
