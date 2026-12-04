@@ -1,7 +1,10 @@
 # Changelog
 
-## Unreleased
+## 1.0.2 (2026-12-04)
 
+The `jorn` command gets smaller output and moves its logic into Elm. The Elm package is the same as 1.0.1's apart from the README, whose links now point at this release's files.
+
+- `jorn build --minify` keeps only what a site imports from `jorn.js` (#116). It reads the scripts in the site's pages, and the HTML and scripts it copies or writes, for named imports like `import { start } from "/jorn.js"`, and terser leaves out the rest. A site whose pages only start apps no longer ships the code for components and server components, so `jorn.js` goes from about 11 KB to about 7 KB gzipped. It stays whole when something loads it without naming what it uses, like `import * as`, `import()` or a script's `src`, and the build log says which, and why.
 - The `jorn` command's logic is Elm now, in `cli/elm`: its arguments, the usage and the `jorn` section of `package.json`, checking what a site sends and planning where each file goes, reading what a site imports from `jorn.js`, and checking `jorn dev`'s proxies. The package comes with it compiled, and a clone compiles it the first time it runs. The TypeScript that's left reads and writes files, runs elm, terser and Tailwind, and serves. `cli/config.ts` is gone. Its tests are in elm-test.
 
 ## 1.0.1 (2026-12-04)
