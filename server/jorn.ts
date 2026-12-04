@@ -577,14 +577,15 @@ type PageSocket = WebSocket & { missedPing?: boolean; link?: Link };
  * `maxReplayBytes` of them. A page that closes on purpose ends its session
  * straight away.
  *
- * There are limits, so one page can't use up the server:
- * `maxMessagesPerSecond` from a page (1,000, in bursts of up to twice that,
- * not counting the `painted` messages the server asks for), `maxPayload`
- * bytes in a message from a page (1 MB), and `maxBuffered` bytes waiting to
- * go to a page that isn't reading them (16 MB). A page past that is taken
- * for gone, and gets what it missed when it reconnects. `maxSessions` limits
- * the sessions running at once, counting ones waiting for their page, only
- * when you set it. server/README.md has what a session costs, to set it by.
+ * `attach` limits nothing a page does unless you set a limit:
+ * `maxSessions` running at once, counting ones waiting for their page,
+ * `maxMessagesPerSecond` from a page, in bursts of up to twice that, not
+ * counting the `painted` messages the server asks for, `maxPayload` bytes in
+ * a message from a page, and `maxBuffered` bytes waiting to go to a page that
+ * isn't reading them. A page past `maxBuffered` is taken for gone, and gets
+ * what it missed when it reconnects. Every session runs on one thread, so a
+ * server open to anyone should set them, or limit pages in a proxy in front
+ * of it. server/README.md has what sessions and events cost, to set them by.
  *
  * `onSession` is how server code reaches the sessions. It's called as each
  * session starts, with the program's ports other than `toJorn` and
@@ -616,16 +617,17 @@ export function attach(
     poll = 25_000,
     transports = ["websocket", "sse", "polling"],
     maxSessions = Infinity,
-    maxMessagesPerSecond = 1_000,
-    maxPayload = 1 << 20,
-    maxBuffered = 16 << 20,
+    maxMessagesPerSecond = Infinity,
+    maxPayload = Infinity,
+    maxBuffered = Infinity,
     log = console,
   }: AttachOptions,
 ): { readonly sessions: number; close: () => Promise<void> } {
   if (!program || typeof program.init !== "function") {
     throw new TypeError("Jorn: attach needs a compiled program, like Elm.Main");
   }
-  const sockets = new WebSocketServer({ noServer: true, maxPayload });
+  // ws takes 0 for no limit.
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: Number.isFinite(maxPayload) ? maxPayload : 0 });
   const allowed = new Set(origins);
   const live = new Map<string, Live>(); // session id -> Live, connected or waiting for its page
   const links = new Map<string, HttpLink>(); // link id -> a page's connection over HTTP
@@ -692,6 +694,7 @@ export function attach(
   // A token bucket for one page's messages: bursts of up to twice the rate
   // are fine.
   function limiter(): () => boolean {
+    if (!Number.isFinite(maxMessagesPerSecond)) return () => true;
     let tokens = 2 * maxMessagesPerSecond;
     let last = performance.now();
     return () => {

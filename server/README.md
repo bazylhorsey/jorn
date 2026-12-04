@@ -192,16 +192,20 @@ The server pings every socket every `heartbeat` milliseconds (30 seconds) and dr
 | `heartbeat` | `30_000` | How often to ping each socket, in ms |
 | `poll` | `25_000` | How long a poll waits for something to send, in ms |
 | `maxSessions` | no limit | More pages than this, counting the sessions waiting for theirs, are told to try later (close code 1013) |
-| `maxMessagesPerSecond` | `1_000` | A page that sends faster than this, with bursts of up to twice it, is disconnected. The `painted` messages the server asks for don't count |
-| `maxPayload` | `1 MiB` | A bigger message disconnects the page |
-| `maxBuffered` | `16 MiB` | A page that doesn't read what it's sent, with more than this waiting for it, is taken for gone. It gets what it missed when it reconnects |
+| `maxMessagesPerSecond` | no limit | A page that sends faster than this, with bursts of up to twice it, is disconnected. The `painted` messages the server asks for don't count |
+| `maxPayload` | no limit | A bigger message disconnects the page |
+| `maxBuffered` | no limit | A page that doesn't read what it's sent, with more than this waiting for it, is taken for gone. It gets what it missed when it reconnects |
 | `transports` | all three | The ways pages may connect: `"websocket"`, `"sse"` and `"polling"` |
 
 Each session gets a number in the logs. `attach` logs to `log.info` when a session starts, resumes or ends and why, and to `log.warn` and `log.error` when something goes wrong, quoting at most 1000 characters of what a page sent. Pass your own `log` to send these elsewhere.
 
-There's no limit on sessions unless you set `maxSessions`, since how many a server holds depends on its memory and on the program. [`bench/server.ts`](../bench#the-server) measures what sessions cost, with the todos example holding 20 todos. A session takes about 80 KiB of memory when it has only mounted, and about 230 KiB once it keeps as many messages to replay and views as it ever does, so 4,000 take under 1 GiB. A bigger model or view takes more, and JavaScript can't measure one session's memory, so the limit counts sessions: measure a session of your own program, and set `maxSessions` to what your server holds. Node gives its heap a share of the machine's memory: `node -p "v8.getHeapStatistics().heap_size_limit"` says how much, in bytes, and `--max-old-space-size` changes it. A server that runs out of heap stops, with every session on it.
+`attach` sets none of these four limits unless you do, and leaves protecting the server to you, as with a server you write yourself. Every session runs on the one JavaScript thread, so a page sending nonstop, or one huge message, slows every other session, and a server that runs out of memory stops with every session on it. A server open to anyone should set them, or limit pages in a proxy in front of it. [`bench/server.ts`](../bench#the-server) measures what sessions cost, to set them by, with the todos example holding 20 todos.
 
-`maxMessagesPerSecond` comes from what events cost, which the same benchmark measures. Events are cheap next to the frames they cause, and a session renders at most one frame every 16 ms. A page typing as fast as it can costs the server about 18 µs of CPU an event. One typing 60 times a second, with a frame for each, keeps 5% of a core busy, and one at 1,000 a second 9%, about the same as at 250, while with no limit one page could keep a whole core busy. Browsers send scroll and pointer move events once a frame of the screen at most, so even on a 240 Hz screen, a page with a couple of handlers for them stays well under 1,000 a second.
+A session takes about 80 KiB of memory when it has only mounted, and about 230 KiB once it keeps as many messages to replay and views as it ever does, so 4,000 take under 1 GiB. A bigger model or view takes more, and JavaScript can't measure one session's memory, so the limit counts sessions: measure a session of your own program, and set `maxSessions` to what your server holds. Node gives its heap a share of the machine's memory: `node -p "v8.getHeapStatistics().heap_size_limit"` says how much, in bytes, and `--max-old-space-size` changes it.
+
+Events are cheap next to the frames they cause, and a session renders at most one frame every 16 ms. A page typing as fast as it can costs the server about 18 µs of CPU an event. One typing 60 times a second, with a frame for each, keeps 5% of a core busy, and one at 1,000 a second 9%, about the same as at 250, while one sending as fast as it can keeps a whole core busy. Browsers send scroll and pointer move events once a frame of the screen at most, so even on a 240 Hz screen, a page with a couple of handlers for them stays well under 1,000 a second. `maxPayload` needs room for the biggest message a page sends: its join, with the flags the page passes, and its events, with the fields they include.
+
+A session's own memory stays bounded whatever you set: a page that comes back gets at most `replay` and `maxReplayBytes` of what it missed, and a program keeps at most 1,024 calls waiting for the page's answers and its last 32 views, to route late events by.
 
 ## When a program throws
 

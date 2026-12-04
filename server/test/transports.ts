@@ -62,7 +62,7 @@ const origin = `http://127.0.0.1:${port}`;
 const common = { program: Elm.RuntimeSpec, flags: ({ page }) => page, heartbeat: 100, poll: 200, log };
 const app = attach(server, { ...common, path: "/app" });
 const brief = attach(server, { ...common, path: "/brief", linger: 50 });
-const limited = attach(server, { ...common, path: "/limited", maxSessions: 1, maxMessagesPerSecond: 50 });
+const limited = attach(server, { ...common, path: "/limited", maxSessions: 1, maxMessagesPerSecond: 50, maxPayload: 1 << 20 });
 const paced = attach(server, { ...common, path: "/paced", maxMessagesPerSecond: 10 });
 const guarded = attach(server, {
   ...common,
@@ -73,6 +73,8 @@ const guarded = attach(server, {
 // It only notices a page that stops asking after a minute, so the one that
 // notices a page that stops reading is maxBuffered.
 const tight = attach(server, { ...common, path: "/tight", heartbeat: 60_000, maxBuffered: 512 * 1024 });
+// No limits, and a page that doesn't poll while it sends isn't taken for gone.
+const open = attach(server, { ...common, path: "/open", heartbeat: 60_000 });
 const websocketsOnly = attach(server, { ...common, path: "/websockets-only", transports: ["websocket"] });
 const httpOnly = attach(server, { ...common, path: "/http-only", transports: ["sse", "polling"] });
 const closers = {
@@ -453,6 +455,22 @@ for (const transport of ["sse", "polling"]) {
 }
 
 {
+  // With no limits set, as by default, nothing a page sends is turned away for
+  // its pace or its size.
+  const { link } = await (await join("/open", "polling")).json();
+  await until(() => open.sessions === 1, "a page joins a server with no limits set");
+  const many = await send("/open", link, Array.from({ length: 3000 }, () => ({ painted: true })));
+  const big = await send("/open", link, [{ painted: true, padding: "x".repeat(3 << 20) }]);
+  check(many.status === 204 && big.status === 204 && open.sessions === 1, "with no limits set, a page may send fast and send big", {
+    many: many.status,
+    big: big.status,
+    sessions: open.sessions,
+  });
+  await send("/open", link, [{ bye: true }]);
+  await until(() => open.sessions === 0, "and it leaves as usual");
+}
+
+{
   // Past maxSessions, and too many messages.
   const first = await join("/limited", "polling");
   const { link } = await first.json();
@@ -641,7 +659,7 @@ for (const transport of ["sse", "polling"]) {
   p.window.close();
 }
 
-await Promise.all([app.close(), brief.close(), limited.close(), paced.close(), guarded.close(), tight.close(), websocketsOnly.close(), httpOnly.close()]);
+await Promise.all([app.close(), brief.close(), limited.close(), paced.close(), guarded.close(), tight.close(), open.close(), websocketsOnly.close(), httpOnly.close()]);
 await network.close();
 server.closeAllConnections();
 await new Promise((resolve) => server.close(resolve));
