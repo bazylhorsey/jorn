@@ -1,18 +1,24 @@
 // Tests for `jorn dev` (cli/dev.ts), on a copy of examples/site in a
 // temporary folder: it serves the build the way a static host would, adds the
-// reload script to pages, stays inside the site, and builds again and tells
+// reload script to pages, stays inside the site, sends what's under a proxy's
+// path to another server, websockets included, and builds again and tells
 // pages to reload when a source changes, keeping the last good build when a
-// change doesn't compile.
+// change doesn't compile. Then the settings in package.json, read by
+// cli/config.ts and used by the jorn command.
 //
 // Usage: node cli/test/dev.ts
 // Needs `npm install` at the repository's root, or elm on the PATH.
 
+import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
-import { request, type IncomingHttpHeaders } from "node:http";
+import { createServer, request, type IncomingHttpHeaders } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { WebSocket, WebSocketServer } from "ws";
+import { readConfig } from "../config.ts";
 import { dev } from "../dev.ts";
 
 const jorn = fileURLToPath(new URL("../../", import.meta.url));
@@ -36,12 +42,42 @@ const elmJson = JSON.parse(await readFile(join(project, "elm.json"), "utf8"));
 elmJson["source-directories"] = ["src", join(jorn, "src")];
 await writeFile(join(project, "elm.json"), JSON.stringify(elmJson, null, 4));
 
+// A server for the proxy to send to, like an app's API: it says what it got,
+// and echoes what comes over a websocket at /api/socket.
+const backend = createServer((request, response) => {
+  let body = "";
+  request.setEncoding("utf8");
+  request.on("data", (chunk) => (body += chunk));
+  request.on("end", () => {
+    response.setHeader("set-cookie", ["a=1", "b=2"]);
+    response.writeHead(201, { "content-type": "application/json" });
+    response.end(JSON.stringify({ method: request.method, url: request.url, host: request.headers.host, body }));
+  });
+});
+const sockets = new WebSocketServer({ noServer: true });
+backend.on("upgrade", (request, socket, head) => {
+  if (request.url !== "/api/socket") {
+    socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
+    return;
+  }
+  sockets.handleUpgrade(request, socket, head, (ws) => ws.on("message", (data) => ws.send(`echo ${data} from ${request.headers.host}`)));
+});
+await new Promise<void>((resolve) => backend.listen(0, "127.0.0.1", resolve));
+const backendUrl = `http://127.0.0.1:${(backend.address() as AddressInfo).port}`;
+
 const warnings = [];
-const server = await dev({ cwd: project, elm, port: 0, host: "127.0.0.1", log: { info() {}, warn: (line) => warnings.push(line) } });
+const server = await dev({
+  cwd: project,
+  elm,
+  port: 0,
+  host: "127.0.0.1",
+  proxy: { "/api": `${backendUrl}/api`, "/down/": "http://127.0.0.1:1/gone" },
+  log: { info() {}, warn: (line) => warnings.push(line) },
+});
 const base = new URL(server.url);
 
 // A raw request, so paths like /..%2f reach the server as they are.
-function get(path: string, method = "GET"): Promise<{ status: number; headers: IncomingHttpHeaders; body: string }> {
+function get(path: string, method = "GET", body?: string): Promise<{ status: number; headers: IncomingHttpHeaders; body: string }> {
   return new Promise((resolve, reject) => {
     const req = request({ host: base.hostname, port: base.port, path, method }, (response) => {
       let body = "";
@@ -50,7 +86,7 @@ function get(path: string, method = "GET"): Promise<{ status: number; headers: I
       response.on("end", () => resolve({ status: response.statusCode, headers: response.headers, body }));
     });
     req.on("error", reject);
-    req.end();
+    req.end(body);
   });
 }
 
@@ -77,6 +113,37 @@ for (const path of ["/..%2felm.json", "/%2e%2e/elm.json", "/..%5celm.json"]) {
 }
 check((await get("/", "POST")).status === 405, "only GET and HEAD");
 check((await get("/", "HEAD")).body === "", "HEAD sends no body");
+
+// ---- Proxying ---------------------------------------------------------------
+
+const api = await get("/api/posts?page=2");
+const seen = JSON.parse(api.body || "{}");
+check(api.status === 201 && seen.url === "/api/posts?page=2", "a request under a proxy's path goes to its server, with the query", { status: api.status, seen });
+check(seen.host === base.host, "keeping this server's Host, so the other server's origin checks pass", { seen, host: base.host });
+check(JSON.stringify(api.headers["set-cookie"]) === '["a=1","b=2"]', "and its answer comes back with every header", { headers: api.headers });
+check(!api.body.includes("EventSource"), "without the reload script");
+const posted = JSON.parse((await get("/api/posts", "POST", "hello")).body || "{}");
+check(posted.method === "POST" && posted.body === "hello", "any method goes, with its body", { posted });
+check(JSON.parse((await get("/api")).body || "{}").url === "/api", "the proxy's path itself goes too");
+check((await get("/apiary")).status === 404, "a path that only starts with the same letters doesn't");
+const down = await get("/down/x");
+check(down.status === 502 && down.body.includes("couldn't reach http://127.0.0.1:1"), "a server that isn't there is a 502 that says so", { down });
+
+function socketTo(path: string): Promise<string> {
+  return new Promise((resolve) => {
+    const ws = new WebSocket(`ws://${base.host}${path}`);
+    ws.on("open", () => ws.send("hi"));
+    ws.on("message", (data) => {
+      resolve(String(data));
+      ws.close();
+    });
+    ws.on("unexpected-response", (_request, response) => resolve(`refused ${response.statusCode}`));
+    ws.on("error", (error) => resolve(`error ${error.message}`));
+  });
+}
+check((await socketTo("/api/socket")) === `echo hi from ${base.host}`, "a websocket under the path goes through, both ways");
+check((await socketTo("/api/refused")) === "refused 403", "one the other server refuses is refused");
+check((await socketTo("/elsewhere")).startsWith("error"), "and one under no proxy's path is dropped");
 
 // Listen for reloads the way a page does.
 const reloads = [];
@@ -119,10 +186,55 @@ check((await get("/")).body.includes("Pages from a list<"), "and the page shows 
 
 stream.destroy();
 await server.close();
+
+// ---- Settings in package.json ---------------------------------------------
+
+const settings = async (section: unknown) => {
+  await writeFile(join(project, "package.json"), JSON.stringify({ name: "site", jorn: section }));
+  return readConfig(project).then(
+    (config) => config,
+    (error) => error.message,
+  );
+};
+check(
+  JSON.stringify(await settings({ site: "src/Site.elm", out: "public", minify: true, port: 8000, proxy: { "/api": "http://localhost:3000/api" } })) ===
+    '{"site":"src/Site.elm","out":"public","minify":true,"port":8000,"proxy":{"/api":"http://localhost:3000/api"}}',
+  "package.json's jorn section has the settings",
+);
+check(/doesn't know.*It takes site/.test(await settings({ ports: 80 })), "a setting jorn doesn't know is a mistake", { message: await settings({ ports: 80 }) });
+check(/port has to be a number/.test(await settings({ port: "80" })), "so is one of the wrong type");
+check(/proxy has to be an object/.test(await settings({ proxy: ["/api"] })), "a proxy is an object from paths to addresses");
+check(/has to be an object/.test(await settings([])), "the section is an object");
+await writeFile(join(project, "package.json"), JSON.stringify({ name: "site" }));
+check(JSON.stringify(await readConfig(project)) === "{}", "a package.json without one has no settings");
+await rm(join(project, "package.json"));
+check(JSON.stringify(await readConfig(project)) === "{}", "and so does a project without a package.json");
+
+// The command takes them, and its flags win.
+await writeFile(join(project, "package.json"), JSON.stringify({ jorn: { host: "127.0.0.1", port: 0, elm, proxy: { "/api": "http://localhost:9/api", "/v1": "http://localhost:9/v1" } } }));
+const command = spawn(process.execPath, [join(jorn, "cli/jorn.ts"), "dev", "--proxy", `/api=${backendUrl}/api`], { cwd: project });
+let output = "";
+command.stdout.on("data", (chunk) => (output += chunk));
+command.stderr.on("data", (chunk) => (output += chunk));
+await until(() => /Serving .* at (http\S+)/.test(output) && output.includes("Sending /v1"), "jorn dev starts with the settings", 60_000);
+const served = /Serving .* at (http\S+)/.exec(output)?.[1];
+check(served?.startsWith("http://127.0.0.1:"), "on the host it sets", { output });
+check(output.includes(`Sending /api to ${backendUrl}/api`) && output.includes("Sending /v1 to http://localhost:9/v1"), "with its proxies, and the flag's in place of the setting's", { output });
+if (served) {
+  const answer = await fetch(new URL("/api/x", served)).then((response) => response.json(), () => null);
+  check(answer?.url === "/api/x", "which work", { answer });
+}
+command.kill();
+await new Promise((resolve) => command.once("exit", resolve));
+
+sockets.close();
+await new Promise((resolve) => backend.close(resolve));
 await rm(project, { recursive: true, force: true });
 
 if (failed > 0) {
   console.log(`${failed} check(s) failed`);
   process.exit(1);
 }
-console.log("jorn dev serves the site like a static host, stays inside it, and rebuilds and reloads on every change, keeping the last good build.");
+console.log(
+  "jorn dev serves the site like a static host, stays inside it, sends a proxy's paths to their server, websockets too, and rebuilds and reloads on every change, keeping the last good build. Its settings can go in package.json.",
+);
