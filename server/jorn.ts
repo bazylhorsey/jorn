@@ -32,7 +32,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
-import type { Answer, FromPage, FromProgram, Instruction, Ports, Program, Resumed, ToPage, ToProgram } from "../client/jorn.ts";
+import type { Answer, FromPage, FromProgram, Instruction, Port, Ports, Program, Resumed, ToPage, ToProgram, Transport } from "../client/jorn.ts";
 import { XMLHttpRequest } from "./http.ts";
 
 export { XMLHttpRequest };
@@ -45,6 +45,9 @@ const PROTOCOL = 2;
 // At most one render per frame's worth of time, as in a browser. A lone event
 // still renders right away, and a `beforePaint` loop can't spin the server.
 const FRAME_MS = 16;
+// The most calls a session remembers sending the page. Its answer to any other
+// call is dropped.
+const ASKED = 1024;
 
 /** The names of the two ports Jorn talks to a program on, if they aren't `toJorn` and `fromJorn`. */
 export type PortNames = { toJorn?: string; fromJorn?: string };
@@ -119,7 +122,7 @@ export function render(
     };
     const timer = setTimeout(() => finish(() => reject(new Error(`Jorn: the program had no view within ${timeout} ms`))), timeout);
     function listen(message: FromProgram) {
-      if ("error" in message && message.error) log.warn(`Jorn: ${message.error}`);
+      if ("error" in message && message.error) log.warn(`Jorn: ${clip(message.error)}`);
       if (!("html" in message) || typeof message.html !== "string") return;
       const { html } = message;
       const title = typeof message.title === "string" ? { title: message.title } : {};
@@ -157,9 +160,16 @@ export function render(
  * `url` is the page's address. An app with URL routing (Jorn.Navigation)
  * starts once it has one.
  *
- * Every message for the page has a `seq`, counting up from 1. With `replay`,
- * the program keeps that many of the last ones, so `resume` can catch up a
- * page that reconnects.
+ * Every message for the page has a `seq`, counting up from 1, except
+ * `handled`, which says which field events the program has had. With
+ * `replay`, the program keeps that many of the last numbered ones, so `resume`
+ * can catch up a page that reconnects, but no more than `maxReplayBytes` of
+ * them together: past that, the oldest go. `send` gets each message as JSON
+ * too.
+ *
+ * A program can throw, with `modBy 0` or a recursion too deep for the
+ * stack. Then this session stops, as if closed, and `onCrash` gets the error.
+ * Other sessions carry on.
  */
 export function session(
   program: Program,
@@ -169,16 +179,20 @@ export function session(
     url,
     ports = {},
     replay = 0,
+    maxReplayBytes = 1 << 20,
     effects = {},
     log = console,
+    onCrash,
   }: {
-    send: (message: ToPage) => void;
+    send: (message: ToPage, json: string) => void;
     flags?: unknown;
     url?: string;
     ports?: PortNames;
     replay?: number;
+    maxReplayBytes?: number;
     effects?: Record<string, ServerEffect>;
     log?: Pick<Console, "warn">;
+    onCrash?: (error: unknown) => void;
   },
 ): Session {
   if (typeof send !== "function") {
@@ -192,14 +206,97 @@ export function session(
   if (!out?.subscribe || !into?.send) {
     throw new TypeError(`Jorn: session needs a program with ports called ${toJorn} and ${fromJorn}`);
   }
-  const tell = (message: ToProgram) => into.send(message);
 
   let running = true;
+  let started = false;
+  let failed = false; // While it started, so `session` throws.
+  let failure: unknown;
+
+  function tell(message: ToProgram) {
+    try {
+      into!.send(message);
+    } catch (error) {
+      crash(error);
+    }
+  }
+
+  // The program threw. Only this session stops.
+  function crash(error: unknown) {
+    if (!running) return;
+    // A throw while Elm ran a command, like update with a task's result,
+    // happens inside the Elm runtime, which every session of the program
+    // shares, and leaves it stuck. Nothing can run again, so the process
+    // stops, as it would for a throw in a timer. The ping goes first: a
+    // stopped program hears nothing.
+    stuck().then((yes) => {
+      if (!yes) return;
+      log.warn("Jorn: the Elm runtime every session shares is stuck after that throw, so the process has to stop");
+      setImmediate(() => {
+        throw error;
+      });
+    });
+    stop();
+    if (!started) {
+      failed = true;
+      failure = error;
+      return;
+    }
+    log.warn(`Jorn: the program threw, so its session stopped: ${messageOf(error)}`);
+    try {
+      onCrash?.(error);
+    } catch (more) {
+      log.warn(`Jorn: onCrash threw: ${messageOf(more)}`);
+    }
+  }
+
+  // Whether the Elm runtime has stopped running: it answers a ping if it
+  // runs. A port hands over its next command once its last batch's timer has
+  // fired, which is before these.
+  function stuck(): Promise<boolean> {
+    let answered = false;
+    const listen = (message: FromProgram) => {
+      if ("pong" in message) answered = true;
+    };
+    out!.subscribe(listen);
+    try {
+      into!.send({ ping: true } satisfies ToProgram);
+    } catch {
+      // One that throws at a ping isn't running.
+    }
+    const after = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms).unref?.());
+    return after(100)
+      .then(() => answered || after(2000))
+      .then(() => {
+        out!.unsubscribe(listen);
+        return !answered;
+      });
+  }
+
+  function stop() {
+    running = false;
+    if (frame) clearTimeout(frame);
+    out!.unsubscribe(fromProgram);
+    try {
+      into!.send({ shutdown: true } satisfies ToProgram);
+    } catch {
+      // It threw already, so it has nothing left running.
+    }
+    for (const resolve of resuming.splice(0)) resolve({ messages: [], remounted: false });
+  }
   let frame: ReturnType<typeof setTimeout> | null = null;
   let lastFrame = -Infinity;
   const resuming: ((resumed: Resumed) => void)[] = []; // Waiting for the program's answer, in order.
   let lastSeq = 0; // The newest message whose server effects have run.
   let lastCall = 0; // The newest call seen, since the program sends calls the page skipped again.
+  // The calls the page was sent and hasn't answered, oldest first. Only these
+  // take an answer from the page, so it can't answer for a server effect.
+  const asked = new Set<number>();
+
+  function ask(id: number) {
+    asked.delete(id);
+    asked.add(id);
+    if (asked.size > ASKED) asked.delete(asked.values().next().value as number);
+  }
 
   function requestFrame() {
     if (frame) return;
@@ -212,16 +309,49 @@ export function session(
   }
 
   // Frames are kept here and errors are logged here. Only what the page
-  // applies, numbered by the program, goes over the wire.
+  // applies, numbered by the program, goes over the wire, and word of which
+  // field events the program has handled. This runs inside
+  // the Elm runtime, which every session of the program shares, and a throw
+  // there would stop them all, so nothing gets out.
   function fromProgram(message: FromProgram) {
     if (!running) return;
-    if ("frame" in message) requestFrame();
-    if ("error" in message && message.error) log.warn(`Jorn: ${message.error}`);
-    if ("resumed" in message) {
-      const { messages, remounted } = message.resumed;
-      resuming.shift()?.({ messages: messages.map(serverSide), remounted });
+    try {
+      if ("frame" in message) requestFrame();
+      if ("error" in message && message.error) log.warn(`Jorn: ${clip(message.error)}`);
+      if ("resumed" in message) {
+        const { messages, remounted } = message.resumed;
+        // A remount is new: the whole view, and the calls again.
+        if (remounted) for (const each of messages) kept(JSON.stringify(each));
+        resuming.shift()?.({ messages: messages.map(serverSide), remounted });
+      }
+      if ("seq" in message && Number.isInteger(message.seq)) {
+        const page = serverSide(message as ToPage);
+        const json = JSON.stringify(page);
+        kept(json);
+        send(page, json);
+      }
+      // Not kept: a later one says the same and more.
+      if ("handled" in message && Number.isInteger(message.handled)) send({ handled: message.handled }, JSON.stringify({ handled: message.handled }));
+    } catch (error) {
+      crash(error);
     }
-    if ("seq" in message && Number.isInteger(message.seq)) send(serverSide(message as ToPage));
+  }
+
+  // The sizes of the messages the program keeps to replay, oldest first. If
+  // together they come to more than `maxReplayBytes`, the program lets the
+  // oldest go: a page that missed that much gets the whole view instead.
+  const sizes: number[] = [];
+  let keptBytes = 0;
+  function kept(json: string) {
+    if (replay <= 0) return;
+    const size = Buffer.byteLength(json);
+    sizes.push(size);
+    keptBytes += size;
+    while (sizes.length > replay) keptBytes -= sizes.shift()!;
+    if (keptBytes <= maxReplayBytes) return;
+    while (sizes.length && keptBytes > maxReplayBytes) keptBytes -= sizes.shift()!;
+    tell({ keep: sizes.length });
+    tell({ keep: replay });
   }
 
   // Calls and client effects that name one of `effects` run here, the first
@@ -236,7 +366,10 @@ export function session(
     for (const instruction of message.instructions) {
       if (instruction.effect !== "call" && instruction.effect !== "client") kept.push(instruction);
       else if (!Object.hasOwn(effects, instruction.name)) {
-        if (instruction.effect === "call") lastCall = Math.max(lastCall, instruction.id);
+        if (instruction.effect === "call") {
+          lastCall = Math.max(lastCall, instruction.id);
+          ask(instruction.id);
+        }
         kept.push(instruction);
       } else if (instruction.effect === "client") {
         if (fresh) run(instruction.name, instruction.payload).catch((error) => log.warn(`Jorn: the server effect ${instruction.name} failed: ${messageOf(error)}`));
@@ -259,14 +392,17 @@ export function session(
   if (replay > 0) tell({ keep: replay });
   // An app with URL routing starts once it knows where the page is.
   if (typeof url === "string") tell({ url });
+  started = true;
+  if (failed) throw failure;
 
   return {
     /**
      * The program's other ports, by name: `send` into the ones it subscribes
      * to, and `subscribe` to the ones it sends on. Elm leaves out ports the
-     * program never uses.
+     * program never uses. A throw in the program stops this session, and a
+     * throw in a subscriber is logged, so neither reaches other sessions.
      */
-    ports: otherPorts(app.ports ?? {}, toJorn, fromJorn),
+    ports: guardPorts(otherPorts(app.ports ?? {}, toJorn, fromJorn), crash, log),
 
     /**
      * Pass on a message from the page: an event, word that it painted, a
@@ -280,12 +416,18 @@ export function session(
       // Only these. Frames, lifecycle and shutdown are the server's to decide.
       if (message.event !== undefined) {
         const event = message.event as Extract<ToProgram, { event: unknown }>["event"];
-        tell(Number.isInteger(message.seen) ? { event, seen: message.seen as number } : { event });
+        tell({
+          event,
+          ...(Number.isInteger(message.seen) ? { seen: message.seen as number } : {}),
+          ...(Number.isInteger(message.field) ? { field: message.field as number } : {}),
+        });
       } else if (message.painted === true) tell({ painted: true });
       else if (message.remount === true) tell(Number.isInteger(message.seen) ? { remount: true, seen: message.seen as number } : { remount: true });
       else if (typeof message.url === "string") tell({ url: message.url });
       else if (typeof message.link === "string") tell({ link: message.link });
-      else if (Number.isInteger(message.call)) tell(answerOf(message));
+      else if (Number.isInteger(message.call)) {
+        if (asked.delete(message.call as number)) tell(answerOf(message));
+      }
       else if (named(message.context, "key")) tell({ context: { key: message.context.key, value: message.context.value ?? null } });
       else if (named(message.attribute, "name") && (typeof message.attribute.value === "string" || message.attribute.value === null)) {
         tell({ attribute: { name: message.attribute.name, value: message.attribute.value as string | null } });
@@ -312,12 +454,7 @@ export function session(
 
     /** Stop the program. Anything after this is ignored, and its ports go quiet. */
     close() {
-      if (!running) return;
-      running = false;
-      if (frame) clearTimeout(frame);
-      out.unsubscribe(fromProgram);
-      tell({ shutdown: true });
-      for (const resolve of resuming.splice(0)) resolve({ messages: [], remounted: false });
+      if (running) stop();
     },
   };
 }
@@ -335,6 +472,12 @@ function returned(call: number, name: string, value: unknown): Record<string, un
   } catch (error) {
     return { call, error: `what ${name} gave back can't be sent as JSON: ${messageOf(error)}` };
   }
+}
+
+// What a log line quotes, which the page may have sent, cut to a length
+// that can't fill the log.
+function clip(text: string, length = 1000): string {
+  return text.length > length ? `${text.slice(0, length)}… (${text.length - length} more characters)` : text;
 }
 
 // An error's message, or whatever was thrown, as text.
@@ -369,10 +512,13 @@ export type AttachOptions = {
   heartbeat?: number;
   linger?: number;
   replay?: number;
+  maxReplayBytes?: number;
   poll?: number;
+  transports?: Transport[];
   maxSessions?: number;
   maxMessagesPerSecond?: number;
   maxPayload?: number;
+  maxBuffered?: number;
   log?: Log;
 };
 
@@ -389,6 +535,10 @@ type Link = {
   terminate(): void;
   reason?: string; // Why it closed, for the log.
   refused?: boolean; // Turned away on purpose, so there's nothing to wait for.
+  /** Whether the page may send another message, by `maxMessagesPerSecond`. */
+  allow(): boolean;
+  /** How many `painted` messages the server asked for and hasn't had yet. */
+  paints: number;
 };
 
 // A page's websocket, and whether it answered the last ping.
@@ -418,10 +568,24 @@ type PageSocket = WebSocket & { missedPing?: boolean; link?: Link };
  * six HTTP/1.1 connections to a server, and an event stream or a waiting poll
  * holds one, so serve them over HTTP/2 if people open many pages at once.
  *
+ * `transports` lists the ways pages may connect, all three by default. A
+ * page that asks for another is turned away.
+ *
  * A page whose connection drops keeps its session for `linger` milliseconds.
  * If it comes back in time, it gets the messages it missed, or the whole view
- * when it missed too many to replay. A page that closes on purpose ends its
- * session straight away.
+ * when it missed more than the last `replay` messages, or more than
+ * `maxReplayBytes` of them. A page that closes on purpose ends its session
+ * straight away.
+ *
+ * `attach` limits nothing a page does unless you set a limit:
+ * `maxSessions` running at once, counting ones waiting for their page,
+ * `maxMessagesPerSecond` from a page, in bursts of up to twice that, not
+ * counting the `painted` messages the server asks for, `maxPayload` bytes in
+ * a message from a page, and `maxBuffered` bytes waiting to go to a page that
+ * isn't reading them. A page past `maxBuffered` is taken for gone, and gets
+ * what it missed when it reconnects. Every session runs on one thread, so a
+ * server open to anyone should set them, or limit pages in a proxy in front
+ * of it. server/README.md has what sessions and events cost, to set them by.
  *
  * `onSession` is how server code reaches the sessions. It's called as each
  * session starts, with the program's ports other than `toJorn` and
@@ -449,17 +613,21 @@ export function attach(
     heartbeat = 30_000,
     linger = 30_000,
     replay = 256,
+    maxReplayBytes = 1 << 20,
     poll = 25_000,
+    transports = ["websocket", "sse", "polling"],
     maxSessions = Infinity,
-    maxMessagesPerSecond = 100,
-    maxPayload = 1 << 20,
+    maxMessagesPerSecond = Infinity,
+    maxPayload = Infinity,
+    maxBuffered = Infinity,
     log = console,
   }: AttachOptions,
 ): { readonly sessions: number; close: () => Promise<void> } {
   if (!program || typeof program.init !== "function") {
     throw new TypeError("Jorn: attach needs a compiled program, like Elm.Main");
   }
-  const sockets = new WebSocketServer({ noServer: true, maxPayload });
+  // ws takes 0 for no limit.
+  const sockets = new WebSocketServer({ noServer: true, maxPayload: Number.isFinite(maxPayload) ? maxPayload : 0 });
   const allowed = new Set(origins);
   const live = new Map<string, Live>(); // session id -> Live, connected or waiting for its page
   const links = new Map<string, HttpLink>(); // link id -> a page's connection over HTTP
@@ -472,12 +640,16 @@ export function attach(
   function foreign(request: IncomingMessage) {
     const origin = request.headers.origin;
     if (origin === undefined || allowed.has(origin) || sameOrigin(origin, request)) return false;
-    log.warn(`Jorn: refused a connection from ${origin}`);
+    log.warn(`Jorn: refused a connection from ${clip(origin)}`);
     return true;
   }
 
   function upgrade(request: IncomingMessage, socket: Duplex, head: Buffer) {
     if (stopped || new URL(request.url ?? "/", "http://localhost").pathname !== path) return; // Someone else's.
+    if (!transports.includes("websocket")) {
+      socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+      return;
+    }
     if (foreign(request)) {
       socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       return;
@@ -521,7 +693,8 @@ export function attach(
 
   // A token bucket for one page's messages: bursts of up to twice the rate
   // are fine.
-  function limiter() {
+  function limiter(): () => boolean {
+    if (!Number.isFinite(maxMessagesPerSecond)) return () => true;
     let tokens = 2 * maxMessagesPerSecond;
     let last = performance.now();
     return () => {
@@ -532,6 +705,20 @@ export function attach(
       tokens -= 1;
       return true;
     };
+  }
+
+  // Whether a page that sent this message is over its limit, and so turned
+  // away. A `painted` the server asked for is free, since the server sets
+  // their pace, and everything else counts.
+  function tooFast(link: Link, name: string | undefined, message: Record<string, unknown> | null) {
+    if (message?.painted === true && link.paints > 0) {
+      link.paints--;
+      return false;
+    }
+    if (link.allow()) return false;
+    log.warn(`Jorn: ${name ?? "a page"} sent more than ${maxMessagesPerSecond} messages a second`);
+    refuse(link, 1008, "Too many messages");
+    return true;
   }
 
   // Turned away on purpose, so there's nothing to wait for.
@@ -559,8 +746,10 @@ export function attach(
     }
 
     // While the page is away, the program keeps what it sends, to replay.
-    send(message: ToPage) {
-      if (this.socket?.open) this.socket.send(JSON.stringify(message));
+    send(message: ToPage, json = JSON.stringify(message)) {
+      if (!this.socket?.open) return;
+      if ("painted" in message && message.painted) this.socket.paints++;
+      this.socket.send(json);
     }
 
     async resume(socket: Link, seen: unknown, url: unknown) {
@@ -606,6 +795,13 @@ export function attach(
         this.expiry = setTimeout(() => this.end("the page didn't come back"), linger);
         this.program?.connected(false);
       }
+    }
+
+    // Its program threw. The page gets a new session when it reconnects.
+    crashed() {
+      const page = this.socket ?? this.joining;
+      this.end("its program threw");
+      if (page) refuse(page, 1011, "The session stopped");
     }
 
     end(reason: string) {
@@ -662,7 +858,17 @@ export function attach(
         const own = Object.fromEntries(
           Object.entries(effects).map(([name, effect]): [string, ServerEffect] => [name, (payload, context) => effect(payload, { ...context, request })]),
         );
-        started.program = session(program, { flags: value, url: started.url, ports, replay, effects: own, log, send: (out) => started.send(out) });
+        started.program = session(program, {
+          flags: value,
+          url: started.url,
+          ports,
+          replay,
+          effects: own,
+          log,
+          maxReplayBytes,
+          send: (out, json) => started.send(out, json),
+          onCrash: () => started.crashed(),
+        });
         const ended = onSession?.({ ports: started.program.ports, flags: value, request });
         if (typeof ended === "function") started.ended = ended;
         started.program.connected(true);
@@ -694,12 +900,21 @@ export function attach(
       get open() {
         return socket.readyState === socket.OPEN;
       },
-      send: (text) => socket.send(text),
+      send: (text) => {
+        socket.send(text);
+        // A page that doesn't read what it's sent would have the server
+        // hold it all.
+        if (socket.bufferedAmount > maxBuffered) {
+          link.reason = "it stopped reading";
+          socket.terminate();
+        }
+      },
       close: (code, reason) => socket.close(code, reason),
       terminate: () => socket.terminate(),
+      allow: limiter(),
+      paints: 0,
     };
     socket.link = link;
-    const allow = limiter();
     let current: Live | null = null;
     let joining: Promise<Live | null> | null = null;
 
@@ -707,11 +922,8 @@ export function attach(
 
     socket.on("message", async (data: Buffer | ArrayBuffer | Buffer[], isBinary: boolean) => {
       socket.missedPing = false;
-      if (!allow()) {
-        log.warn(`Jorn: ${current?.name ?? "a page"} sent more than ${maxMessagesPerSecond} messages a second`);
-        refuse(link, 1008, "Too many messages");
-        return;
-      }
+      // A socket that's closing still hands over what was on its way.
+      if (link.refused) return;
       let message: Record<string, unknown> | null;
       try {
         message = JSON.parse(isBinary ? Buffer.concat(toBuffers(data)).toString() : data.toString());
@@ -719,6 +931,7 @@ export function attach(
         refuse(link, 1007, "Messages must be JSON");
         return;
       }
+      if (tooFast(link, current?.name, message)) return;
       if (joining) {
         // What the page sends right after its join, even in the same packet,
         // waits for the join to be done, and is handled in order.
@@ -753,9 +966,16 @@ export function attach(
     ending: { code: number; reason: string } | null = null;
     live: Live | null = null;
     allow = limiter();
+    paints = 0;
     queue: string[] = [];
+    queued = 0; // The length of what's in the queue.
     events: ServerResponse | null = null;
     waiting: ServerResponse | null = null; // A poll, held until there's something to send.
+    // An HTTP client can send a request again when its connection dies before
+    // the answer comes, so the page numbers its sends, and counts the poll
+    // answers that held messages.
+    received = 0; // The number of the last send taken.
+    answered = 0; // Poll answers sent with messages in them.
     held: ReturnType<typeof setTimeout> | undefined = undefined;
     gone: ReturnType<typeof setTimeout> | undefined = undefined;
     readonly kind: "sse" | "polling";
@@ -772,11 +992,26 @@ export function attach(
 
     send(text: string) {
       if (this.closed) return;
-      if (this.events) this.events.write(`data: ${text}\n\n`);
-      else {
+      if (this.events) {
+        this.events.write(`data: ${text}\n\n`);
+        if (this.events.writableLength > maxBuffered) this.overflow();
+      } else {
         this.queue.push(text);
+        this.queued += text.length;
         this.flush();
+        if (this.queued > maxBuffered) this.overflow();
       }
+    }
+
+    // A page that doesn't read what it's sent would have the server hold it
+    // all, so it's taken for gone, and what's waiting goes.
+    overflow() {
+      const { events, waiting } = this;
+      this.events = null;
+      this.waiting = null;
+      events?.destroy();
+      waiting?.destroy();
+      this.drop("it stopped reading");
     }
 
     // Answer a held poll with what's waiting.
@@ -786,6 +1021,8 @@ export function attach(
       this.waiting = null;
       clearTimeout(this.held);
       answer(response, 200, `[${this.queue.splice(0).join(",")}]`);
+      this.answered++;
+      this.queued = 0;
       if (this.closed) this.forget();
       else this.expect();
     }
@@ -804,6 +1041,7 @@ export function attach(
       response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" });
       response.write(": open\n\n");
       for (const text of this.queue.splice(0)) response.write(`data: ${text}\n\n`);
+      this.queued = 0;
       if (this.closed) {
         // Turned away before its stream opened: it gets the reason, and that's all.
         response.end();
@@ -818,9 +1056,16 @@ export function attach(
       });
     }
 
-    poll(response: ServerResponse) {
+    poll(response: ServerResponse, got: number | null) {
       if (this.kind !== "polling") return answer(response, 409, { error: "Not polling" });
       if (this.closed && this.queue.length === 0) return answer(response, 410, { gone: true });
+      // The page didn't get an answer that held messages. It comes back, and
+      // the session sends it what it missed.
+      if (got !== null && got !== this.answered) {
+        answer(response, 200, [{ closed: { code: 1006, reason: "" } }]);
+        this.drop("an answer to a poll went missing");
+        return;
+      }
       clearTimeout(this.gone);
       if (this.waiting) answer(this.waiting, 200, "[]"); // One poll at a time: the older one gives way.
       clearTimeout(this.held);
@@ -864,6 +1109,7 @@ export function attach(
     terminate() {
       this.closed = true;
       this.queue = [];
+      this.queued = 0;
       const { events, waiting } = this;
       this.events = null;
       this.waiting = null;
@@ -909,6 +1155,9 @@ export function attach(
       if (transport !== "sse" && transport !== "polling") {
         return answer(response, 400, { closed: { code: 1002, reason: "Expected a transport, sse or polling" } });
       }
+      if (!transports.includes(transport)) {
+        return answer(response, 400, { closed: { code: 1002, reason: `This server doesn't take ${transport}` } });
+      }
       const body = await readBody(request, maxPayload);
       if (body === null) return tooBig(response);
       let message: Record<string, unknown> | null = null;
@@ -931,8 +1180,14 @@ export function attach(
     }
     if (!link) return answer(response, 410, { gone: true });
     if (kind === "events" && request.method === "GET") return link.stream(response);
-    if (kind === "poll" && request.method === "GET") return link.poll(response);
+    if (kind === "poll" && request.method === "GET") return link.poll(response, counted(url, "got"));
     if (kind === "send" && request.method === "POST") {
+      // One it already took, sent again.
+      const number = counted(url, "n");
+      if (number !== null) {
+        if (number <= link.received) return answer(response, 204, null);
+        link.received = number;
+      }
       const body = await readBody(request, maxPayload);
       if (body === null) {
         refuse(link, 1009, "Message too big");
@@ -949,12 +1204,7 @@ export function attach(
       if (!Array.isArray(messages)) refuse(link, 1007, "Messages must be JSON");
       else {
         for (const message of messages as (Record<string, unknown> | null)[]) {
-          if (link.closed) break;
-          if (!link.allow()) {
-            log.warn(`Jorn: ${link.live?.name ?? "a page"} sent more than ${maxMessagesPerSecond} messages a second`);
-            refuse(link, 1008, "Too many messages");
-            break;
-          }
+          if (link.closed || tooFast(link, link.live?.name, message)) break;
           if (message?.bye === true) {
             // It closed on purpose.
             left = true;
@@ -988,6 +1238,13 @@ export function attach(
       return new Promise((resolve) => sockets.close(() => resolve()));
     },
   };
+}
+
+// A count the page put in a request's address, or null without one.
+function counted(url: URL, name: string): number | null {
+  const value = url.searchParams.get(name);
+  const number = value === null ? Number.NaN : Number(value);
+  return Number.isSafeInteger(number) && number >= 0 ? number : null;
 }
 
 // The HTTP status for a join that's turned away, by its websocket close code.
@@ -1030,6 +1287,50 @@ function tooBig(response: ServerResponse) {
 // A program's ports apart from the two Jorn talks to it on.
 function otherPorts(ports: Ports, toJorn: string, fromJorn: string): Ports {
   return Object.fromEntries(Object.entries(ports).filter(([name]) => name !== toJorn && name !== fromJorn));
+}
+
+// A session's ports for server code. What the program throws when it's sent
+// something stops its session, and what a subscriber throws is logged:
+// either one, thrown inside the Elm runtime, would stop every session.
+function guardPorts(ports: Ports, crash: (error: unknown) => void, log: Pick<Console, "warn">): Ports {
+  return Object.fromEntries(
+    Object.entries(ports).map(([name, port]): [string, Port] => {
+      const guarded: Partial<Port> = {};
+      if (typeof port.send === "function") {
+        guarded.send = (value) => {
+          try {
+            port.send(value);
+          } catch (error) {
+            crash(error);
+          }
+        };
+      }
+      if (typeof port.subscribe === "function") {
+        type Callback = (value: unknown) => void;
+        const wrapped = new Map<Callback, Callback>();
+        guarded.subscribe = (callback) => {
+          const given = callback as Callback;
+          if (wrapped.has(given)) return;
+          const safe = (value: unknown) => {
+            try {
+              given(value);
+            } catch (error) {
+              log.warn(`Jorn: a subscriber to the port ${name} threw: ${messageOf(error)}`);
+            }
+          };
+          wrapped.set(given, safe);
+          port.subscribe(safe);
+        };
+        guarded.unsubscribe = (callback) => {
+          const safe = wrapped.get(callback as Callback);
+          if (!safe) return;
+          wrapped.delete(callback as Callback);
+          port.unsubscribe(safe);
+        };
+      }
+      return [name, guarded as Port];
+    }),
+  );
 }
 
 function sameOrigin(origin: string, request: IncomingMessage) {

@@ -14,6 +14,7 @@ module Jorn.Internal.Vdom exposing
     , facts
     , flatten
     , handler
+    , isScriptUrl
     , keys
     , map
     , mapAttribute
@@ -22,6 +23,8 @@ module Jorn.Internal.Vdom exposing
     , root
     , toNode
     , unkey
+    , validAttributeName
+    , validTag
     )
 
 {-| Internal representation. Not exposed from the package, so constructors
@@ -146,6 +149,88 @@ type alias EventOptions =
 defaultOptions : EventOptions
 defaultOptions =
     { preventDefault = False, stopPropagation = False, include = [], debounce = 0, throttle = 0, advanced = False }
+
+
+
+-- NAMES
+
+
+{-| Whether every browser takes a name for an element. Newer browsers take
+almost anything the HTML parser does, while older ones and jsdom take only
+XML names, so this is what both take, and what HTML can write: an ASCII
+letter, then letters, digits, `-`, `.`, `_` and most non-ASCII characters.
+In a namespace, the XML namespace for namespaces and the name `xmlns` are
+refused too.
+
+An element whose name fails this isn't built at all, so the page, the HTML
+writer and the test helpers all leave it out the same way.
+
+-}
+validTag : String -> String -> Bool
+validTag namespace tag =
+    case String.uncons tag of
+        Just ( first, rest ) ->
+            Char.isAlpha first
+                && String.all (\c -> c /= ':' && nameChar c) rest
+                && (namespace == "" || (namespace /= "http://www.w3.org/2000/xmlns/" && tag /= "xmlns"))
+
+        Nothing ->
+            False
+
+
+{-| Whether every browser takes a name for an attribute: an XML name, which
+starts with a letter, `_` or `:`, and goes on with letters, digits, `-`, `.`,
+`_`, `:` and most non-ASCII characters. Quotes, spaces, `=`, `/`, `<` and `>`
+are never in one, so it can always be written in HTML.
+-}
+validAttributeName : String -> Bool
+validAttributeName name =
+    case String.uncons name of
+        Just ( first, rest ) ->
+            nameStartChar first && String.all nameChar rest
+
+        Nothing ->
+            False
+
+
+nameStartChar : Char -> Bool
+nameStartChar c =
+    let
+        code =
+            Char.toCode c
+    in
+    if code < 0x80 then
+        Char.isAlpha c || c == '_' || c == ':'
+
+    else
+        (code >= 0xC0 && code <= 0xD6)
+            || (code >= 0xD8 && code <= 0xF6)
+            || (code >= 0xF8 && code <= 0x02FF)
+            || (code >= 0x0370 && code <= 0x037D)
+            || (code >= 0x037F && code <= 0x1FFF)
+            || (code >= 0x200C && code <= 0x200D)
+            || (code >= 0x2070 && code <= 0x218F)
+            || (code >= 0x2C00 && code <= 0x2FEF)
+            || (code >= 0x3001 && code <= 0xD7FF)
+            || (code >= 0xF900 && code <= 0xFDCF)
+            || (code >= 0xFDF0 && code <= 0xFFFD)
+            || (code >= 0x00010000 && code <= 0x000EFFFF)
+
+
+nameChar : Char -> Bool
+nameChar c =
+    let
+        code =
+            Char.toCode c
+    in
+    if code < 0x80 then
+        Char.isAlphaNum c || c == '-' || c == '.' || c == '_' || c == ':'
+
+    else
+        nameStartChar c
+            || (code == 0xB7)
+            || (code >= 0x0300 && code <= 0x036F)
+            || (code >= 0x203F && code <= 0x2040)
 
 
 
@@ -621,9 +706,11 @@ unique seen raw occurrence =
 
 {-| The node a view puts on screen. A view's root is a single node on the
 wire, so a fragment at the root needs a stand-in: with no children it's an
-empty text node, with one it's that child, and with several they're wrapped in
-a `jorn-fragment` element styled `display: contents`, which leaves layout as
-if the wrapper weren't there. A key at the root means nothing and is dropped.
+empty text node, and otherwise they're wrapped in a `jorn-fragment` element
+styled `display: contents`, which leaves layout as if the wrapper weren't
+there. One child is wrapped too, so a second one coming and going patches the
+wrapper instead of replacing the first. A key at the root means nothing and is
+dropped.
 
 A memo stands for one node too, so what it builds goes through this as well.
 
@@ -636,11 +723,8 @@ root html =
                 [] ->
                     Text ""
 
-                [ only ] ->
-                    unkey only
-
-                several ->
-                    Element "" "jorn-fragment" Normal [ Attr "style" "display: contents" ] several
+                children_ ->
+                    Element "" "jorn-fragment" Normal [ Attr "style" "display: contents" ] children_
 
         Keyed _ wrapped ->
             root wrapped

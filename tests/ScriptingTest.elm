@@ -76,7 +76,7 @@ suite =
                         ]
         , test "innerHTML and outerHTML properties never reach the page" <|
             \_ ->
-                Patch.encodeHtml
+                Patch.encodeElement
                     (Html.div
                         [ Attribute.property "innerHTML" (Encode.string "<img src=x onerror=alert(1)>")
                         , Attribute.property "outerHTML" (Encode.string "<script>alert(1)</script>")
@@ -88,12 +88,12 @@ suite =
                     |> Expect.equal "{\"tag\":\"div\",\"props\":{\"hidden\":true}}"
         , test "properties named on... do, since JSON can't be a function" <|
             \_ ->
-                Patch.encodeHtml (Element.element "status-light" [ Attribute.property "online" (Encode.bool True) ] [])
+                Patch.encodeElement (Element.element "status-light" [ Attribute.property "online" (Encode.bool True) ] [])
                     |> Encode.encode 0
                     |> Expect.equal "{\"tag\":\"status-light\",\"props\":{\"online\":true}}"
         , test "URL properties are checked like URL attributes" <|
             \_ ->
-                Patch.encodeHtml (Html.a [ Attribute.property "href" (Encode.string " javascript:alert(1)") ] [])
+                Patch.encodeElement (Html.a [ Attribute.property "href" (Encode.string " javascript:alert(1)") ] [])
                     |> Encode.encode 0
                     |> Expect.equal "{\"tag\":\"a\",\"props\":{\"href\":\"\"}}"
         , test "a diff never sends them either" <|

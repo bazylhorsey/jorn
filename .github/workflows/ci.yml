@@ -18,14 +18,29 @@ jobs:
       - name: Tests
         run: npx tsc -p tsconfig.test.json
 
+  # The package takes any Elm 0.19, and npm installs 0.19.3 now, so the Elm
+  # tests, the client and the server run with 0.19.3, and again with 0.19.1.
+  # The first of each is named as main's rules require: elm and client.
   elm:
+    name: ${{ matrix.check }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { elm: "0.19.3", check: elm }
+          - { elm: "0.19.1", check: "elm (Elm 0.19.1)" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: npm ci
+      - name: Elm 0.19.1, with the projects set to it
+        if: matrix.elm == '0.19.1'
+        run: |
+          npm install --no-save elm@0.19.1-6 elm-test@0.19.1-revision15
+          sed -i 's/"elm-version": "0.19.3"/"elm-version": "0.19.1"/' examples/*/elm.json client/test/elm/elm.json server/test/elm/elm.json
       - run: npx elm-format --validate src tests examples client/test/elm/src server/test/elm/src
       - run: npx elm make --docs=docs.json
       - run: npx elm-test --fuzz 1000
@@ -48,13 +63,27 @@ jobs:
         working-directory: examples/site
 
   client:
+    name: ${{ matrix.check }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { node: 22, elm: "0.19.3", check: client }
+          - { node: 24, elm: "0.19.3", check: "client (Node 24)" }
+          - { node: 26, elm: "0.19.3", check: "client (Node 26)" }
+          - { node: 22, elm: "0.19.1", check: "client (Elm 0.19.1)" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
       - run: npm ci
+      - name: Elm 0.19.1, with the projects set to it
+        if: matrix.elm == '0.19.1'
+        run: |
+          npm install --no-save elm@0.19.1-6 elm-test@0.19.1-revision15
+          sed -i 's/"elm-version": "0.19.3"/"elm-version": "0.19.1"/' examples/*/elm.json client/test/elm/elm.json server/test/elm/elm.json
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/ClientSpec.elm --optimize --output=build/spec.js
         working-directory: client/test/elm
       - name: Browser patcher, unit and randomized tests
@@ -99,13 +128,27 @@ jobs:
         working-directory: cli/test
 
   server:
+    name: ${{ matrix.check }}
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { node: 22, elm: "0.19.3", check: server }
+          - { node: 24, elm: "0.19.3", check: "server (Node 24)" }
+          - { node: 26, elm: "0.19.3", check: "server (Node 26)" }
+          - { node: 22, elm: "0.19.1", check: "server (Elm 0.19.1)" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: ${{ matrix.node }}
       - run: npm ci
+      - name: Elm 0.19.1, with the projects set to it
+        if: matrix.elm == '0.19.1'
+        run: |
+          npm install --no-save elm@0.19.1-6 elm-test@0.19.1-revision15
+          sed -i 's/"elm-version": "0.19.3"/"elm-version": "0.19.1"/' examples/*/elm.json client/test/elm/elm.json server/test/elm/elm.json
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/RuntimeSpec.elm --output=build/runtime.js
         working-directory: client/test/elm
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/RouterSpec.elm --output=build/router.js
@@ -142,37 +185,29 @@ jobs:
         working-directory: client/test
 
   browser:
+    name: browser (${{ matrix.browser }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: [chromium, firefox, webkit]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - run: npm ci
-      - name: Playwright and Chromium
-        run: npm install --no-save playwright@1.63.0 && npx playwright install --with-deps chromium
+      - name: Playwright and ${{ matrix.browser }}
+        run: npm install --no-save playwright@1.63.0 && npx playwright install --with-deps ${{ matrix.browser }}
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/ComponentSpec.elm src/ThemeSpec.elm src/PlainSpec.elm src/PrerenderSpec.elm --output=build/components.js
         working-directory: client/test/elm
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/RuntimeSpec.elm --output=build/runtime.js
         working-directory: client/test/elm
-      - name: Components and transports in Chromium
-        run: node browser.ts
+      - name: Components and transports in ${{ matrix.browser }}
+        run: node browser.ts ${{ matrix.browser }}
         working-directory: client/test
 
-  package:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: npm ci
-      - name: Build the package a release attaches
-        run: npm run package
-      - name: Install it in an empty project and use it
-        run: node package.ts
-        working-directory: cli/test
-
+  # The package builds with Elm 0.19.2 as well.
   elm-0-19-2:
     runs-on: ubuntu-latest
     steps:
@@ -181,3 +216,90 @@ jobs:
         with:
           node-version: 22
       - run: npx --yes elm@0.19.2-0 make --docs=docs.json
+
+  package:
+    name: package (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: [22, 24, 26]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+      - run: npm ci
+      - name: Build the package a release attaches
+        run: npm run package
+      - name: Install it in an empty project and use it
+        run: node package.ts
+        working-directory: cli/test
+
+  # The server runtime and the jorn command on Deno and Bun, from npm.
+  runtimes:
+    name: server and jorn command (${{ matrix.runtime }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runtime: Deno
+            package: deno@2.9.6
+            run: $GITHUB_WORKSPACE/node_modules/.bin/deno run -A
+          - runtime: Bun
+            package: bun@1.4.5
+            run: $GITHUB_WORKSPACE/node_modules/.bin/bun
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: npm ci, and ${{ matrix.runtime }}
+        run: npm ci && npm install --no-save ${{ matrix.package }}
+      - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/RuntimeSpec.elm --output=build/runtime.js
+        working-directory: client/test/elm
+      - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/RouterSpec.elm --output=build/router.js
+        working-directory: client/test/elm
+      - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/Main.elm --output=build/main.js
+        working-directory: examples/todos
+      - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/Main.elm --output=build/main.js
+        working-directory: examples/chat
+      - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/HttpSpec.elm --optimize --output=build/http.js
+        working-directory: server/test/elm
+      - name: Server runtime
+        run: ${{ matrix.run }} run.ts
+        working-directory: server/test
+      - name: Reconnects, heartbeats and limits
+        run: ${{ matrix.run }} reconnect.ts
+        working-directory: server/test
+      - name: Server-sent events and polling
+        run: ${{ matrix.run }} transports.ts
+        working-directory: server/test
+      - name: XMLHttpRequest for elm/http
+        run: ${{ matrix.run }} http.ts
+        working-directory: server/test
+      - name: elm/http in a server component
+        run: ${{ matrix.run }} http-elm.ts
+        working-directory: server/test
+      - name: Chat example
+        run: ${{ matrix.run }} chat.ts
+        working-directory: server/test
+      - name: Todos example on a server
+        run: ${{ matrix.run }} example.ts server
+        working-directory: client/test
+      - name: URL routing on a server
+        run: ${{ matrix.run }} routing.ts server
+        working-directory: client/test
+      - name: Example site, built with jorn build
+        run: ${{ matrix.run }} ../../cli/jorn.ts build
+        working-directory: examples/site
+      - name: Example site in the browser
+        run: ${{ matrix.run }} site.ts
+        working-directory: client/test
+      - name: jorn build
+        run: ${{ matrix.run }} build.ts
+        working-directory: cli/test
+      - name: jorn dev
+        run: ${{ matrix.run }} dev.ts
+        working-directory: cli/test

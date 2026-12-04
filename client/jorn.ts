@@ -161,7 +161,9 @@ export type FromProgram =
   | { html: string; title?: string }
   | { resumed: Resumed }
   | { component: Description | null }
-  | { error: string };
+  | { error: string }
+  | { handled: number }
+  | { pong: true };
 
 /** What a component's element reports about itself. */
 export type FromElement =
@@ -179,7 +181,7 @@ export type ContextValue = { context: { key: string; value: unknown } };
 /** A message to the program, on its `fromJorn` port. */
 export type ToProgram =
   | { url: string }
-  | { event: Incoming; seen?: number }
+  | { event: Incoming; seen?: number; field?: number }
   | { decide: Incoming; seen: number; reply: Decision }
   | { link: string }
   | { frame: true }
@@ -192,6 +194,7 @@ export type ToProgram =
   | { html: true }
   | { keep: number }
   | { resume: number }
+  | { ping: true }
   | { shutdown: true };
 
 /** What a page sends first in server mode. Everything but `protocol` is optional. */
@@ -200,7 +203,7 @@ export type Join = { protocol: number; flags?: unknown; csrfToken?: string; sess
 /** A message from the page to the server. */
 export type FromPage =
   | { join: Join }
-  | { event: Incoming; seen: number }
+  | { event: Incoming; seen: number; field?: number }
   | { painted: true }
   | { remount: true; seen: number }
   | Answer
@@ -213,7 +216,7 @@ export type FromPage =
   | { bye: true }; // Over HTTP, where closing a connection says nothing.
 
 /** A message from the server to the page. */
-export type ToPage = Mount | Patches | Navigation | { session: string } | { pong: true };
+export type ToPage = Mount | Patches | Navigation | { session: string } | { handled: number } | { pong: true };
 
 // ---- Programs ----------------------------------------------------------------
 
@@ -250,6 +253,7 @@ export type Patcher = {
   run(instructions: Instruction[]): void;
   contexts(contexts: Contexts): void;
   connected(yes: boolean): void;
+  handled(field: number): void;
   nodeAt(path: Path): ChildNode | null;
   unmount(): void;
 };
@@ -299,6 +303,11 @@ const properties = (el: Element) => el as unknown as Properties;
  * each event, so the patcher calls `decide` with the event before sending
  * it, and applies what comes back, which has to come back right away. Without
  * `decide`, as in server mode, only the handler's options apply.
+ *
+ * `send` gets a number with each event from a form field, counting up. Once
+ * the program has handled that event and its view since is on the page, call
+ * `handled` with the number, and a field whose change the program turned
+ * down shows what the view says again, as with elm/html.
  */
 export function connect(
   container: Element | ShadowRoot,
@@ -312,7 +321,7 @@ export function connect(
     internals,
     forms = true,
   }: {
-    send: (event: Incoming) => void;
+    send: (event: Incoming, field?: number) => void;
     decide?: (event: Incoming) => Decision | null | undefined;
     raw?: boolean;
     effects?: Record<string, ClientEffect>;
@@ -337,8 +346,23 @@ export function connect(
   const held = new WeakMap<Element, Map<string, Limit>>(); // debounce and throttle state, by event name
   const rawHtml = new WeakSet<Element>(); // elements whose content is raw HTML, opaque to Jorn
   const assigned = new WeakMap<Element, Set<string>>(); // property names Jorn assigned
+  const wanted = new WeakMap<Element, Properties>(); // the live state the view sets as properties, like checked: false
+  const unsettled = new Map<Element, number>(); // fields with events the program hasn't handled, and the last one's number
+  let fieldEvents = 0;
   let echoed = new Map<Element, Record<string, unknown>>(); // echoes skipped in the current batch
   let changing = false; // true while mount, patch or unmount is changing the DOM
+
+  // Nodes something else put among Jorn's, like a browser extension's or a
+  // widget's, and the elements they're in. Paths count only Jorn's nodes, so
+  // events and patches still find the right ones. A whole view clears them out.
+  const foreign = new WeakSet<object>();
+  const mixed = new WeakSet<object>();
+  // The nodes Jorn puts on the page in the change under way, to tell them
+  // from anything something else adds meanwhile.
+  const placed = new Set<object>();
+  const Observer = doc.defaultView?.MutationObserver;
+  const observer = typeof Observer === "function" ? new Observer(notice) : null;
+  let observing = false;
 
   // ---- Building nodes ------------------------------------------------------
 
@@ -404,7 +428,7 @@ export function connect(
       }
       pending.length = 0;
     }
-    if (properties(el)[name] !== want) properties(el)[name] = want; // Leaves the caret alone when unchanged.
+    if (properties(el)[name] !== want) assign(el, name, want); // Leaves the caret alone when unchanged.
   }
 
   function remember(el: Element) {
@@ -425,8 +449,23 @@ export function connect(
     let names = assigned.get(el);
     if (!names) assigned.set(el, (names = new Set()));
     names.add(name);
-    if (isLive(el, name)) writeLive(el, name, value);
-    else properties(el)[name] = value;
+    if (isLive(el, name)) {
+      let live = wanted.get(el);
+      if (!live) wanted.set(el, (live = {}));
+      live[name] = value;
+      writeLive(el, name, value);
+    } else assign(el, name, value);
+  }
+
+  // A property the element won't take, like a read-only one, a file input's
+  // value, or one whose setter throws, stays as it was, and the rest of the
+  // view still goes on the page.
+  function assign(el: Element, name: string, value: unknown) {
+    try {
+      properties(el)[name] = value;
+    } catch (error) {
+      console.warn(`Jorn: a ${el.localName} element wouldn't take ${JSON.stringify(name)}: ${messageOf(error)}`);
+    }
   }
 
   // A removed property goes back to what a fresh element would have, unless
@@ -443,9 +482,14 @@ export function connect(
         : properties(fresh)[name];
       setProperty(el, name, value);
       assigned.get(el)?.delete(name);
+      if (wanted.has(el)) delete wanted.get(el)![name];
     } else {
-      delete properties(el)[name];
-      if (name in el) properties(el)[name] = undefined; // A setter on a custom element's prototype.
+      try {
+        delete properties(el)[name];
+      } catch {
+        // One the element defines itself, which it keeps.
+      }
+      if (name in el) assign(el, name, undefined); // A setter on a custom element's prototype.
     }
   }
 
@@ -476,26 +520,28 @@ export function connect(
       const isText = "text" in node;
       // Comments aren't Jorn's, and whitespace between elements is only
       // formatting, unless text belongs here.
-      while (at && (!isTextOrElement(at) || (!isText && isBlank(at)))) at = drop(at);
+      // Nor is anything something else put among Jorn's nodes.
+      while (at && (foreign.has(at) || !isTextOrElement(at) || (!isText && isBlank(at)))) at = drop(at);
       if (!at) {
-        parent.appendChild(create(node));
+        parent.appendChild(place(create(node)));
         continue;
       }
       if ("text" in node) {
         // The HTML parser joins adjacent text into one node, and makes no
         // node for empty text, so put them back.
         if (!isTextNode(at) || node.text === "") {
-          parent.insertBefore(create(node), at);
+          parent.insertBefore(place(create(node)), at);
           continue;
         }
         const next = children[i + 1];
         if (next && "text" in next && at.data.length > node.text.length && at.data.startsWith(node.text)) {
-          at.splitText(node.text.length);
+          place(at.splitText(node.text.length));
         }
       }
       at = adopt(at, node).nextSibling;
     }
     while (at) at = drop(at);
+    mixed.delete(parent);
   }
 
   // Make `dom` into `node`, and return what's in its place now: `dom`, or a
@@ -522,7 +568,13 @@ export function connect(
     }
     for (const [name, given] of attrs) {
       const value = safeAttribute(name, given);
-      if (attributeIs(dom, name, value)) continue;
+      if (attributeIs(dom, name, value)) {
+        // Server-rendered HTML holds a textarea's value as its content. It
+        // goes on as the attribute too, as on a textarea the page makes, so
+        // it can put back a change, and what the user typed stays.
+        if (!dom.hasAttribute(name)) dom.setAttribute(name, value);
+        continue;
+      }
       dom.setAttribute(name, value);
       live.add(name);
     }
@@ -552,7 +604,7 @@ export function connect(
   }
 
   function replace(dom: ChildNode, node: Node) {
-    const fresh = create(node);
+    const fresh = place(create(node));
     dom.replaceWith(fresh);
     return fresh;
   }
@@ -612,7 +664,12 @@ export function connect(
     if (changing) return;
     const path = pathOf(el);
     if (!path) return;
-    remember(el);
+    const fields = fieldsOf(el, event.target);
+    const field = fields.length > 0 ? ++fieldEvents : undefined;
+    for (const each of fields) {
+      remember(each);
+      unsettled.set(each, field!);
+    }
     const include = options.include ?? NO_FIELDS;
     const payload: Record<string, unknown> = raw ? (event as unknown as Record<string, unknown>) : pick(event, include);
     if (include.includes("formFields")) payload.formFields = formFields(event);
@@ -624,18 +681,75 @@ export function connect(
       if (answer?.stopPropagation === true) event.stopPropagation();
     }
     if ((options.debounce ?? 0) > 0 || (options.throttle ?? 0) > 0) {
-      limited(el, event.type, options, payload);
+      limited(el, event.type, options, payload, field);
     } else {
       flushHeld();
-      send({ path, name: event.type, event: payload });
+      send({ path, name: event.type, event: payload }, field);
     }
+  }
+
+  // The fields whose value or checked state an event may have changed: its
+  // element's, and its target's, for a handler on a form or another
+  // ancestor. Only Jorn's own.
+  function fieldsOf(el: Element, target: EventTarget | null) {
+    const fields: Element[] = [];
+    if (isField(el)) fields.push(el);
+    const other = target as Element | null;
+    if (other && other !== el && other.nodeType === 1 && isField(other) && pathOf(other)) fields.push(other);
+    return fields;
+  }
+
+  function isField(el: Element) {
+    return isLive(el, "value") || isLive(el, "checked");
+  }
+
+  // The program has handled every field event up to `field`, and its view
+  // since is on the page. A field the user changed, with no events of its
+  // own still on their way, shows what the view says, which is what the
+  // user's change became, or what it was before if the program turned it
+  // down. Choosing a radio button unchecks another, so its group is put back
+  // too.
+  function handled(field: number) {
+    for (const [el, last] of unsettled) {
+      if (last > field) continue;
+      unsettled.delete(el);
+      reported.delete(el);
+      for (const each of radioGroup(el)) putBack(each);
+    }
+  }
+
+  function putBack(el: Element) {
+    if (unsettled.has(el) || !el.isConnected) return;
+    // A file input's value can only be cleared, which would lose the file.
+    if (el.localName === "input" && (el as HTMLInputElement).type === "file") return;
+    putBackLive(el, "value");
+    putBackLive(el, "checked");
+    if (el.localName === "select") for (const option of (el as HTMLSelectElement).options) putBackLive(option, "selected");
+  }
+
+  function putBackLive(el: Element, name: string) {
+    if (!isLive(el, name)) return;
+    const live = wanted.get(el);
+    // What a property sets wins over the attribute, as when the field was made.
+    const want = live && Object.hasOwn(live, name) ? live[name] : name === "value" ? el.getAttribute(name) : el.hasAttribute(name) ? true : undefined;
+    // A field the view doesn't set is the user's.
+    if (want === undefined || want === null) return;
+    if (properties(el)[name] !== want) assign(el, name, want);
+  }
+
+  function radioGroup(el: Element): Element[] {
+    const input = el as HTMLInputElement;
+    if (el.localName !== "input" || input.type !== "radio" || !input.name) return [el];
+    return [...container.querySelectorAll("input")].filter(
+      (other) => other === el || (other.type === "radio" && other.name === input.name && other.form === input.form),
+    );
   }
 
   // Debounce and throttle hold events back here, so dropped ones never leave
   // the page. What's held is the latest event's payload, picked when it
   // fired. Its path is worked out when it's sent, so it fits the tree on
   // screen by then, and an element that's gone by then sends nothing.
-  function limited(el: Element, name: string, { debounce = 0, throttle = 0 }: EventOptions, payload: Record<string, unknown>) {
+  function limited(el: Element, name: string, { debounce = 0, throttle = 0 }: EventOptions, payload: Record<string, unknown>, field: number | undefined) {
     let byName = held.get(el);
     if (!byName) held.set(el, (byName = new Map()));
     let limit = byName.get(name);
@@ -645,18 +759,18 @@ export function connect(
     if (debounce > 0) {
       // Send the last one once they stop. With throttle too, don't hold
       // them back longer than that.
-      current.hold(payload);
+      current.hold(payload, field);
       clearTimeout(current.debounce);
       current.debounce = setTimeout(() => current.flush(), debounce);
       if (throttle > 0 && !current.throttle) current.throttle = setTimeout(() => current.flush(), throttle);
     } else if (current.throttle) {
       // Throttle on its own, mid-interval: keep the latest.
-      current.hold(payload);
+      current.hold(payload, field);
     } else {
       // The first goes now. The latest one held during the interval goes
       // when it ends, and starts the next one.
       flushHeld();
-      report(el, name, payload);
+      report(el, name, payload, field);
       const interval = () => {
         current.throttle = setTimeout(() => {
           current.throttle = undefined;
@@ -678,6 +792,7 @@ export function connect(
     el: Element;
     name: string;
     pending: Record<string, unknown> | undefined = undefined;
+    field: number | undefined = undefined;
     waiting = false;
     debounce: ReturnType<typeof setTimeout> | undefined = undefined;
     throttle: ReturnType<typeof setTimeout> | undefined = undefined;
@@ -687,17 +802,18 @@ export function connect(
       this.name = name;
     }
 
-    hold(payload: Record<string, unknown>) {
+    hold(payload: Record<string, unknown>, field: number | undefined) {
       this.pending = payload;
+      this.field = field;
       this.waiting = true;
       holding.delete(this);
       holding.add(this);
     }
 
     flush() {
-      const { waiting, pending } = this;
+      const { waiting, pending, field } = this;
       this.cancel();
-      if (waiting && pending) report(this.el, this.name, pending);
+      if (waiting && pending) report(this.el, this.name, pending, field);
     }
 
     cancel() {
@@ -706,6 +822,7 @@ export function connect(
       this.debounce = this.throttle = undefined;
       this.waiting = false;
       this.pending = undefined;
+      this.field = undefined;
       holding.delete(this);
     }
   }
@@ -714,32 +831,113 @@ export function connect(
     for (const limit of [...holding]) limit.flush();
   }
 
-  function report(el: Element, name: string, payload: Record<string, unknown>) {
+  function report(el: Element, name: string, payload: Record<string, unknown>, field: number | undefined) {
     const path = pathOf(el);
-    if (path) send({ path, name, event: payload });
+    if (path) send({ path, name, event: payload }, field);
   }
 
   // Paths are computed when the event fires, so they're always correct for
   // the tree on screen, whatever patches have moved things around.
   function pathOf(node: ChildNode | ParentNode): Path | null {
+    catchUp();
+    const root = childOf(container, 0);
     const path: Path = [];
-    while (node !== container.firstChild) {
+    while (node !== root) {
       const parent = node.parentNode;
-      if (!parent || parent === container) return null;
-      path.push(Array.prototype.indexOf.call(parent.childNodes, node));
+      if (!parent || parent === container || foreign.has(node)) return null;
+      path.push(positionOf(parent, node as ChildNode));
       node = parent;
     }
     return path.reverse();
   }
 
+  // ---- Other nodes among Jorn's -------------------------------------------
+
+  // Watch the container for nodes something else adds, from the first
+  // mount on: until then, whatever it holds is there to be adopted. A
+  // mutation observer hears about Jorn's own changes too, so each one starts
+  // by taking note of what came before it, and ends by setting aside what it
+  // placed itself.
+  function watch() {
+    if (!observer || observing) return;
+    observer.observe(container, { childList: true, subtree: true });
+    observing = true;
+  }
+
+  function notice(records: MutationRecord[]) {
+    for (const record of records) {
+      if (!managed(record.target)) continue;
+      for (const added of record.addedNodes) {
+        if (placed.has(added)) continue;
+        foreign.add(added);
+        mixed.add(record.target);
+      }
+    }
+  }
+
+  // Take note of what changed since Jorn last changed anything.
+  function catchUp() {
+    if (observer && !changing) notice(observer.takeRecords());
+  }
+
+  // At the end of a change: whatever Jorn didn't place is someone else's,
+  // like what a custom element adds to itself as it's connected.
+  function settle() {
+    if (observer) notice(observer.takeRecords());
+    placed.clear();
+  }
+
+  function place<T extends ChildNode>(node: T): T {
+    if (observer) placed.add(node);
+    return node;
+  }
+
+  // Whether Jorn decides what's in `target`: the container, or an element of
+  // the view that isn't raw HTML or inside something else's node.
+  function managed(target: { parentNode: ParentNode | null }): boolean {
+    let at: { parentNode: ParentNode | null } | null = target;
+    while (at && at !== container) {
+      if (foreign.has(at) || rawHtml.has(at as Element)) return false;
+      at = at.parentNode;
+    }
+    return at === container;
+  }
+
+  // A child of `parent`, counting only Jorn's nodes.
+  function childOf(parent: ParentNode, index: number): ChildNode | null {
+    if (!mixed.has(parent)) return parent.childNodes.item(index);
+    let at = parent.firstChild;
+    for (let i = 0; at; at = at.nextSibling) {
+      if (foreign.has(at)) continue;
+      if (i++ === index) return at;
+    }
+    return null;
+  }
+
+  // How many of `parent`'s children are Jorn's.
+  function countOf(parent: ParentNode): number {
+    if (!mixed.has(parent)) return parent.childNodes.length;
+    let count = 0;
+    for (let at = parent.firstChild; at; at = at.nextSibling) if (!foreign.has(at)) count++;
+    return count;
+  }
+
+  // Where `node` is among `parent`'s children, counting only Jorn's.
+  function positionOf(parent: ParentNode, node: ChildNode): number {
+    if (!mixed.has(parent)) return Array.prototype.indexOf.call(parent.childNodes, node);
+    let index = 0;
+    for (let at = parent.firstChild; at && at !== node; at = at.nextSibling) if (!foreign.has(at)) index++;
+    return index;
+  }
+
   // ---- Patches -------------------------------------------------------------
 
   function resolve(path: Path): ChildNode {
-    let node: ChildNode | null | undefined = container.firstChild;
+    let node: ChildNode | null | undefined = childOf(container, 0);
     // `item` rather than indexing, so a step can only ever reach a child. Raw
     // HTML is opaque: no path leads inside it.
     for (const index of path) {
-      node = node && isElement(node) && !rawHtml.has(node) && Number.isInteger(index) ? node.childNodes.item(index) : undefined;
+      node = node && isElement(node) && !rawHtml.has(node) && Number.isInteger(index) ? childOf(node, index) : undefined;
     }
     if (!node) throw new Error(`Jorn: no node at path [${path}]`);
     return node;
@@ -759,7 +957,7 @@ export function connect(
   }
 
   function childAt(el: Element, index: number, path: Path): ChildNode {
-    const child = Number.isInteger(index) ? el.childNodes.item(index) : null;
+    const child = Number.isInteger(index) ? childOf(el, index) : null;
     if (!child) throw new Error(`Jorn: no child ${index} at path [${path}]`);
     return child;
   }
@@ -767,7 +965,7 @@ export function connect(
   function applyPatch(patch: Patch) {
     switch (patch.op) {
       case "replace": {
-        resolve(patch.path).replaceWith(create(patch.node));
+        resolve(patch.path).replaceWith(place(create(patch.node)));
         break;
       }
       case "set-text": {
@@ -810,27 +1008,36 @@ export function connect(
       case "append": {
         const el = parentAt(patch.path);
         const fragment = doc.createDocumentFragment();
-        for (const node of patch.nodes) fragment.appendChild(create(node));
+        for (const node of patch.nodes) fragment.appendChild(place(create(node)));
         el.appendChild(fragment);
         break;
       }
       case "truncate": {
         const el = parentAt(patch.path);
-        while (el.childNodes.length > patch.length) el.lastChild?.remove();
+        if (mixed.has(el)) {
+          let kept = 0;
+          for (let at = el.firstChild; at; ) {
+            const next: ChildNode | null = at.nextSibling;
+            if (!foreign.has(at) && kept++ >= patch.length) at.remove();
+            at = next;
+          }
+        } else {
+          while (el.childNodes.length > patch.length) el.lastChild?.remove();
+        }
         break;
       }
       case "insert": {
         const el = parentAt(patch.path);
-        if (patch.index < 0 || patch.index > el.childNodes.length) throw new Error(`Jorn: no index ${patch.index} at path [${patch.path}]`);
-        el.insertBefore(create(patch.node), el.childNodes[patch.index] ?? null);
+        if (patch.index < 0 || patch.index > countOf(el)) throw new Error(`Jorn: no index ${patch.index} at path [${patch.path}]`);
+        el.insertBefore(place(create(patch.node)), childOf(el, patch.index));
         break;
       }
       case "move": {
         const el = parentAt(patch.path) as Element & { moveBefore?: (node: ChildNode, before: ChildNode | null) => void };
-        const child = childAt(el, patch.from, patch.path);
+        const child = place(childAt(el, patch.from, patch.path));
         // `to` counts siblings with the child already taken out.
-        if (patch.to < 0 || patch.to >= el.childNodes.length) throw new Error(`Jorn: no index ${patch.to} at path [${patch.path}]`);
-        const before = el.childNodes[patch.to < patch.from ? patch.to : patch.to + 1] ?? null;
+        if (patch.to < 0 || patch.to >= countOf(el)) throw new Error(`Jorn: no index ${patch.to} at path [${patch.path}]`);
+        const before = childOf(el, patch.to < patch.from ? patch.to : patch.to + 1);
         // moveBefore keeps focus, selection and running animations where
         // insertBefore would reset them. Older browsers fall back.
         if (typeof el.moveBefore === "function") el.moveBefore(child, before);
@@ -874,8 +1081,15 @@ export function connect(
       }
       case "client": {
         const effect = Object.hasOwn(effects, instruction.name) ? effects[instruction.name] : undefined;
-        if (typeof effect === "function") effect(instruction.payload, { container: host });
-        else console.warn(`Jorn: no client effect called ${JSON.stringify(instruction.name)}`);
+        if (typeof effect !== "function") {
+          console.warn(`Jorn: no client effect called ${JSON.stringify(instruction.name)}`);
+          break;
+        }
+        try {
+          effect(instruction.payload, { container: host });
+        } catch (error) {
+          reportError(doc, error);
+        }
         break;
       }
       case "call": {
@@ -913,7 +1127,7 @@ export function connect(
         });
         break;
       default:
-        throw new Error(`Jorn: unknown effect ${JSON.stringify((instruction as { effect: unknown }).effect)}`);
+        console.warn(`Jorn: no effect called ${JSON.stringify((instruction as { effect: unknown }).effect)}`);
     }
   }
 
@@ -984,12 +1198,18 @@ export function connect(
       return;
     }
     given.value = value;
-    for (const [callback, unsubscribe] of [...given.subscribers]) callback(value, unsubscribe);
+    for (const [callback, unsubscribe] of [...given.subscribers]) {
+      try {
+        callback(value, unsubscribe);
+      } catch (error) {
+        reportError(doc, error);
+      }
+    }
   }
 
   // Ask whoever is above for the value of `key`, and keep listening.
   function request(key: string) {
-    subscribed.get(key)?.();
+    letGo(subscribed.get(key));
     subscribed.set(key, null);
     const EventOf = doc.defaultView?.Event ?? Event;
     const event: Request = new EventOf("context-request", { bubbles: true, composed: true });
@@ -997,11 +1217,11 @@ export function connect(
       const current = subscribed.get(key);
       // Stopped listening, or asked again since.
       if (current === undefined || event !== asking.get(key)) {
-        unsubscribe?.();
+        letGo(unsubscribe);
         return;
       }
       answered(key);
-      if (current && unsubscribe !== current) current();
+      if (current && unsubscribe !== current) letGo(current);
       subscribed.set(key, unsubscribe ?? null);
       context({ context: { key, value: value === undefined ? null : value } });
     };
@@ -1028,8 +1248,17 @@ export function connect(
     }
   }
 
+  // Unsubscribe from a provider, which may be anyone's code.
+  function letGo(unsubscribe: (() => void) | null | undefined) {
+    try {
+      unsubscribe?.();
+    } catch (error) {
+      reportError(doc, error);
+    }
+  }
+
   function forget(key: string) {
-    subscribed.get(key)?.();
+    letGo(subscribed.get(key));
     subscribed.delete(key);
     asking.delete(key);
     answered(key);
@@ -1042,16 +1271,20 @@ export function connect(
      * life without being rebuilt, and the rest is replaced.
      */
     mount(node) {
+      watch();
+      catchUp();
       changing = true;
       try {
         adoptChildren(container, [node]);
       } finally {
         changing = false;
+        settle();
       }
     },
 
     /** Apply a list of patches, strictly in order. */
     patch(patches) {
+      catchUp();
       echoed = new Map();
       changing = true;
       try {
@@ -1059,12 +1292,19 @@ export function connect(
       } finally {
         changing = false;
         echoed = new Map();
+        settle();
       }
     },
 
     /** Run patcher instructions from Jorn.Effect, in order, after patching. */
     run(instructions) {
-      for (const instruction of instructions) runInstruction(instruction);
+      for (const instruction of instructions) {
+        try {
+          runInstruction(instruction);
+        } catch (error) {
+          reportError(doc, error);
+        }
+      }
     },
 
     /**
@@ -1086,12 +1326,20 @@ export function connect(
      */
     connected(yes) {
       for (const [key, unsubscribe] of [...subscribed]) {
-        unsubscribe?.();
+        letGo(unsubscribe);
         subscribed.set(key, null);
         asking.delete(key);
         answered(key);
         if (yes) request(key);
       }
+    },
+
+    /**
+     * The program has handled the field events numbered up to `field`, and
+     * its view since is on the page. See `connect`.
+     */
+    handled(field) {
+      if (Number.isInteger(field)) handled(field);
     },
 
     /** The DOM node at a path, or `null`. Handy in tests. */
@@ -1110,6 +1358,9 @@ export function connect(
         container.replaceChildren();
       } finally {
         changing = false;
+        observer?.takeRecords();
+        observer?.disconnect();
+        observing = false;
       }
     },
   };
@@ -1174,6 +1425,17 @@ function launch(
     throw new TypeError(`Jorn: start needs a program with ports called ${toJorn} and ${fromJorn}`);
   }
   const tell = (message: ToProgram) => into.send(message);
+  // What the page tells the program while it applies a message from it. An
+  // exception from the program's update mustn't get back into Elm's
+  // scheduler from there, where it would stop every program compiled into
+  // the same file, so it's reported on its own.
+  const tellSafely = (message: ToProgram) => {
+    try {
+      tell(message);
+    } catch (error) {
+      reportError(doc, error);
+    }
+  };
 
   // An advanced handler's answer has to be back before its listener
   // returns. A command from the program can't promise that: after each batch
@@ -1190,6 +1452,7 @@ function launch(
         return (answer.stopPropagation = true);
       },
     };
+    if (lost) return answer;
     tell({ decide: event, reply, seen });
     return answer;
   }
@@ -1197,8 +1460,12 @@ function launch(
   // The last message from the program that's on the page. Events say which
   // view they came from, so they reach the handlers the page showed.
   let seen = 0;
+  // A patch didn't fit what's on the page, so patches wait for the whole
+  // view, and events, which can't say which view they came from, are dropped.
+  let lost = false;
+  const doc = (isShadowRoot(container) ? container.host : container).ownerDocument;
   const jorn = connect(container, {
-    send: (event) => tell({ event, seen }),
+    send: (event, field) => lost || tell(field ? { event, seen, field } : { event, seen }),
     decide,
     raw: !strict,
     effects,
@@ -1206,8 +1473,8 @@ function launch(
     context: (value) => running && tell(value),
     internals,
   });
-  const view = (isShadowRoot(container) ? container.host : container).ownerDocument.defaultView;
-  const routes = router(container, (message) => running && tell(message));
+  const view = doc.defaultView;
+  const routes = router(container, (message) => running && tellSafely(message));
   // One render per animation frame, however many messages arrive before it.
   const nextFrame =
     typeof view?.requestAnimationFrame === "function"
@@ -1219,7 +1486,23 @@ function launch(
     if (!running) return;
     // Instructions can cause events, which belong to the view they run on.
     if ("seq" in message && Number.isInteger(message.seq)) seen = message.seq;
-    draw(jorn, routes, message, () => tell({ painted: true }));
+    if ("mount" in message) lost = false;
+    else if (lost && ("patches" in message || "handled" in message)) return;
+    try {
+      draw(jorn, routes, message, () => tellSafely({ painted: true }));
+    } catch (error) {
+      // The page and the program disagree about what's on screen, maybe
+      // because another script changed it. The program sends the whole view,
+      // and the calls from this message on, again. If the whole view is what
+      // didn't fit, asking again would only bring the same one back.
+      lost = true;
+      if ("mount" in message) {
+        console.error(`Jorn: the page can't show this view: ${unprefixed(error)}. It waits for the next whole view.`);
+      } else {
+        console.warn(`Jorn: ${unprefixed(error)}. Asking the program for the whole view.`);
+        tellSafely({ remount: true, seen });
+      }
+    }
     if ("frame" in message) nextFrame(() => running && tell({ frame: true }));
     if ("error" in message && message.error) console.warn(`Jorn: ${message.error}`);
   }
@@ -1337,9 +1620,12 @@ function streaming(
   let socket: Link | null = null;
   let session: string | null = null; // The server's name for this page's session, to resume it.
   let seen = 0; // The last message applied, so the server knows what was missed.
-  let lost = false; // A patch didn't fit, so ignore patches until a new mount.
+  // A patch didn't fit, so patches wait for the whole view, and events, which
+  // can't say which view they came from, are dropped.
+  let lost = false;
   let attempt = 0;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  let connecting: ReturnType<typeof setTimeout> | undefined;
   let pulse: ReturnType<typeof setInterval> | undefined;
   let heard = true;
   let pinged = false;
@@ -1358,7 +1644,7 @@ function streaming(
     if (running && socket?.open) socket.send(JSON.stringify(message));
   };
   const jorn = connect(container, {
-    send: (event) => post({ event, seen }),
+    send: (event, field) => lost || post(field ? { event, seen, field } : { event, seen }),
     effects,
     answer,
     // A value that comes while the page is away is sent again with the
@@ -1409,6 +1695,7 @@ function streaming(
     const on: LinkEvents = {
       open() {
         if (!running || current !== socket) return;
+        clearTimeout(connecting);
         status("open");
         attempt = 0;
         heard = true;
@@ -1446,6 +1733,11 @@ function streaming(
     };
     const current = (socket =
       transport === "websocket" ? overWebsocket(Socket, address, hello, on) : overHttp(fetch, address, transport, hello, on));
+    // A connection that doesn't open, like a kept-alive one that the network
+    // dropped without a word, is given up after two heartbeats, as a quiet
+    // open one is.
+    clearTimeout(connecting);
+    connecting = setTimeout(() => drop(current, "the server didn't answer"), 2 * heartbeat);
   }
 
   function receive(message: ToPage) {
@@ -1461,10 +1753,20 @@ function streaming(
       joined = true;
       for (const waiting of held.splice(0)) post(waiting);
       if (!fresh) hooks.resumed?.();
+      // A page still waiting for the whole view asks once more on each new
+      // connection.
+      if (lost && !fresh) post({ remount: true, seen });
       return;
     }
     if ("seq" in message && Number.isInteger(message.seq)) {
       if (message.seq <= seen) return;
+      // The numbers count up by one, so a patch past the next one means a
+      // message went missing on the way. The page comes back for it, as after
+      // a drop. A whole view needs nothing from before it.
+      if (message.seq > seen + 1 && !("mount" in message) && !lost && socket) {
+        drop(socket, "a message went missing");
+        return;
+      }
       seen = message.seq;
     }
     if ("mount" in message) lost = false;
@@ -1475,11 +1777,17 @@ function streaming(
       if ("mount" in message) hooks.mounted?.(message.component);
     } catch (error) {
       // The page and the server disagree about what's on screen. The program
-      // sends the whole view, and the calls from this message on again.
-      console.warn(`Jorn: ${(error as Error).message}. Asking the server for the whole view.`);
+      // sends the whole view, and the calls from this message on again. If
+      // the whole view is what didn't fit, asking again would only bring the
+      // same one back.
       for (const skipped of numbers) asked.delete(skipped);
       lost = true;
-      post({ remount: true, seen });
+      if ("mount" in message) {
+        console.error(`Jorn: the page can't show this view: ${unprefixed(error)}. It waits for the next whole view.`);
+      } else {
+        console.warn(`Jorn: ${unprefixed(error)}. Asking the server for the whole view.`);
+        post({ remount: true, seen });
+      }
     }
   }
 
@@ -1490,6 +1798,7 @@ function streaming(
     socket = null;
     joined = false;
     clearInterval(pulse);
+    clearTimeout(connecting);
     dead.close();
     const delay = Math.min(5000, 100 * 2 ** attempt) * (0.5 + Math.random() / 2);
     attempt++;
@@ -1503,6 +1812,7 @@ function streaming(
     routes.follow(false);
     clearInterval(pulse);
     clearTimeout(retry);
+    clearTimeout(connecting);
     status(state);
   }
 
@@ -1588,12 +1898,19 @@ function overHttp(fetch: typeof globalThis.fetch, address: URL, transport: "sse"
   let sending = false;
   const outbox: string[] = [];
   const stop = new AbortController();
+  const giveUp = new AbortController(); // For the join, which only a drop gives up.
+  // An HTTP client can send a request again when its connection dies before
+  // the answer comes. Numbered sends let the server take each once, and a
+  // count of the poll answers that held messages tells it if one went missing.
+  let sends = 0;
+  let answers = 0;
 
-  function request(kind: string, init: RequestInit) {
+  function request(kind: string, init: RequestInit, counts: Record<string, number> = {}) {
     const url = new URL(base);
     url.searchParams.set("jorn", kind);
     if (link) url.searchParams.set("link", link);
     else url.searchParams.set("transport", transport);
+    for (const [name, count] of Object.entries(counts)) url.searchParams.set(name, String(count));
     // A page on another site that the server lets in sends its cookies, as
     // it would with a websocket.
     return fetch(url.href, { credentials: "include", cache: "no-store", ...init });
@@ -1607,7 +1924,7 @@ function overHttp(fetch: typeof globalThis.fetch, address: URL, transport: "sse"
   }
 
   function goodbye() {
-    return request("send", { method: "POST", body: JSON.stringify([{ bye: true }] satisfies FromPage[]), keepalive: true }).catch(() => {});
+    return request("send", { method: "POST", body: JSON.stringify([{ bye: true }] satisfies FromPage[]), keepalive: true }, { n: ++sends }).catch(() => {});
   }
 
   // A message for the page, or the server's word that this link is closed.
@@ -1619,9 +1936,9 @@ function overHttp(fetch: typeof globalThis.fetch, address: URL, transport: "sse"
   }
 
   async function run() {
-    // Not aborted by close, so that a page that leaves while it joins can
-    // still say goodbye.
-    const joining = await request("join", { method: "POST", body: hello });
+    // A page that leaves while it joins still says goodbye once it has its
+    // link, so only a drop gives the join up.
+    const joining = await request("join", { method: "POST", body: hello, signal: giveUp.signal });
     const answer = await joining.json().catch(() => null);
     if (!joining.ok || typeof answer?.link !== "string") {
       receive(answer?.closed ? answer : { closed: { code: 1006, reason: `the server answered ${joining.status}` } });
@@ -1665,10 +1982,12 @@ function overHttp(fetch: typeof globalThis.fetch, address: URL, transport: "sse"
   }
 
   async function poll() {
-    const response = await request("poll", { signal: stop.signal });
+    const response = await request("poll", { signal: stop.signal }, { got: answers });
     if (!response.ok) return end(1006, `the server answered ${response.status}`);
     const messages = await response.json();
-    if (Array.isArray(messages)) for (const message of messages) receive(message);
+    if (!Array.isArray(messages)) return;
+    if (messages.length > 0) answers++;
+    for (const message of messages) receive(message);
   }
 
   async function flush() {
@@ -1679,7 +1998,7 @@ function overHttp(fetch: typeof globalThis.fetch, address: URL, transport: "sse"
     let count = 1;
     for (let size = outbox[0].length; count < outbox.length && size + outbox[count].length <= 16_384; count++) size += outbox[count].length;
     const body = `[${outbox.splice(0, count).join(",")}]`;
-    const response = await request("send", { method: "POST", body, signal: stop.signal }).catch(() => null);
+    const response = await request("send", { method: "POST", body, signal: stop.signal }, { n: ++sends }).catch(() => null);
     // Gone: the server is done with this link, and its event stream or poll
     // says why.
     if (response?.status === 410) return;
@@ -1703,6 +2022,7 @@ function overHttp(fetch: typeof globalThis.fetch, address: URL, transport: "sse"
       if (closed) return;
       closed = true;
       leaving = code === 1000;
+      if (!leaving) giveUp.abort();
       // The goodbye goes first. A server that saw the event stream or poll
       // end before it would wait for the page to come back.
       if (link && leaving) goodbye().finally(() => stop.abort());
@@ -2119,6 +2439,7 @@ function draw(jorn: Patcher, routes: Router, message: FromProgram | ToPage, pain
   if ("title" in message && typeof message.title === "string") routes.title(message.title);
   if (("mount" in message || "patches" in message) && message.painted) painted();
   if ("navigate" in message) routes.navigate(message.navigate);
+  if ("handled" in message) jorn.handled(message.handled);
 }
 
 // The page's side of URL routing, for apps made with
@@ -2192,7 +2513,9 @@ function router(container: Element | ShadowRoot, send: (message: { url: string }
           // popstate reports where it lands.
           view.history.go(instruction.go);
         } else if ("load" in instruction && typeof instruction.load === "string") {
-          view.location.assign(instruction.load);
+          // It would run script in this page, as a link with one would.
+          if (isScriptUrl(instruction.load)) console.warn("Jorn: won't load a javascript: or data:text/html address");
+          else view.location.assign(instruction.load);
         } else if ("reload" in instruction && typeof instruction.reload === "boolean") {
           // Firefox reads the argument as "skip the cache". Others ignore it.
           (view.location.reload as (skipCache?: boolean) => void)(instruction.reload);
@@ -2277,6 +2600,24 @@ function returned(id: number, name: string, value: unknown): Answer {
   } catch (error) {
     return { call: id, error: `what ${name} gave back can't be sent as JSON: ${messageOf(error)}` };
   }
+}
+
+// An exception from the page's own code, or from a program's update, that
+// mustn't stop what Jorn is doing: thrown into Elm's scheduler, it would stop
+// every program compiled into the same file. So it's reported the way the
+// browser reports one nobody caught.
+function reportError(doc: Document, error: unknown) {
+  const view = doc.defaultView as (Window & { reportError?: (error: unknown) => void }) | null;
+  if (typeof view?.reportError === "function") view.reportError(error);
+  else
+    (view ?? globalThis).setTimeout(() => {
+      throw error;
+    }, 0);
+}
+
+// The message of an error that may be the patcher's own, without its "Jorn: ".
+function unprefixed(error: unknown) {
+  return messageOf(error).replace(/^Jorn: /, "");
 }
 
 // An error's message, from any realm, or whatever was thrown, as text.

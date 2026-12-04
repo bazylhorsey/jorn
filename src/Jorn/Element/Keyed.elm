@@ -39,16 +39,28 @@ import Jorn.Internal.Vdom as Vdom
 
     Keyed.element "todo-list" [] (List.map (\todo -> ( String.fromInt todo.id, viewTodo todo )) todos)
 
+The tag follows the same rule as `Jorn.Element.element`'s.
+
 -}
 element : String -> List (Attribute msg) -> List ( String, Element msg ) -> Element msg
-element tag attributes children =
-    Vdom.Element "" tag Vdom.Normal attributes (List.map key children)
+element tag =
+    namespaced "" tag
 
 
-{-| An element in an XML namespace, such as SVG, with keyed children.
+{-| An element in an XML namespace, such as SVG, with keyed children. The
+tag and namespace follow the same rules as `Jorn.Element.namespaced`'s.
 -}
 namespaced : String -> String -> List (Attribute msg) -> List ( String, Element msg ) -> Element msg
 namespaced namespace tag attributes children =
+    if Vdom.validTag namespace tag then
+        keyed namespace tag attributes children
+
+    else
+        Vdom.Fragment []
+
+
+keyed : String -> String -> List (Attribute msg) -> List ( String, Element msg ) -> Element msg
+keyed namespace tag attributes children =
     Vdom.Element namespace tag Vdom.Normal attributes (List.map key children)
 
 
@@ -69,32 +81,32 @@ key ( name, child ) =
 -}
 ul : List (Attribute msg) -> List ( String, Element msg ) -> Element msg
 ul =
-    element "ul"
+    keyed "" "ul"
 
 
 {-| `<ol>`, with keyed `li` children.
 -}
 ol : List (Attribute msg) -> List ( String, Element msg ) -> Element msg
 ol =
-    element "ol"
+    keyed "" "ol"
 
 
 {-| `<div>`, with keyed children.
 -}
 div : List (Attribute msg) -> List ( String, Element msg ) -> Element msg
 div =
-    element "div"
+    keyed "" "div"
 
 
 {-| `<tbody>`, with keyed `tr` children, for a table whose rows reorder.
 -}
 tbody : List (Attribute msg) -> List ( String, Element msg ) -> Element msg
 tbody =
-    element "tbody"
+    keyed "" "tbody"
 
 
 {-| `<dl>`, with keyed children.
 -}
 dl : List (Attribute msg) -> List ( String, Element msg ) -> Element msg
 dl =
-    element "dl"
+    keyed "" "dl"

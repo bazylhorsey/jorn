@@ -104,7 +104,7 @@ goes inside with `Jorn.Element.Svg` and `Jorn.Element.MathMl`.
 -}
 
 import Jorn.Attribute exposing (Attribute)
-import Jorn.Element exposing (Element, element, namespaced)
+import Jorn.Element exposing (Element)
 import Jorn.Internal.Vdom as Vdom
 
 
@@ -962,3 +962,13 @@ template =
 void : String -> List (Attribute msg) -> Element msg
 void tag attributes =
     Vdom.Element "" tag Vdom.Void attributes []
+
+
+element : String -> List (Attribute msg) -> List (Element msg) -> Element msg
+element tag =
+    Vdom.Element "" tag Vdom.Normal
+
+
+namespaced : String -> String -> List (Attribute msg) -> List (Element msg) -> Element msg
+namespaced namespace tag =
+    Vdom.Element namespace tag Vdom.Normal

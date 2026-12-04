@@ -44,6 +44,11 @@ Everything but `tag` is left out when it's empty: `namespace` for HTML, and `att
 - An attribute whose name starts with `on`, in any case, isn't set, and neither are the `innerHTML` and `outerHTML` properties. `html` on a raw element is the one way to send unchecked HTML.
 - A `javascript:` or `data:text/html` URL becomes `""` in an attribute or property that takes a URL: `action`, `background`, `cite`, `codebase`, `data`, `dynsrc`, `formaction`, `href`, `icon`, `longdesc`, `lowsrc`, `manifest`, `ping`, `poster`, `src` and `xlink:href`, matched without case, and an SVG animation's `from`, `to` and `by`. A URL's scheme is read the way browsers read it, ignoring case, spaces and control characters. In `values`, a list separated by semicolons, any such URL empties the whole list, and an `attributeName` that names an `on...` attribute becomes `""`.
 - A `script` element the client creates, HTML or SVG, is marked as already started, so it never runs, even when its text or `src` changes later. Scripts already in the page's HTML are adopted as they are.
+- A `load` navigation to a `javascript:` or `data:text/html` URL isn't followed.
+
+An `iframe`'s `srcdoc` is the exception, as in elm/html: it holds a whole document, whose scripts run, with the page's origin unless the frame has `sandbox`.
+
+A `style` declaration from `Attribute.style` can't end itself early: Elm leaves out one whose property isn't a CSS name or whose value has a `;` outside brackets and strings, a brace, or a string, comment or bracket it doesn't close, so it never adds declarations of its own.
 
 ## Mounting over existing HTML
 
@@ -83,6 +88,8 @@ A patch message is a JSON array of patches. **Apply them strictly in order.** Th
 **Live state.** `value` on `input`, `textarea` and `select`, `checked` on `input`, and `selected` on `option` are sent as attributes, so they appear in server-rendered HTML. Once a user has typed or clicked, the attribute no longer controls what's on screen, so after setting or removing one of these attributes the client copies it onto the live property. `value` is only written when it differs, which leaves the caret where it is. The `defaultValue`, `defaultChecked` and `defaultSelected` properties are ordinary properties: the browser reflects them into the attribute, and the client never copies them onto the live state, so they start a control without controlling it.
 
 **Late updates.** Updates lag behind the user: the update for "Ba" can arrive after they've typed "Baz". So the client remembers the `value` and `checked` state each element had when it reported an event, and an update matching one of those is treated as an echo of the past and not written. An update to anything else, such as clearing a field, is applied. Within one patch message, an echo stays an echo, since one change can arrive as both an attribute and a property patch.
+
+**Changes turned down.** When `update` turns down a change, the view doesn't change, so no patch comes, and the field would go on showing it. So the page numbers each event from a field that has live state, its element's or its target's, as `field`, counting up from 1, and once the program has run `update` with that event and rendered, it sends `{ "handled": k }` with the last number it has had, after that render's patches. Then each field with no newer event of its own on its way shows what the view says again, `value` and `checked`, and for a `select`, its options' `selected`: the property the view sets, or else the attribute (`true` for `checked` and `selected` when present). A field the view sets neither for is the user's, and so is a file input's value. Choosing a radio button unchecks another, so the rest of its group, the radio buttons with the same `name` and form, is put back too. Like an update, this writes `value` only when it differs.
 
 **Resetting a property.** If the element's tag has the property natively, it goes back to its value on a freshly created element of that tag, unless an attribute of the same name is present, in which case it follows the attribute (`true` for boolean properties). Any other property is deleted.
 
@@ -151,6 +158,8 @@ Program to page, on `toJorn`:
 | `{ "resumed": { "messages": [...], "remounted": bool } }` | The answer to `resume` (see [Server mode](#server-mode)) |
 | `{ "component": description }` | The answer to `describe` (see [Components](#components)): what a component's element passes on, or `null` for a program that isn't a component |
 | `{ "error": "..." }` | Log it. The program got an event or message it couldn't read |
+| `{ "handled": k }` | The program has run `update` with every field event up to `k`, and the page has the view since. Put back the fields whose changes it turned down (see [Changes turned down](#patches)) |
+| `{ "pong": true }` | The answer to `ping` |
 
 A program with URL routing adds `"routing": true` to every `mount`, and `"title": "..."` to a `mount` and to any `patches` message whose view changed the title. The page sets `document.title` to it.
 
@@ -161,7 +170,7 @@ Page to program, on `fromJorn`:
 | Message | Program behavior |
 |---|---|
 | `{ "url": "..." }` | Sent once when the page starts the program, and again whenever the address changes. A program with URL routing starts with the first, and gets `onUrlChange` for the rest. A component starts with the first too. Others ignore it |
-| `{ "event": { "path", "name", "event" }, "seen": n }` | Route the event to its handler in the view the page showed, and run `update` |
+| `{ "event": { "path", "name", "event" }, "seen": n, "field": k }` | Route the event to its handler in the view the page showed, and run `update`. With `field`, from a field with live state, ask for a frame, and send `{ "handled": k }` after its patches |
 | `{ "decide": { "path", "name", "event" }, "seen": n, "reply": object }` | Run the handler's decoder, but not `update`, and answer through `reply` before `send` returns (below) |
 | `{ "link": "..." }` | Someone clicked a link (see [URL routing](#url-routing)) |
 | `{ "frame": true }` | Run `beforePaint` messages, diff once, and send the patches and instructions |
@@ -177,7 +186,8 @@ Page to program, on `fromJorn`:
 | `{ "html": true }` | Send the view as HTML. `render` in the server runtime asks for it, for the first load of a page |
 | `{ "keep": n }` | Keep the last `n` messages for the page, so a page that reconnects can be sent what it missed. The server sends it first. Without it, none are kept |
 | `{ "resume": n }` | A page that applied everything up to `seq` `n` is back. Answer with `resumed` (see [Server mode](#server-mode)) |
-| `{ "shutdown": true }` | Stop, and ignore everything after |
+| `{ "ping": true }` | Answer with `pong`, in any state. After a program throws, the server sends it to check that the Elm runtime still runs: a throw while Elm ran a command leaves the runtime stuck for every program in the same compiled file, and then nothing answers |
+| `{ "shutdown": true }` | Stop, and ignore everything after except `ping` |
 
 The program asks for a frame only when something changed, and every message that arrives before the frame is handled before its one diff, so a burst of events costs one render.
 
@@ -196,7 +206,7 @@ A program made with `Jorn.Navigation.application` owns the page's address. The p
 | `{ "push": url }` | `history.pushState`, then report the address |
 | `{ "replace": url }` | `history.replaceState`, then report the address |
 | `{ "go": n }` | `history.go(n)`. The `popstate` that follows reports the address |
-| `{ "load": url }` | `location.assign(url)`, leaving the app |
+| `{ "load": url }` | `location.assign(url)`, leaving the app, unless it's a `javascript:` or `data:text/html` URL |
 | `{ "reload": skipCache }` | `location.reload()` |
 
 A navigation the browser refuses, such as pushing an address on another site, is reported with a console warning.
@@ -210,7 +220,7 @@ Page to server:
 | Message | Server behavior |
 |---|---|
 | `{ "join": { "protocol": 2, "flags": ..., "csrfToken": "...", "session": "...", "seen": n, "url": "..." } }` | Must be first. Start a session for this page, or resume the one named by `session`. Everything but `protocol` is optional, and the server decides what to do with `flags` and `csrfToken`. `url` is the page's address: a new session's program gets it as its first `url`, and a resumed one gets it if it differs from the last address the page reported, since the page may have moved while it was away |
-| `{ "event": { "path", "name", "event" }, "seen": n }` | Pass it to the program. `event` holds only the fields in the handler's `include`, and `seen` is the last `seq` the page applied |
+| `{ "event": { "path", "name", "event" }, "seen": n, "field": k }` | Pass it to the program. `event` holds only the fields in the handler's `include`, `seen` is the last `seq` the page applied, and `field` numbers the events from fields |
 | `{ "painted": true }` | Pass it to the program |
 | `{ "remount": true, "seen": n }` | The page couldn't apply message `n`. Pass it to the program, which sends the whole view again, and the calls the page skipped |
 | `{ "call": n, ... }` | The answer to a call. Pass it to the program |
@@ -219,7 +229,7 @@ Page to server:
 | `{ "url": "..." }`, `{ "link": "..." }` | Pass it to the program (see [URL routing](#url-routing)) |
 | `{ "ping": true }` | Answer `{ "pong": true }` |
 
-Anything else from the page is ignored. Server to page, numbered by the program as in client mode (`session` and `pong` have no `seq`):
+Anything else from the page is ignored. Server to page, numbered by the program as in client mode (`session`, `handled` and `pong` have no `seq`):
 
 | Message | Page behavior |
 |---|---|
@@ -227,6 +237,7 @@ Anything else from the page is ignored. Server to page, numbered by the program 
 | `{ "seq": n, "mount": node, "painted": bool }` | Render the whole view, adopting what's there (below). If `painted` is `true`, send `{ "painted": true }` back |
 | `{ "seq": n, "patches": [...], "instructions": [...], "painted": bool }` | As in client mode: apply, run, and send `{ "painted": true }` back if asked |
 | `{ "seq": n, "navigate": instruction }` | As in client mode: change the address, and report it |
+| `{ "handled": k }` | As in client mode: put back the fields whose changes the program turned down. It isn't kept for a page that reconnects, since the next one says the same and more |
 | `{ "pong": true }` | Nothing. It only shows the server is there |
 
 `mount` and `patches` carry `routing` and `title` as in client mode, and `mount` carries `component` and `contexts`.
@@ -239,9 +250,11 @@ A `client` or `call` instruction that names one of the server's own effects runs
 
 **Reconnecting.** When a socket drops without a close from either side on purpose, the session waits for its page for a while (30 seconds by default). A page that reconnects sends a `join` with its `session` and `seen`, the last `seq` it applied. The server sends the program `{ "resume": seen }`, and the program answers with `resumed`: the messages after `seen`, if it still keeps every one of them (the last 256 by default), or else a fresh `mount`, numbered next, with `remounted` set. The server sends the page its `session` again, then what's in `messages`, in order, before anything newer. Until then it sends the page nothing, since anything the program sent meanwhile is among them. A remount comes with the calls in the messages the page missed, which it never ran. The page ignores a message whose `seq` it has already applied. If the session is gone, the page gets a new one, with a new `session` message and a fresh mount, so it never keeps showing a view nobody is updating. Events the user causes while the page is disconnected are lost. Answers to calls aren't: the page keeps the ones that are ready while it's away, and sends them once the server says it's back in the same session. Until then, after it joins, it sends none, so an answer can't reach a new session's call of the same number. For the same reason, `stream` gives each call a number of the page's own while it runs, and puts the program's back on the answer. A page that closes its socket with 1000 or 1001 ends its session straight away.
 
-**Heartbeats.** The server pings every socket (with websocket ping frames, every 30 seconds by default) and drops one that hasn't answered the last ping. The page sends `{ "ping": true }` when it hasn't heard from the server for a while, and reconnects if no answer comes.
+**Heartbeats.** The server pings every socket (with websocket ping frames, every 30 seconds by default) and drops one that hasn't answered the last ping. The page sends `{ "ping": true }` when it hasn't heard from the server for a while, and reconnects if no answer comes. A connection that hasn't opened after two of the page's heartbeats is given up too, like a kept-alive one the network dropped without a word, which a browser can reuse.
 
-The server closes the socket with 1002 if the first message isn't a `join` for a protocol it speaks, 1007 if a message isn't JSON, 1008 if it won't let the page in or the page sends too many messages, 1009 if a message is too big, 1013 if it's running as many sessions as it allows, and 1011 if the session can't start. A page doesn't reconnect after 1002, 1007 or 1008.
+**Gaps.** The numbers count up by one, so a patch or a navigation numbered past the next one means a message went missing on the way. The page reconnects, as after a drop, and the session sends it again. A `mount` needs nothing from before it.
+
+The server closes the socket with 1002 if the first message isn't a `join` for a protocol it speaks, 1007 if a message isn't JSON, 1008 if it won't let the page in or the page sends too many messages (the `painted` messages the server asked for don't count), 1009 if a message is too big, 1013 if it's running as many sessions as it allows, and 1011 if the session can't start. A page doesn't reconnect after 1002, 1007 or 1008.
 
 ### Server-sent events and polling
 
@@ -251,10 +264,12 @@ Where websockets can't go, a page can make HTTP requests to the same path instea
 |---|---|
 | `POST ?jorn=join&transport=sse` or `transport=polling`, with the `join` message as its body | Join, as a websocket's first message does, and answer `{ "link": "..." }`. The link names this connection, and the page's other requests carry it as `link`. A page that's turned away gets `{ "closed": { "code": n, "reason": "..." } }` instead, with the code a socket would close with and an HTTP status for it: 400 for 1002, 403 for 1008, 413 for 1009, 500 for 1011 and 503 for 1013 |
 | `GET ?jorn=events&link=...` | For `sse`, an event stream of the server's messages, one per event, in its `data` line. Comments keep it open: `: open` first, so proxies pass it on, and `: ping` every heartbeat |
-| `GET ?jorn=poll&link=...` | For `polling`, a JSON array of the server's messages, answered as soon as there are any, or empty after 25 seconds. The page asks again straight away |
-| `POST ?jorn=send&link=...`, with a JSON array of messages as its body | Take the page's messages, in order, and answer 204, or 410 once the link is closed. A body over the size limit gets 413 and closes the link with 1009. The page sends one of these at a time, so its messages arrive in order, and puts up to 16 KiB of messages in each, or one bigger message |
+| `GET ?jorn=poll&link=...&got=n` | For `polling`, a JSON array of the server's messages, answered as soon as there are any, or empty after 25 seconds. The page asks again straight away. `got` counts the answers on this link that held messages, as the page received them. If the server sent more, one went missing, and it answers `[{ "closed": { "code": 1006, "reason": "" } }]` and drops the link, so the page comes back for what it missed |
+| `POST ?jorn=send&link=...&n=k`, with a JSON array of messages as its body | Take the page's messages, in order, and answer 204, or 410 once the link is closed. A body over the size limit gets 413 and closes the link with 1009. The page sends one of these at a time, so its messages arrive in order, and puts up to 16 KiB of messages in each, or one bigger message. `n` numbers them on this link, from 1, and one the server already took is answered 204 and not taken again |
 
 A link the server closes gets `{ "closed": { "code": n, "reason": "..." } }` as its last message, with the code it would close a socket with, and its requests get 410 from then on, as an unknown link's do. A link is lost, as a socket that drops is, when its event stream closes or no poll comes for a heartbeat. Closing a connection over HTTP says nothing, so a page that leaves on purpose sends `{ "bye": true }` first, which ends its session straight away, as closing a socket with 1000 does.
+
+An HTTP client can send a request again when its connection dies before any of the answer arrives, a POST included, which is why sends are numbered and polls count. Without `n` or `got`, the server takes every send and doesn't check polls.
 
 Bodies go as `text/plain`, and the requests have no headers of their own, so a page on another site that the server allows makes them without a preflight. Its requests carry cookies, as a websocket's do.
 

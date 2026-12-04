@@ -53,6 +53,11 @@ from outside, like a link a user posted, is safe to use. Attributes named
 wherever the browser would follow or load it. To put HTML in an element, use
 `Element.unsafeRawHtml`.
 
+The exception, as in elm/html, is an `iframe`'s `srcdoc`, which holds a whole
+document: its scripts run, with this page's origin unless the frame has a
+`sandbox` attribute. Treat HTML for `srcdoc` as you would HTML for
+`Element.unsafeRawHtml`, and add `sandbox` when it comes from outside.
+
 
 # Types
 
@@ -218,8 +223,13 @@ functions don't take:
 Within one element the last attribute with a name wins, except `class` and `style`, which accumulate: several `class` attributes
 are joined with spaces and several `style` attributes with semicolons.
 
-An attribute whose name starts with `on`, in any case, is left out, since the
-browser would run its value as JavaScript. So is any value that would run
+A name has to be one every browser takes: it starts with a letter, `_` or
+`:`, and goes on with letters, digits, `-`, `.`, `_`, `:` or non-ASCII
+characters. An attribute with any other name, like `@click`, is left out, in
+the page and in HTML alike.
+
+An attribute whose name starts with `on`, in any case, is left out too, since
+the browser would run its value as JavaScript. So is any value that would run
 script: a `javascript:` or `data:text/html` URL becomes `""` in an attribute
 that takes a URL, like `href`, `src`, `action` or `formaction`, and in an SVG
 animation's `from`, `to`, `by` and `values`, and so does an SVG animation's
@@ -227,8 +237,12 @@ animation's `from`, `to`, `by` and `values`, and so does an SVG animation's
 
 -}
 attribute : String -> String -> Attribute msg
-attribute =
-    Vdom.Attr
+attribute name_ value_ =
+    if Vdom.validAttributeName name_ then
+        Vdom.Attr name_ value_
+
+    else
+        Vdom.NoAttribute
 
 
 {-| Any DOM property, as JSON. Useful for custom elements that take objects:
@@ -270,7 +284,7 @@ joined, so a view can add classes to ones it was given.
 -}
 class : String -> Attribute msg
 class =
-    attribute "class"
+    Vdom.Attr "class"
 
 
 {-| Include each class whose flag is `True`:
@@ -292,7 +306,7 @@ other effects that take an id find elements by it.
 -}
 id : String -> Attribute msg
 id =
-    attribute "id"
+    Vdom.Attr "id"
 
 
 {-| One CSS declaration. Several on one element are joined into a single
@@ -300,45 +314,174 @@ id =
 
     Html.div [ Attribute.style "color" "red", Attribute.style "padding" "1rem" ] []
 
+Each declaration sets only its own property, as with elm/html, so a value
+that comes from outside is safe to use. One whose property isn't a CSS name,
+or whose value would end it and start another, with a `;` or a brace, or
+leaves a string, a comment or brackets open, is left out.
+
 -}
 style : String -> String -> Attribute msg
 style property_ value_ =
-    attribute "style" (property_ ++ ": " ++ value_)
+    case declaration ( property_, value_ ) of
+        Just text_ ->
+            Vdom.Attr "style" text_
+
+        Nothing ->
+            Vdom.NoAttribute
 
 
 {-| Several CSS declarations at once. They join any other `style` on the
-element.
+element, and each is checked as `style` checks one.
 
     Attribute.styles [ ( "color", "teal" ), ( "font-weight", "bold" ) ]
 
 -}
 styles : List ( String, String ) -> Attribute msg
 styles declarations =
-    declarations
-        |> List.map (\( property_, value_ ) -> property_ ++ ": " ++ value_)
-        |> String.join "; "
-        |> attribute "style"
+    case List.filterMap declaration declarations of
+        [] ->
+            Vdom.NoAttribute
+
+        kept ->
+            Vdom.Attr "style" (String.join "; " kept)
+
+
+{-| A declaration, if it stays one: a property name, and a value that can't
+end it early, so whatever comes after it in the attribute stays as it was.
+-}
+declaration : ( String, String ) -> Maybe String
+declaration ( property_, value_ ) =
+    if cssName property_ && withinDeclaration value_ then
+        Just (property_ ++ ": " ++ value_)
+
+    else
+        Nothing
+
+
+{-| A property's name: letters, digits, `-` and `_`, not starting with a
+digit, which covers `-webkit-` names and custom properties like `--accent`.
+-}
+cssName : String -> Bool
+cssName property_ =
+    case String.uncons property_ of
+        Just ( first, rest ) ->
+            not (Char.isDigit first) && String.all nameCharacter (String.cons first rest)
+
+        Nothing ->
+            False
+
+
+nameCharacter : Char -> Bool
+nameCharacter c =
+    Char.isAlphaNum c || c == '-' || c == '_' || Char.toCode c > 0x7F
+
+
+{-| Whether a value leaves the declaration it's in open for nothing else: no
+`;` outside a string or brackets, no braces, and every string, comment and
+bracket it opens closed. A `;` inside brackets, like in
+`url(data:image/png;base64,...)`, doesn't end the declaration.
+-}
+withinDeclaration : String -> Bool
+withinDeclaration value_ =
+    case String.foldl scan (Just { closers = [], quote = Nothing, escaped = False, slash = False }) value_ of
+        Just end ->
+            List.isEmpty end.closers && end.quote == Nothing && not end.escaped
+
+        Nothing ->
+            False
+
+
+type alias Scan =
+    { closers : List Char
+    , quote : Maybe Char
+    , escaped : Bool
+    , slash : Bool
+    }
+
+
+scan : Char -> Maybe Scan -> Maybe Scan
+scan c state =
+    case state of
+        Nothing ->
+            Nothing
+
+        Just at ->
+            if at.escaped then
+                Just { at | escaped = False, slash = False }
+
+            else if c == '\\' then
+                Just { at | escaped = True, slash = False }
+
+            else
+                case at.quote of
+                    Just quote ->
+                        if c == quote then
+                            Just { at | quote = Nothing }
+
+                        else if c == '\n' || c == '\u{000D}' || c == '\u{000C}' then
+                            -- A string ends at a new line, and what follows is read as more declarations.
+                            Nothing
+
+                        else
+                            Just at
+
+                    Nothing ->
+                        unquoted c at
+
+
+unquoted : Char -> Scan -> Maybe Scan
+unquoted c at =
+    let
+        plain =
+            { at | slash = False }
+    in
+    if c == '"' || c == '\'' then
+        Just { plain | quote = Just c }
+
+    else if c == '(' then
+        Just { plain | closers = ')' :: at.closers }
+
+    else if c == '[' then
+        Just { plain | closers = ']' :: at.closers }
+
+    else if c == ')' || c == ']' then
+        case at.closers of
+            closer :: outer ->
+                if closer == c then
+                    Just { plain | closers = outer }
+
+                else
+                    Nothing
+
+            [] ->
+                Nothing
+
+    else if c == '{' || c == '}' || (c == ';' && List.isEmpty at.closers) || (c == '*' && at.slash) then
+        Nothing
+
+    else
+        Just { plain | slash = c == '/' }
 
 
 {-| Advice about the element, which browsers show as a tooltip.
 -}
 title : String -> Attribute msg
 title =
-    attribute "title"
+    Vdom.Attr "title"
 
 
 {-| The language of an element's content, like `"en"` or `"pt-BR"`.
 -}
 lang : String -> Attribute msg
 lang =
-    attribute "lang"
+    Vdom.Attr "lang"
 
 
 {-| Text direction: `"ltr"`, `"rtl"` or `"auto"`.
 -}
 dir : String -> Attribute msg
 dir =
-    attribute "dir"
+    Vdom.Attr "dir"
 
 
 {-| A `data-*` attribute. `data "user-id" "42"` sets `data-user-id="42"`.
@@ -354,7 +497,7 @@ code focus it.
 -}
 tabindex : Int -> Attribute msg
 tabindex index =
-    attribute "tabindex" (String.fromInt index)
+    Vdom.Attr "tabindex" (String.fromInt index)
 
 
 {-| Encoded the same way as `checked`.
@@ -376,7 +519,7 @@ depends on the browser.
 -}
 accesskey : String -> Attribute msg
 accesskey =
-    attribute "accesskey"
+    Vdom.Attr "accesskey"
 
 
 {-| How text typed on a virtual keyboard is capitalized: `"off"`, `"on"`,
@@ -384,7 +527,7 @@ accesskey =
 -}
 autocapitalize : String -> Attribute msg
 autocapitalize =
-    attribute "autocapitalize"
+    Vdom.Attr "autocapitalize"
 
 
 {-| Whether the browser may correct spelling as the user types. Sent as `"on"`
@@ -392,7 +535,7 @@ or `"off"`.
 -}
 autocorrect : Bool -> Attribute msg
 autocorrect on =
-    attribute "autocorrect" (onOff on)
+    Vdom.Attr "autocorrect" (onOff on)
 
 
 {-| Encoded the same way as `checked`.
@@ -406,14 +549,14 @@ autofocus =
 -}
 contenteditable : String -> Attribute msg
 contenteditable =
-    attribute "contenteditable"
+    Vdom.Attr "contenteditable"
 
 
 {-| Whether the user can drag the element. Sent as `"true"` or `"false"`.
 -}
 draggable : Bool -> Attribute msg
 draggable on =
-    attribute "draggable" (trueFalse on)
+    Vdom.Attr "draggable" (trueFalse on)
 
 
 {-| The label on a virtual keyboard's enter key: `"enter"`, `"done"`, `"go"`,
@@ -421,7 +564,7 @@ draggable on =
 -}
 enterkeyhint : String -> Attribute msg
 enterkeyhint =
-    attribute "enterkeyhint"
+    Vdom.Attr "enterkeyhint"
 
 
 {-| Which virtual keyboard to show: `"text"`, `"decimal"`, `"numeric"`,
@@ -429,7 +572,7 @@ enterkeyhint =
 -}
 inputmode : String -> Attribute msg
 inputmode =
-    attribute "inputmode"
+    Vdom.Attr "inputmode"
 
 
 {-| Whether the browser checks the spelling in an editable element. Sent as
@@ -437,7 +580,7 @@ inputmode =
 -}
 spellcheck : Bool -> Attribute msg
 spellcheck on =
-    attribute "spellcheck" (trueFalse on)
+    Vdom.Attr "spellcheck" (trueFalse on)
 
 
 {-| Whether the element's text should be translated. Sent as `"yes"` or
@@ -445,7 +588,7 @@ spellcheck on =
 -}
 translate : Bool -> Attribute msg
 translate on =
-    attribute "translate"
+    Vdom.Attr "translate"
         (if on then
             "yes"
 
@@ -459,21 +602,21 @@ Sent as `"true"` or `"false"`.
 -}
 writingsuggestions : Bool -> Attribute msg
 writingsuggestions on =
-    attribute "writingsuggestions" (trueFalse on)
+    Vdom.Attr "writingsuggestions" (trueFalse on)
 
 
 {-| Make the element a popover: `"auto"`, `"manual"` or `"hint"`.
 -}
 popover : String -> Attribute msg
 popover =
-    attribute "popover"
+    Vdom.Attr "popover"
 
 
 {-| Which user actions close a dialog: `"any"`, `"closerequest"` or `"none"`.
 -}
 closedby : String -> Attribute msg
 closedby =
-    attribute "closedby"
+    Vdom.Attr "closedby"
 
 
 {-| The command a button sends to the element named by `commandfor`, like
@@ -481,28 +624,28 @@ closedby =
 -}
 command : String -> Attribute msg
 command =
-    attribute "command"
+    Vdom.Attr "command"
 
 
 {-| The id of the element a button's `command` acts on.
 -}
 commandfor : String -> Attribute msg
 commandfor =
-    attribute "commandfor"
+    Vdom.Attr "commandfor"
 
 
 {-| The global identifier of a microdata item, like a URL.
 -}
 itemid : String -> Attribute msg
 itemid =
-    attribute "itemid"
+    Vdom.Attr "itemid"
 
 
 {-| The name of a microdata property, whose value is the element's content.
 -}
 itemprop : String -> Attribute msg
 itemprop =
-    attribute "itemprop"
+    Vdom.Attr "itemprop"
 
 
 {-| Encoded the same way as `checked`.
@@ -516,7 +659,7 @@ itemscope =
 -}
 itemtype : String -> Attribute msg
 itemtype =
-    attribute "itemtype"
+    Vdom.Attr "itemtype"
 
 
 {-| The customized built-in element to use, for elements that extend a
@@ -524,7 +667,7 @@ native one.
 -}
 is : String -> Attribute msg
 is =
-    attribute "is"
+    Vdom.Attr "is"
 
 
 {-| A number used once, which a Content Security Policy can ask of scripts and
@@ -532,7 +675,7 @@ stylesheets.
 -}
 nonce : String -> Attribute msg
 nonce =
-    attribute "nonce"
+    Vdom.Attr "nonce"
 
 
 {-| Where a link goes, or where a `link` or `base` points. A `javascript:` URL
@@ -540,7 +683,7 @@ becomes `""` (see `attribute`).
 -}
 href : String -> Attribute msg
 href =
-    attribute "href"
+    Vdom.Attr "href"
 
 
 {-| The kind of `input`, `button`, `script` or `source`, and some other
@@ -549,7 +692,7 @@ Elm's `type` keyword.
 -}
 type_ : String -> Attribute msg
 type_ =
-    attribute "type"
+    Vdom.Attr "type"
 
 
 {-| The name a form control sends its value under. Also names an `iframe`, a
@@ -557,14 +700,14 @@ type_ =
 -}
 name : String -> Attribute msg
 name =
-    attribute "name"
+    Vdom.Attr "name"
 
 
 {-| A hint shown in an empty text field.
 -}
 placeholder : String -> Attribute msg
 placeholder =
-    attribute "placeholder"
+    Vdom.Attr "placeholder"
 
 
 {-| The id of the control a `label` is for, or of the elements an `output` is
@@ -572,23 +715,27 @@ worked out from.
 -}
 for : String -> Attribute msg
 for =
-    attribute "for"
+    Vdom.Attr "for"
 
 
 {-| The value of a form control. Sent as the `value` attribute, so it shows up
-in server-rendered HTML. The client runtime keeps the live `value` property in
-sync with it.
+in server-rendered HTML. The page keeps what the field shows in step with it:
+when `update` turns down what someone typed, the field goes back to the
+model's value, as with elm/html. To start a field off without controlling it,
+use `defaultValue`.
 
     Html.input [ Attribute.value model.name, Event.onInput Rename ]
 
 -}
 value : String -> Attribute msg
 value v =
-    attribute "value" v
+    Vdom.Attr "value" v
 
 
 {-| Present as an attribute when `True`. When `False`, sets the `checked`
-property to `false`, so a box the user ticked is reset too.
+property to `false`, so a box the user ticked is reset too. When `update` turns
+down a tick, or the choice of a radio button, the box or the whole group goes
+back to what the view says.
 
     Html.input [ Attribute.type_ "checkbox", Attribute.checked todo.done, Event.onCheck (SetDone todo.id) ]
 
@@ -618,7 +765,7 @@ open =
 -}
 target : String -> Attribute msg
 target =
-    attribute "target"
+    Vdom.Attr "target"
 
 
 {-| Download the link instead of opening it, as this filename. `""` keeps the
@@ -626,14 +773,14 @@ server's name.
 -}
 download : String -> Attribute msg
 download =
-    attribute "download"
+    Vdom.Attr "download"
 
 
 {-| Space-separated URLs to notify when the link is followed.
 -}
 ping : String -> Attribute msg
 ping =
-    attribute "ping"
+    Vdom.Attr "ping"
 
 
 {-| How what a link points to relates to the page, like `"stylesheet"`,
@@ -641,14 +788,14 @@ ping =
 -}
 rel : String -> Attribute msg
 rel =
-    attribute "rel"
+    Vdom.Attr "rel"
 
 
 {-| The language of the page a link goes to.
 -}
 hreflang : String -> Attribute msg
 hreflang =
-    attribute "hreflang"
+    Vdom.Attr "hreflang"
 
 
 {-| How much of the page's address goes with the request, like `"no-referrer"`
@@ -656,21 +803,21 @@ or `"origin"`.
 -}
 referrerpolicy : String -> Attribute msg
 referrerpolicy =
-    attribute "referrerpolicy"
+    Vdom.Attr "referrerpolicy"
 
 
 {-| `as`, on a preload `link`: what kind of resource it is.
 -}
 as_ : String -> Attribute msg
 as_ =
-    attribute "as"
+    Vdom.Attr "as"
 
 
 {-| What a script or stylesheet holds up until it has loaded, like `"render"`.
 -}
 blocking : String -> Attribute msg
 blocking =
-    attribute "blocking"
+    Vdom.Attr "blocking"
 
 
 {-| A hash that a script or stylesheet must match to be used, like
@@ -678,7 +825,7 @@ blocking =
 -}
 integrity : String -> Attribute msg
 integrity =
-    attribute "integrity"
+    Vdom.Attr "integrity"
 
 
 {-| Text that stands in for an image for people who can't see it. `""` for an
@@ -686,7 +833,7 @@ image that's only decoration.
 -}
 alt : String -> Attribute msg
 alt =
-    attribute "alt"
+    Vdom.Attr "alt"
 
 
 {-| The address of an image, script, media file or frame. A `javascript:` URL
@@ -694,7 +841,7 @@ becomes `""` (see `attribute`).
 -}
 src : String -> Attribute msg
 src =
-    attribute "src"
+    Vdom.Attr "src"
 
 
 {-| Image files for different screen densities or widths, like `"photo.jpg 1x,
@@ -702,7 +849,7 @@ photo-2x.jpg 2x"`.
 -}
 srcset : String -> Attribute msg
 srcset =
-    attribute "srcset"
+    Vdom.Attr "srcset"
 
 
 {-| How wide an image is shown at different screen sizes, for choosing a file
@@ -710,21 +857,21 @@ from its `srcset`, like `"(max-width: 600px) 100vw, 50vw"`.
 -}
 sizes : String -> Attribute msg
 sizes =
-    attribute "sizes"
+    Vdom.Attr "sizes"
 
 
 {-| `"anonymous"` or `"use-credentials"`.
 -}
 crossorigin : String -> Attribute msg
 crossorigin =
-    attribute "crossorigin"
+    Vdom.Attr "crossorigin"
 
 
 {-| The image `map` an `img` uses, as `"#name"`.
 -}
 usemap : String -> Attribute msg
 usemap =
-    attribute "usemap"
+    Vdom.Attr "usemap"
 
 
 {-| Encoded the same way as `checked`.
@@ -738,35 +885,35 @@ ismap =
 -}
 width : Int -> Attribute msg
 width n =
-    attribute "width" (String.fromInt n)
+    Vdom.Attr "width" (String.fromInt n)
 
 
 {-| The height of an image, video, canvas or frame, in pixels.
 -}
 height : Int -> Attribute msg
 height n =
-    attribute "height" (String.fromInt n)
+    Vdom.Attr "height" (String.fromInt n)
 
 
 {-| `"sync"`, `"async"` or `"auto"`.
 -}
 decoding : String -> Attribute msg
 decoding =
-    attribute "decoding"
+    Vdom.Attr "decoding"
 
 
 {-| `"eager"` or `"lazy"`.
 -}
 loading : String -> Attribute msg
 loading =
-    attribute "loading"
+    Vdom.Attr "loading"
 
 
 {-| `"high"`, `"low"` or `"auto"`.
 -}
 fetchpriority : String -> Attribute msg
 fetchpriority =
-    attribute "fetchpriority"
+    Vdom.Attr "fetchpriority"
 
 
 {-| Encoded the same way as `checked`.
@@ -808,28 +955,28 @@ playsinline =
 -}
 poster : String -> Attribute msg
 poster =
-    attribute "poster"
+    Vdom.Attr "poster"
 
 
 {-| `"none"`, `"metadata"` or `"auto"`.
 -}
 preload : String -> Attribute msg
 preload =
-    attribute "preload"
+    Vdom.Attr "preload"
 
 
 {-| The address a form is submitted to.
 -}
 action : String -> Attribute msg
 action =
-    attribute "action"
+    Vdom.Attr "action"
 
 
 {-| `"get"`, `"post"` or `"dialog"`.
 -}
 method : String -> Attribute msg
 method =
-    attribute "method"
+    Vdom.Attr "method"
 
 
 {-| How a form's data is encoded when it's posted, like
@@ -837,14 +984,14 @@ method =
 -}
 enctype : String -> Attribute msg
 enctype =
-    attribute "enctype"
+    Vdom.Attr "enctype"
 
 
 {-| `accept-charset`.
 -}
 acceptCharset : String -> Attribute msg
 acceptCharset =
-    attribute "accept-charset"
+    Vdom.Attr "accept-charset"
 
 
 {-| Encoded the same way as `checked`.
@@ -858,14 +1005,14 @@ novalidate =
 -}
 autocomplete : String -> Attribute msg
 autocomplete =
-    attribute "autocomplete"
+    Vdom.Attr "autocomplete"
 
 
 {-| File types a file input accepts, like `"image/*,.pdf"`.
 -}
 accept : String -> Attribute msg
 accept =
-    attribute "accept"
+    Vdom.Attr "accept"
 
 
 {-| Encoded the same way as `checked`.
@@ -893,42 +1040,42 @@ multiple =
 -}
 min : String -> Attribute msg
 min =
-    attribute "min"
+    Vdom.Attr "min"
 
 
 {-| A string, since it can be a number or a date.
 -}
 max : String -> Attribute msg
 max =
-    attribute "max"
+    Vdom.Attr "max"
 
 
 {-| A number, or `"any"`.
 -}
 step : String -> Attribute msg
 step =
-    attribute "step"
+    Vdom.Attr "step"
 
 
 {-| The fewest characters a text field accepts.
 -}
 minlength : Int -> Attribute msg
 minlength n =
-    attribute "minlength" (String.fromInt n)
+    Vdom.Attr "minlength" (String.fromInt n)
 
 
 {-| The most characters a text field accepts.
 -}
 maxlength : Int -> Attribute msg
 maxlength n =
-    attribute "maxlength" (String.fromInt n)
+    Vdom.Attr "maxlength" (String.fromInt n)
 
 
 {-| A regular expression that a text field's value must match.
 -}
 pattern : String -> Attribute msg
 pattern =
-    attribute "pattern"
+    Vdom.Attr "pattern"
 
 
 {-| How many characters wide a text field is, or how many options a `select`
@@ -936,28 +1083,28 @@ shows at once.
 -}
 size : Int -> Attribute msg
 size n =
-    attribute "size" (String.fromInt n)
+    Vdom.Attr "size" (String.fromInt n)
 
 
 {-| How many characters wide a `textarea` is.
 -}
 cols : Int -> Attribute msg
 cols n =
-    attribute "cols" (String.fromInt n)
+    Vdom.Attr "cols" (String.fromInt n)
 
 
 {-| How many lines tall a `textarea` is.
 -}
 rows : Int -> Attribute msg
 rows n =
-    attribute "rows" (String.fromInt n)
+    Vdom.Attr "rows" (String.fromInt n)
 
 
 {-| The id of a `datalist` with suggestions.
 -}
 list : String -> Attribute msg
 list =
-    attribute "list"
+    Vdom.Attr "list"
 
 
 {-| The name the form sends the direction of a field's text under, along with
@@ -965,21 +1112,21 @@ its value.
 -}
 dirname : String -> Attribute msg
 dirname =
-    attribute "dirname"
+    Vdom.Attr "dirname"
 
 
 {-| The id of the form a control belongs to, when it isn't inside it.
 -}
 form : String -> Attribute msg
 form =
-    attribute "form"
+    Vdom.Attr "form"
 
 
 {-| Where a submit button submits its form to, instead of the form's `action`.
 -}
 formaction : String -> Attribute msg
 formaction =
-    attribute "formaction"
+    Vdom.Attr "formaction"
 
 
 {-| How a submit button's form data is encoded, instead of the form's
@@ -987,7 +1134,7 @@ formaction =
 -}
 formenctype : String -> Attribute msg
 formenctype =
-    attribute "formenctype"
+    Vdom.Attr "formenctype"
 
 
 {-| How a submit button submits its form, `"get"`, `"post"` or `"dialog"`,
@@ -995,7 +1142,7 @@ instead of the form's `method`.
 -}
 formmethod : String -> Attribute msg
 formmethod =
-    attribute "formmethod"
+    Vdom.Attr "formmethod"
 
 
 {-| Encoded the same way as `checked`.
@@ -1010,21 +1157,21 @@ formnovalidate =
 -}
 formtarget : String -> Attribute msg
 formtarget =
-    attribute "formtarget"
+    Vdom.Attr "formtarget"
 
 
 {-| The id of the popover a button shows, hides or toggles.
 -}
 popovertarget : String -> Attribute msg
 popovertarget =
-    attribute "popovertarget"
+    Vdom.Attr "popovertarget"
 
 
 {-| `"show"`, `"hide"` or `"toggle"`.
 -}
 popovertargetaction : String -> Attribute msg
 popovertargetaction =
-    attribute "popovertargetaction"
+    Vdom.Attr "popovertargetaction"
 
 
 {-| Let a color input pick an alpha value.
@@ -1038,7 +1185,7 @@ alpha =
 -}
 colorspace : String -> Attribute msg
 colorspace =
-    attribute "colorspace"
+    Vdom.Attr "colorspace"
 
 
 {-| Whether an `option` is selected. Sent as an attribute and kept in step
@@ -1080,35 +1227,35 @@ defaultSelected on =
 -}
 httpEquiv : String -> Attribute msg
 httpEquiv =
-    attribute "http-equiv"
+    Vdom.Attr "http-equiv"
 
 
 {-| The value of a `meta` element, like the text of a page's description.
 -}
 content : String -> Attribute msg
 content =
-    attribute "content"
+    Vdom.Attr "content"
 
 
 {-| The document's character encoding, on a `meta`: `"utf-8"`.
 -}
 charset : String -> Attribute msg
 charset =
-    attribute "charset"
+    Vdom.Attr "charset"
 
 
 {-| A media query, like `"(prefers-color-scheme: dark)"`.
 -}
 media : String -> Attribute msg
 media =
-    attribute "media"
+    Vdom.Attr "media"
 
 
 {-| Make a `template` a declarative shadow root: `"open"` or `"closed"`.
 -}
 shadowrootmode : String -> Attribute msg
 shadowrootmode =
-    attribute "shadowrootmode"
+    Vdom.Attr "shadowrootmode"
 
 
 {-| Encoded the same way as `checked`.
@@ -1136,42 +1283,42 @@ shadowrootserializable =
 -}
 colspan : Int -> Attribute msg
 colspan n =
-    attribute "colspan" (String.fromInt n)
+    Vdom.Attr "colspan" (String.fromInt n)
 
 
 {-| How many rows a table cell spans.
 -}
 rowspan : Int -> Attribute msg
 rowspan n =
-    attribute "rowspan" (String.fromInt n)
+    Vdom.Attr "rowspan" (String.fromInt n)
 
 
 {-| How many columns a `col` or `colgroup` spans.
 -}
 span : Int -> Attribute msg
 span n =
-    attribute "span" (String.fromInt n)
+    Vdom.Attr "span" (String.fromInt n)
 
 
 {-| Space-separated ids of the header cells for this cell.
 -}
 headers : String -> Attribute msg
 headers =
-    attribute "headers"
+    Vdom.Attr "headers"
 
 
 {-| `"row"`, `"col"`, `"rowgroup"` or `"colgroup"`.
 -}
 scope : String -> Attribute msg
 scope =
-    attribute "scope"
+    Vdom.Attr "scope"
 
 
 {-| A short form of a header cell's text, which screen readers can use.
 -}
 abbr : String -> Attribute msg
 abbr =
-    attribute "abbr"
+    Vdom.Attr "abbr"
 
 
 {-| Where a quotation in a `blockquote` or `q`, or a change in a `del` or
@@ -1179,7 +1326,7 @@ abbr =
 -}
 cite : String -> Attribute msg
 cite =
-    attribute "cite"
+    Vdom.Attr "cite"
 
 
 {-| A machine-readable date or time for a `time`, `del` or `ins`, like
@@ -1187,14 +1334,14 @@ cite =
 -}
 datetime : String -> Attribute msg
 datetime =
-    attribute "datetime"
+    Vdom.Attr "datetime"
 
 
 {-| The element's ARIA role, like `"button"`, `"dialog"` or `"tab"`.
 -}
 role : String -> Attribute msg
 role =
-    attribute "role"
+    Vdom.Attr "role"
 
 
 {-| Any `aria-*` attribute: `aria "label" "Close"` sets `aria-label="Close"`.

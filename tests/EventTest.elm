@@ -123,9 +123,9 @@ suite =
                 Event.route (incoming [ 1 ] "click" noPayload)
                     (Element.fragment [ Element.text "a", Html.button [ Events.onClick Clicked ] [] ])
                     |> Expect.equal (Ok Clicked)
-        , test "a root fragment with one child is that child" <|
+        , test "a root fragment's child is inside its wrapper, even when it's the only one" <|
             \_ ->
-                Event.route (incoming [] "click" noPayload)
+                Event.route (incoming [ 0 ] "click" noPayload)
                     (Element.fragment [ Element.none, Html.button [ Events.onClick Clicked ] [] ])
                     |> Expect.equal (Ok Clicked)
         , test "routes to keyed children by their position on screen" <|
@@ -152,7 +152,7 @@ suite =
         , test "onSubmitFields prevents default and asks the page for the fields" <|
             \_ ->
                 Html.form [ Events.onSubmitFields Submitted ] []
-                    |> Jorn.Patch.encodeHtml
+                    |> Jorn.Patch.encodeElement
                     |> Encode.encode 0
                     |> Expect.equal """{"tag":"form","events":{"submit":{"preventDefault":true,"include":["formFields"]}}}"""
         , test "an advanced handler answers with its message and what to prevent" <|
@@ -179,7 +179,7 @@ suite =
         , test "an advanced handler tells the page to ask, and options still apply" <|
             \_ ->
                 Html.input [ Events.include [ "key" ] (Events.preventDefault (Events.advanced "keydown" (Decode.map (\k -> { message = Typed k, preventDefault = False, stopPropagation = False }) Events.key))) ]
-                    |> Jorn.Patch.encodeHtml
+                    |> Jorn.Patch.encodeElement
                     |> Encode.encode 0
                     |> Expect.equal """{"tag":"input","events":{"keydown":{"preventDefault":true,"include":["key"],"advanced":true}}}"""
         , test "options wrap a handler of your own, and the result goes in an element's list" <|
@@ -194,7 +194,7 @@ suite =
                       else
                         Attribute.none
                     ]
-                    |> Jorn.Patch.encodeHtml
+                    |> Jorn.Patch.encodeElement
                     |> Encode.encode 0
                     |> Expect.equal
                         ("{\"tag\":\"input\",\"attrs\":{\"id\":\"name\"},\"events\":{"

@@ -51,6 +51,7 @@ import Jorn.Internal.Vdom as Vdom
 import Jorn.Patch
 import Json.Decode as Decode
 import Json.Encode as Encode exposing (Value)
+import Task
 
 
 type alias Ports msg =
@@ -84,6 +85,7 @@ type alias Live model msg =
     , provided : Dict String Value
     , subscribed : Dict String (Decode.Decoder msg)
     , outbox : List Value
+    , handled : Int
     }
 
 
@@ -104,6 +106,16 @@ has moved past are let go as soon as an event says so.
 maxViews : Int
 maxViews =
     32
+
+
+{-| How many calls can wait for an answer at once. Making one more gives up
+on the oldest, which gets `Failed` as its answer, so a page that never
+answers can't make a session keep calls without end. The server has the same
+limit on the calls a page may answer.
+-}
+maxCalls : Int
+maxCalls =
+    1024
 
 
 type Message msg
@@ -202,6 +214,7 @@ begin config url keep ( model, Effect.Effect items ) =
             , provided = Dict.empty
             , subscribed = Dict.empty
             , outbox = []
+            , handled = 0
             }
 
         -- The contexts `init` provides and subscribes to go with the first
@@ -271,7 +284,7 @@ mount config painted live =
 mountMessage : Config flags model msg -> Bool -> Live model msg -> ( Live model msg, Value )
 mountMessage config painted live =
     numbered
-        (( "mount", Jorn.Patch.encodeHtml live.screen )
+        (( "mount", Jorn.Patch.encodeElement live.screen )
             :: List.filterMap identity
                 [ ifTrue painted ( "painted", Encode.bool True )
                 , Maybe.map (\_ -> ( "routing", Encode.bool True )) config.routing
@@ -343,6 +356,29 @@ ifTrue yes value =
 
 step : Config flags model msg -> Message msg -> State model msg -> ( State model msg, Cmd (Message msg) )
 step config message state =
+    if pinged message then
+        ( state, send config "pong" (Encode.bool True) )
+
+    else
+        stepWith config message state
+
+
+{-| The server asks this after a session's program threw, in any state: a
+throw while Elm ran a command leaves the Elm runtime that every session
+shares stuck, and then nothing answers.
+-}
+pinged : Message msg -> Bool
+pinged message =
+    case message of
+        FromClient value ->
+            Decode.decodeValue (Decode.field "ping" Decode.bool) value == Ok True
+
+        Got _ ->
+            False
+
+
+stepWith : Config flags model msg -> Message msg -> State model msg -> ( State model msg, Cmd (Message msg) )
+stepWith config message state =
     case state of
         Stopped ->
             ( state, Cmd.none )
@@ -431,18 +467,22 @@ unreadable url =
 receive : Config flags model msg -> Incoming -> Live model msg -> ( Live model msg, Cmd (Message msg) )
 receive config kind live =
     case kind of
-        Event event seen ->
-            case viewSeen seen live of
-                Just ( screen, pruned ) ->
-                    case Events.route event screen of
-                        Ok msg ->
-                            updateWith config msg pruned
+        Event event seen field ->
+            let
+                ( routed, cmd ) =
+                    case viewSeen seen live of
+                        Just ( screen, pruned ) ->
+                            case Events.route event screen of
+                                Ok msg ->
+                                    updateWith config msg pruned
 
-                        Err problem ->
-                            ( say "error" (Encode.string (Events.errorToString problem)) pruned, Cmd.none )
+                                Err problem ->
+                                    ( say "error" (Encode.string (Events.errorToString problem)) pruned, Cmd.none )
 
-                Nothing ->
-                    ( say "error" (Encode.string (gone event)) live, Cmd.none )
+                        Nothing ->
+                            ( say "error" (Encode.string (gone event)) live, Cmd.none )
+            in
+            ( fieldEvent field routed, cmd )
 
         Decide event seen reply ->
             case Maybe.map Tuple.first (viewSeen seen live) |> Maybe.map (Events.decide event) of
@@ -773,7 +813,7 @@ else happens: the event itself follows as an ordinary `Event`.
 
 -}
 type Incoming
-    = Event Events.Incoming (Maybe Int)
+    = Event Events.Incoming (Maybe Int) Int
     | Decide Events.Incoming (Maybe Int) Value
     | Frame
     | Painted
@@ -799,7 +839,7 @@ type Incoming
 incoming : Decode.Decoder Incoming
 incoming =
     Decode.oneOf
-        [ Decode.map2 Event (Decode.field "event" Events.decoder) seenField
+        [ Decode.map3 Event (Decode.field "event" Events.decoder) seenField (Decode.oneOf [ Decode.field "field" Decode.int, Decode.succeed 0 ])
         , Decode.map3 Decide (Decode.field "decide" Events.decoder) seenField (Decode.field "reply" Decode.value)
         , Decode.field "frame" (Decode.succeed Frame)
         , Decode.field "painted" (Decode.succeed Painted)
@@ -896,13 +936,36 @@ perform config (Effect.Effect items) live =
                                         , ( "name", Encode.string name )
                                         , ( "payload", payload )
                                         ]
+
+                                stale =
+                                    number - maxCalls
+
+                                ( calls, givenUp ) =
+                                    case Dict.get stale acc.calls of
+                                        Just pending ->
+                                            ( Dict.remove stale acc.calls
+                                            , [ Task.perform Got
+                                                    (Task.succeed
+                                                        (pending.answer
+                                                            (Encode.object
+                                                                [ ( "call", Encode.int stale )
+                                                                , ( "error", Encode.string ("no answer came before " ++ String.fromInt maxCalls ++ " more calls") )
+                                                                ]
+                                                            )
+                                                        )
+                                                    )
+                                              ]
+                                            )
+
+                                        Nothing ->
+                                            ( acc.calls, [] )
                             in
                             ( { acc
                                 | instructions = instruction :: acc.instructions
                                 , callCount = number
-                                , calls = Dict.insert number { answer = toMsg, instruction = instruction, sentIn = 0 } acc.calls
+                                , calls = Dict.insert number { answer = toMsg, instruction = instruction, sentIn = 0 } calls
                               }
-                            , cs
+                            , givenUp ++ cs
                             , True
                             )
 
@@ -954,6 +1017,19 @@ perform config (Effect.Effect items) live =
 context : String -> String -> List ( String, Value ) -> Value
 context kind key fields =
     Encode.object (( "effect", Encode.string kind ) :: ( "key", Encode.string key ) :: fields)
+
+
+{-| The page numbers the events from form fields. After the next render, it
+hears the number of the last one `update` has seen, whatever became of it, and
+puts back a field whose change `update` turned down.
+-}
+fieldEvent : Int -> Live model msg -> Live model msg
+fieldEvent field live =
+    if field > 0 then
+        requestFrame { live | handled = max field live.handled }
+
+    else
+        live
 
 
 requestFrame : Live model msg -> Live model msg
@@ -1021,12 +1097,20 @@ render config live =
                     True
                     painted
                     |> carried
+
+        -- After the patches, so the page has the view the number goes with.
+        told =
+            if sent.handled > 0 then
+                say "handled" (Encode.int sent.handled) { sent | handled = 0 }
+
+            else
+                sent
     in
     ( if List.isEmpty ready.beforePaint then
-        sent
+        told
 
       else
-        requestFrame sent
+        requestFrame told
     , beforeCmds
     )
 
@@ -1057,7 +1141,7 @@ replaceNewest seq view views =
                 ( seq, view ) :: older
 
             else
-                ( seq, view ) :: views
+                List.take maxViews (( seq, view ) :: views)
 
         [] ->
             [ ( seq, view ) ]

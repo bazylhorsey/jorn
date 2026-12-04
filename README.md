@@ -4,7 +4,7 @@
 
 Jorn is an attempt to build the web framework that doesn't make you choose. Today every serious option wins on one axis by giving up another. Jorn's bet is that with the right language, you can have all of them at once.
 
-> **Status: 1.0.** Jorn has the feature set it set out to have: every HTML, SVG and MathML element and attribute, keyed lists, fragments, memoized subtrees, effects, an app runtime with URL routing, server-side rendering and hydration, static site builds, a dev server, and tests that query views and simulate apps without a browser. Apps run in the browser, as static sites, or on a Node server that streams them to the page over websockets, server-sent events or polling, reconnects, catches up, and lets `update` call your server code. Components package an app as a custom element any page or framework can use. All of it is a pure Elm virtual DOM with a tested wire protocol and patcher. The rest of this page describes where it's going. See the [roadmap](ROADMAP.md).
+> **Status: 1.0.** Jorn has the feature set it set out to have: every HTML, SVG and MathML element and attribute, keyed lists, fragments, memoized subtrees, effects, an app runtime with URL routing, server-side rendering and hydration, static site builds, a dev server, and tests that query views and simulate apps without a browser. Apps run in the browser, as static sites, or on a server, in Node, Deno or Bun, that streams them to the page over websockets, server-sent events or polling, reconnects, catches up, and lets `update` call your server code. Components package an app as a custom element any page or framework can use. All of it is a pure Elm virtual DOM with a tested wire protocol and patcher. The rest of this page describes where it's going. See the [roadmap](https://github.com/bazylhorsey/jorn/blob/main/ROADMAP.md).
 
 ## What it looks like
 
@@ -52,7 +52,7 @@ start(Elm.Main, document.getElementById("app"));
 
 Each click runs `update`, diffs the new view against the old one in Elm, and sends the page one patch: set the button's text.
 
-The same program runs on a Node server without changes. `attach` from [Jorn's server runtime](server) runs one instance of it for each page, and `stream` shows it in the page over a websocket, or server-sent events or polling where websockets can't go:
+The same program runs on a server without changes, in Node, Deno or Bun. `attach` from [Jorn's server runtime](https://github.com/bazylhorsey/jorn/tree/main/server) runs one instance of it for each page, and `stream` shows it in the page over a websocket, or server-sent events or polling where websockets can't go:
 
 ```js
 attach(server, { path: "/app", program: Elm.Main });
@@ -62,7 +62,7 @@ attach(server, { path: "/app", program: Elm.Main });
 stream(document.getElementById("app"), "/app");
 ```
 
-[server/README.md](server/README.md) covers the rest: flags, security, reconnects and limits, and what changes when commands run on the server.
+[server/README.md](https://github.com/bazylhorsey/jorn/blob/main/server/README.md) covers the rest: flags, security, reconnects and limits, and what changes when commands run on the server.
 
 | Module | What it does |
 |---|---|
@@ -73,11 +73,11 @@ stream(document.getElementById("app"), "/app");
 | `Jorn.ServerComponent` | Put a server component anywhere in a page, as an element. |
 | `Jorn.Static` | Describe a static site in Elm: pages from your views, and the files that go with them. |
 | `Jorn.Dev.Query`, `Jorn.Dev.Simulate` | Test views and apps with `elm-test`: find elements, then click, type and submit, without a browser. |
-| [`jorn.js`](client) | The browser side: apply patches to the DOM and report events back. No dependencies. |
-| [`jorn/server`](server) | The server side: run a program on Node, one session per page, over a websocket, server-sent events or polling. |
-| [`jorn`](cli) | `jorn build`: write a `Jorn.Static` site to a folder that any static host serves. `jorn dev`: serve it while you work, rebuilt and reloaded on every change. |
+| [`jorn.js`](https://github.com/bazylhorsey/jorn/tree/main/client) | The browser side: apply patches to the DOM and report events back. No dependencies. |
+| [`jorn/server`](https://github.com/bazylhorsey/jorn/tree/main/server) | The server side: run a program on Node, Deno or Bun, one session per page, over a websocket, server-sent events or polling. |
+| [`jorn`](https://github.com/bazylhorsey/jorn/tree/main/cli) | `jorn build`: write a `Jorn.Static` site to a folder that any static host serves. `jorn dev`: serve it while you work, rebuilt and reloaded on every change. |
 
-[examples/todos](examples/todos) is a complete app, written the way Jorn apps are meant to be. Underneath, the page and the program only exchange JSON: events go in, and only what changed comes back out. A click and a keystroke look like this:
+[examples/todos](https://github.com/bazylhorsey/jorn/tree/main/examples/todos) is a complete app, written the way Jorn apps are meant to be. Underneath, the page and the program only exchange JSON: events go in, and only what changed comes back out. A click and a keystroke look like this:
 
 ```
 page -> app {"path":[4],"name":"click","event":{}}
@@ -89,7 +89,7 @@ app -> page {"patches":[{"op":"set-text","path":[0,0],"text":"Hello, Jorn"},{"op
 
 That's what lets the same program run on a server, with a websocket in between.
 
-The wire format is specified in [PROTOCOL.md](PROTOCOL.md).
+The wire format is specified in [PROTOCOL.md](https://github.com/bazylhorsey/jorn/blob/main/PROTOCOL.md).
 
 ### Using it
 
@@ -102,13 +102,15 @@ elm install elm/json
 
 URL routing with `Jorn.Navigation` also needs `elm/url`.
 
-The JavaScript side comes with each [release](https://github.com/bazylhorsey/jorn/releases). `jorn.js` is the script for the page, with its types in `jorn.d.ts`. `jorn-1.0.0.tgz` is a package with that script as `jorn/client`, the server runtime as `jorn/server`, and the `jorn` command, for Node 22.18 or newer:
+The JavaScript side comes with each [release](https://github.com/bazylhorsey/jorn/releases). `jorn.js` is the script for the page, with its types in `jorn.d.ts`. `jorn-1.0.0.tgz` is a package with that script as `jorn/client`, the server runtime as `jorn/server`, and the `jorn` command, for Node 22.18 or newer, Deno and Bun:
 
 ```
 npm install https://github.com/bazylhorsey/jorn/releases/download/1.0.0/jorn-1.0.0.tgz
 ```
 
-It's written in TypeScript that only adds types, so Node runs it from a clone as it is: `node path/to/jorn/cli/jorn.ts build`, after an `npm install` at the clone's root for server mode. [examples/todos](examples/todos) shows the wiring, and `examples/serve.ts` runs it both ways. To build an app as a static site, see [cli/README.md](cli/README.md) and [examples/site](examples/site). To test views and apps with `Jorn.Dev.Query` and `Jorn.Dev.Simulate`, add `elm-explorations/test` to your `test-dependencies` and run `elm-test` as usual.
+Bun installs it with `bun add` and the same address. Deno runs it once npm has installed it, since Deno can't install a package from an address.
+
+It's written in TypeScript that only adds types, so Node, Deno and Bun run it from a clone as it is: `node path/to/jorn/cli/jorn.ts build`, after an `npm install` at the clone's root for server mode. [examples/todos](https://github.com/bazylhorsey/jorn/tree/main/examples/todos) shows the wiring, and `examples/serve.ts` runs it both ways. To build an app as a static site, see [cli/README.md](https://github.com/bazylhorsey/jorn/blob/main/cli/README.md) and [examples/site](https://github.com/bazylhorsey/jorn/tree/main/examples/site). To test views and apps with `Jorn.Dev.Query` and `Jorn.Dev.Simulate`, add `elm-explorations/test` to your `test-dependencies` and run `elm-test` as usual.
 
 ## When to use it
 
@@ -120,8 +122,8 @@ As of 1.0, Jorn's strength is running an app on a server, or keeping that choice
 - **Logic that has to stay private.** Pricing rules, exam answers or licensed features never leave the server. The page sees only what they render.
 - **Live status pages.** Each session fetches from your backends with `elm/http` and sends the page only what changed.
 - **Apps that may move between the browser and the server.** In client mode the program runs in the page, and moving it to a server later changes how it's started, not the program. A client-mode app can also put server components in its view, so one page can mix both.
-- **Live multi-user apps**, like chat. Server code reaches every open session through the program's own ports, so what one person does can reach everyone. [examples/chat](examples/chat) is a chat room with a few lines of server code.
-- **Content sites with interactive parts**, like blogs, docs and portfolios. `jorn build` writes a whole HTML page for every route, for search engines and the first paint, and the app adopts that HTML in the browser instead of rebuilding it. `--minify` shrinks the scripts, a stylesheet that imports Tailwind CSS is built with its CLI, and `jorn dev` rebuilds and reloads the page as you work. [examples/site](examples/site) is a small blog built that way.
+- **Live multi-user apps**, like chat. Server code reaches every open session through the program's own ports, so what one person does can reach everyone. [examples/chat](https://github.com/bazylhorsey/jorn/tree/main/examples/chat) is a chat room with a few lines of server code.
+- **Content sites with interactive parts**, like blogs, docs and portfolios. `jorn build` writes a whole HTML page for every route, for search engines and the first paint, and the app adopts that HTML in the browser instead of rebuilding it. `--minify` shrinks the scripts, a stylesheet that imports Tailwind CSS is built with its CLI, and `jorn dev` rebuilds and reloads the page as you work. [examples/site](https://github.com/bazylhorsey/jorn/tree/main/examples/site) is a small blog built that way.
 
 It's not a good choice, yet or at all, for:
 
@@ -129,9 +131,9 @@ It's not a good choice, yet or at all, for:
 - **Debugging with Elm's time-travel debugger.** It only works with `Browser` programs, and Jorn's aren't.
 - **Offline-first apps, or users on slow or flaky connections.** In server mode, every click is a round trip.
 
-**On a server, a few things change.** Commands use the server's clock, time zone and network, so `Time.here` gives the server's zone and HTTP URLs must be absolute. `Browser.Dom`, `Browser.Events` and `elm/file` need a page: `Browser.Events` subscriptions never fire there, and `Browser.Dom` and `elm/file` stop the Node process. Jorn's own effects do those jobs from the page: `Effect.focus`, `Effect.scrollIntoView`, and `Effect.call` for anything else. [server/README.md](server/README.md#commands-on-the-server) has the whole list.
+**On a server, a few things change.** Commands use the server's clock, time zone and network, so `Time.here` gives the server's zone and HTTP URLs must be absolute. `Browser.Dom`, `Browser.Events` and `elm/file` need a page: `Browser.Events` subscriptions never fire there, and `Browser.Dom` and `elm/file` stop the server's process. Jorn's own effects do those jobs from the page: `Effect.focus`, `Effect.scrollIntoView`, and `Effect.call` for anything else. [server/README.md](https://github.com/bazylhorsey/jorn/blob/main/server/README.md#commands-on-the-server) has the whole list.
 
-After 1.0, Jorn widens this (see the [roadmap](#roadmap)): generated encoders for apps in the browser that talk to a server, sessions that survive a deploy, typed SQL, and Bun and Deno.
+After 1.0, Jorn widens this (see the [roadmap](#roadmap)): generated encoders for apps in the browser that talk to a server, sessions that survive a deploy, and typed SQL.
 
 ## The problem, in plain terms
 
@@ -169,9 +171,9 @@ Elm's syntax and guarantees are also, frankly, a joy. That matters: a framework 
 
 ## "Isn't Elm dead?"
 
-No. Elm went quiet for years after 0.19.1 in 2019, but Elm 0.19.2 shipped in July 2026 with faster builds, and Evan Czaplicki has laid out a path to Elm 1.0 as a series of small, non-breaking releases. Server-side Elm is a stated goal of the language.
+No. Elm went quiet for years after 0.19.1 in 2019, but Elm 0.19.2 shipped in July 2026 with faster builds, 0.19.3 followed in October, and Evan Czaplicki has laid out a path to Elm 1.0 as a series of small, non-breaking releases. Server-side Elm is a stated goal of the language.
 
-Jorn is built to work with that direction, not around it. It needs nothing beyond what the compiler already provides, so it stays compatible as Elm moves toward 1.0. CI builds the package with both 0.19.1 and 0.19.2.
+Jorn is built to work with that direction, not around it. It needs nothing beyond what the compiler already provides, so it stays compatible as Elm moves toward 1.0. CI tests it with both 0.19.1 and 0.19.3.
 
 ## For the Elm community: what this is not
 
@@ -185,7 +187,7 @@ Jorn is built to work with that direction, not around it. It needs nothing beyon
 
 ```mermaid
 flowchart LR
-    subgraph Server["Server (Node)"]
+    subgraph Server["Server (Node, Deno or Bun)"]
         A["Your Elm component<br/>init / update / view"] --> D["Diff<br/>(pure Elm)"]
     end
     D -- "patches (JSON)" --> P["Browser patcher<br/>(small JS)"]
@@ -197,7 +199,7 @@ Your component's `view` produces a tree of plain Elm data. When state changes, J
 
 The important part: **the browser runs the exact same pipeline.** In client mode, the component runs in the browser and sends patches to the same patcher, locally. One rendering path, one protocol, everywhere. That's what makes moving a component between server and client a configuration change.
 
-On the server, a small JavaScript runtime runs each connected user's session as its own instance of your Elm program. After 1.0 it will snapshot session state and migrate it across deploys, and since Elm code doesn't crash at runtime, a lost session can start again from its last snapshot.
+On the server, a small JavaScript runtime runs each connected user's session as its own instance of your Elm program. A session whose program throws stops without taking the others with it. After 1.0 the runtime will snapshot session state, which is plain data, and migrate it across deploys, so a lost session can start again from its last snapshot.
 
 ## Roadmap
 
@@ -210,10 +212,10 @@ On the server, a small JavaScript runtime runs each connected user's session as 
 | v0.3 | The rest of the view layer: memoized subtrees and per-event `preventDefault` | **Done** |
 | v0.4 | URL routing, static site builds, and messaging a running app from JavaScript | **Done** |
 | v0.5 | Static sites: server-side rendering with hydration, minified builds, a dev server that reloads the page, and querying and simulating apps in tests | **Done** |
-| v1.0 | The full feature set: components as custom elements (shadow DOM, slots, forms, lifecycle and contexts), calling server code from `update`, server components over server-sent events and polling, a dev server for apps on a server with Tailwind CSS in builds, the JavaScript written in TypeScript, and the Elm package registry | **Done** |
-| After 1.0 | Generated encoders for types shared by the browser and the server, sessions kept across deploys with typed migrations, typed SQL queries, and Bun and Deno | Future work |
+| v1.0 | The full feature set: components as custom elements (shadow DOM, slots, forms, lifecycle and contexts), calling server code from `update`, server components over server-sent events and polling, the server on Deno and Bun as well as Node, a dev server for apps on a server with Tailwind CSS in builds, the JavaScript written in TypeScript, and the Elm package registry | **Done** |
+| After 1.0 | Generated encoders for types shared by the browser and the server, sessions kept across deploys with typed migrations, and typed SQL queries | Future work |
 
-Server components already need no API layer: `update` runs on the server, and only events and patches cross the network. After 1.0, generated encoders bring the same to apps running in the browser, and typed migrations let a deploy keep every session. Those finish the "no API layer" and "deploys that don't drop anyone" parts of the claim above, once the full feature set is done. Throughout, the aim is for Jorn to be as fast as Elm allows, and [`bench/`](bench/README.md) measures how close it is to elm/html. Feature-by-feature status is in [ROADMAP.md](ROADMAP.md).
+Server components already need no API layer: `update` runs on the server, and only events and patches cross the network. After 1.0, generated encoders bring the same to apps running in the browser, and typed migrations let a deploy keep every session. Those finish the "no API layer" and "deploys that don't drop anyone" parts of the claim above, once the full feature set is done. Throughout, the aim is for Jorn to be as fast as Elm allows, and [`bench/`](https://github.com/bazylhorsey/jorn/blob/main/bench/README.md) measures how close it is to elm/html. Feature-by-feature status is in [ROADMAP.md](https://github.com/bazylhorsey/jorn/blob/main/ROADMAP.md).
 
 ## Standing on shoulders
 
@@ -225,8 +227,8 @@ Jorn exists because of work it borrows from directly.
 
 ## Contributing
 
-Issues and pull requests are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for setup and how the tests pin the wire format.
+Issues and pull requests are welcome. See [CONTRIBUTING.md](https://github.com/bazylhorsey/jorn/blob/main/CONTRIBUTING.md) for setup and how the tests pin the wire format.
 
 ## License
 
-[BSD-3-Clause](LICENSE)
+[BSD-3-Clause](https://github.com/bazylhorsey/jorn/blob/main/LICENSE)

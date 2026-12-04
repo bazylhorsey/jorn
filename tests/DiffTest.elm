@@ -319,10 +319,14 @@ unit =
             \_ ->
                 node Element.none
                     |> Expect.equal (Vdom.NodeText "")
-        , test "a root fragment with one child is that child" <|
+        , test "a root fragment with one child is wrapped too, so a second one is added without replacing it" <|
             \_ ->
-                Jorn.Patch.diff (Html.div [] []) (Element.fragment [ Element.none, Html.div [] [] ])
-                    |> expectPatches []
+                Jorn.Patch.diff (Element.fragment [ Element.none, Html.div [] [] ]) (Element.fragment [ Html.div [] [], Html.p [] [] ])
+                    |> expectPatches [ Append [] [ node (Html.p [] []) ] ]
+        , test "and taken away without replacing the one that stays" <|
+            \_ ->
+                Jorn.Patch.diff (Element.fragment [ Html.div [] [], Html.p [] [] ]) (Element.fragment [ Html.div [] [] ])
+                    |> expectPatches [ Truncate [] 1 ]
         , test "a root fragment with several children gets a layout-free wrapper" <|
             \_ ->
                 node (Element.fragment [ Element.text "a", Element.text "b" ])
@@ -744,17 +748,25 @@ wire =
         , test "golden mount encoding" <|
             \_ ->
                 Html.button [ Attr.disabled True, Events.onClick () ] [ Element.text "go" ]
-                    |> Jorn.Patch.encodeHtml
+                    |> Jorn.Patch.encodeElement
                     |> Encode.encode 0
                     |> Expect.equal
                         """{"tag":"button","attrs":{"disabled":""},"events":{"click":{}},"children":[{"text":"go"}]}"""
         , test "golden SVG encoding: a namespace is there when it isn't HTML's" <|
             \_ ->
                 Element.namespaced "http://www.w3.org/2000/svg" "svg" [ Attr.attribute "viewBox" "0 0 1 1" ] []
-                    |> Jorn.Patch.encodeHtml
+                    |> Jorn.Patch.encodeElement
                     |> Encode.encode 0
                     |> Expect.equal
                         """{"tag":"svg","namespace":"http://www.w3.org/2000/svg","attrs":{"viewBox":"0 0 1 1"}}"""
+        , test "names a browser would refuse never reach the page" <|
+            \_ ->
+                Html.div [ Attr.attribute "@click" "x", Attr.attribute "x y" "z", Attr.id "ok" ]
+                    [ Element.element "1a" [] [], Element.namespaced "http://www.w3.org/2000/svg" "a:b" [] [], Html.b [] [] ]
+                    |> Jorn.Patch.encodeElement
+                    |> Encode.encode 0
+                    |> Expect.equal
+                        """{"tag":"div","attrs":{"id":"ok"},"children":[{"tag":"b"}]}"""
         , test "golden raw HTML encoding" <|
             \_ ->
                 Jorn.Patch.diff
@@ -771,7 +783,7 @@ wire =
         , test "golden debounce and throttle encoding" <|
             \_ ->
                 Html.input [ Events.debounce 300 (Events.onInput identity), Events.throttle 100 (Events.on "scroll" (Decode.succeed "")) ]
-                    |> Jorn.Patch.encodeHtml
+                    |> Jorn.Patch.encodeElement
                     |> Encode.encode 0
                     |> Expect.equal
                         """{"tag":"input","events":{"input":{"include":["target.value"],"debounce":300},"scroll":{"throttle":100}}}"""
@@ -861,7 +873,7 @@ so the same subtree in the same place in both trees is skipped.
 -}
 memoOf : Element msg -> Element msg
 memoOf content =
-    Element.memo [ Jorn.Patch.encodeHtml content ] (\() -> content)
+    Element.memo [ Jorn.Patch.encodeElement content ] (\() -> content)
 
 
 {-| Mostly keyed, from a small alphabet so keys repeat and lists overlap, with

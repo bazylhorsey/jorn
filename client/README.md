@@ -73,11 +73,13 @@ app.close(); // disconnect and empty the container
 
 A relative address is resolved against the page, and `http` becomes `ws`. `csrfToken` goes to the server's `authorize` check.
 
-If the connection drops, the page reconnects, backing off up to five seconds between tries, and picks up its session where it left off: the server sends what it missed, or the whole view if that's too much. If a patch doesn't fit the page, because something else changed the DOM, the page asks for the whole view. Clicks and other events during a disconnect are lost, but anything typed stays in its field. If the page has to start a new session, for example because the server restarted, it sends its flags again. Pass `flags` as a function to send what's current rather than what was there when the page loaded. Style the waiting state with the container's `data-jorn-connection` attribute, which is `connecting`, `open`, `reconnecting` or `closed`:
+If the connection drops, or doesn't open within two heartbeats, the page reconnects, backing off up to five seconds between tries, and picks up its session where it left off: the server sends what it missed, or the whole view if that's too much. A message that goes missing on the way brings the page back the same way. If a patch doesn't fit the page, because something else changed the DOM, the page asks for the whole view, and if that doesn't fit either, it waits for the next one rather than asking again, until it reconnects. Clicks and other events during a disconnect are lost, but anything typed stays in its field. If the page has to start a new session, for example because the server restarted, it sends its flags again. Pass `flags` as a function to send what's current rather than what was there when the page loaded. Style the waiting state with the container's `data-jorn-connection` attribute, which is `connecting`, `open`, `reconnecting` or `closed`:
 
 ```css
 [data-jorn-connection="reconnecting"] { opacity: 0.5; pointer-events: none; }
-``` The page only applies patches and sends events back: `update`, `view` and commands run on the server, and focus, scrolling and `Effect.client` run here.
+```
+
+The page only applies patches and sends events back: `update`, `view` and commands run on the server, and focus, scrolling and `Effect.client` run here.
 
 ## Server components as elements
 
@@ -106,11 +108,11 @@ const jorn = connect(document.getElementById("app"), {
   send: (event) => socket.send(JSON.stringify(event)),
 });
 
-jorn.mount(tree);    // once, with the output of Jorn.Patch.encodeHtml
+jorn.mount(tree);    // once, with the output of Jorn.Patch.encodeElement
 jorn.patch(patches); // after every update, with the output of Jorn.Patch.encode
 ```
 
-`send` receives `{ path, name, event }`, the message the client event decoder reads.
+`send` receives `{ path, name, event }`, the message the client event decoder reads, and for an event from a form field, a number counting up. Once your program has handled that event, and its view since is on the page, call `jorn.handled(number)`, and a field whose change it turned down shows the view's value again.
 
 ## Two modes
 
@@ -124,10 +126,11 @@ jorn.patch(patches); // after every update, with the output of Jorn.Patch.encode
 | `start(program, container, { flags, effects, ports, strict })` | Run a compiled Jorn program in `container`. Returns `{ ports, shutdown() }`, where `ports` are the program's own ports. With `strict: true`, handlers get only the event fields they include, as on a server. |
 | `stream(container, url, { flags, csrfToken, effects, heartbeat, transport })` | Show a program running on a server in `container`, over a websocket, or with `transport: "sse"` or `"polling"` where websockets can't go. Sends the page's address when it connects. Returns `{ close() }`. |
 | `defineServerComponent({ effects })` | Define `<jorn-server-component>`. Only the first call counts. |
-| `connect(container, { send, decide, raw, effects, answer })` | Take over `container`. Its only child is the root of your view from here on, and the first mount adopts what it holds. `effects` maps names to the functions `Effect.client` and `Effect.call` can call, and `answer` gets each call's answer for the program, as `{ call, value }`, `{ call, error }` or `{ call, missing }`. `decide`, for a program in the same page, answers handlers made with `Event.advanced` with `{ preventDefault, stopPropagation }`, before it returns. |
+| `connect(container, { send, decide, raw, effects, answer })` | Take over `container`. The root of your view is its child from here on, and the first mount adopts what it holds. `effects` maps names to the functions `Effect.client` and `Effect.call` can call, and `answer` gets each call's answer for the program, as `{ call, value }`, `{ call, error }` or `{ call, missing }`. `decide`, for a program in the same page, answers handlers made with `Event.advanced` with `{ preventDefault, stopPropagation }`, before it returns. |
 | `.mount(node)` | Render a whole tree. Whatever the container holds, like server-rendered HTML or an earlier mount, is adopted: nodes that fit the view are kept, and the rest is made to match. |
 | `.patch(patches)` | Apply patches strictly in order. Throws on a patch that doesn't fit the page, which means the page and the server have drifted apart. |
-| `.run(instructions)` | Run patcher instructions from `Jorn.Effect` (focus, scroll, custom events, named effects and calls), in order. Call it after the patches they came with. |
+| `.run(instructions)` | Run patcher instructions from `Jorn.Effect` (focus, scroll, custom events, named effects and calls), in order. Call it after the patches they came with. One that throws, or one this page doesn't know, doesn't stop the rest. |
+| `.handled(field)` | The program has handled every field event numbered up to `field`, and its view since is on the page. Fields whose changes it turned down show what the view says again. `start` and `stream` call it for you. |
 | `.nodeAt(path)` | The DOM node at a path, or `null`. |
 | `.unmount()` | Empty the container. |
 
@@ -136,11 +139,14 @@ jorn.patch(patches); // after every update, with the output of Jorn.Patch.encode
 - `preventDefault` and `stopPropagation` are applied synchronously when the event fires, from the options Elm sent ahead of time. A handler made with `Event.advanced` can add to them per event, but only in client mode, where `start` asks the program as the event fires. In server mode the answer would come too late, so only the options apply.
 - `debounce` and `throttle` hold events back in the page, so dropped ones are never sent. An event that isn't held goes after the held ones that fired before it.
 - Paths are worked out when an event fires, so they're correct for whatever is on screen.
+- Paths count only the nodes Jorn put on the page. A node another script adds among them, like a browser extension's or a widget's in an element the view leaves empty, doesn't send an event to the wrong handler, and patches leave it where it is. A whole view clears such nodes out, since it makes the container exactly the view. A node of Jorn's that another script takes away still throws paths off, until the page asks for the whole view.
 - Events the browser fires because of a patch, like the `blur` Chrome sends when a patch removes the focused element, aren't reported. They aren't the user's doing.
 - `value`, `checked` and `selected` attributes are mirrored onto the live properties, so updates still show after a user has typed or clicked. `value` is only written when it changed, so the caret stays put.
 - Updates that arrive late, after the user has typed or clicked further, don't overwrite what's on screen: an update matching a value the user already reported is treated as an echo. Anything else, like clearing a field after a submit, is applied.
-- Nothing it's sent runs JavaScript. It skips `on...` attributes and the `innerHTML` and `outerHTML` properties, empties `javascript:` and `data:text/html` URLs, and creates each `script` element a view adds already marked as started, so it never runs. Those are the rules Elm applies before sending, and [PROTOCOL.md](../PROTOCOL.md#nodes) lists them. Scripts in the page's own HTML run as usual.
+- A change `update` turns down doesn't stay on screen, as with elm/html. A field that takes only digits goes back when someone types a letter, a box the model won't tick is unticked, and a radio button it won't choose gives way to the one before. That happens once the program says it has handled the field's events, so typing ahead of a slow server isn't undone.
+- What the page can't apply never reaches Elm. A property the element won't take, like a read-only one, is skipped with a warning. A client effect or a context subscriber that throws is reported like any uncaught exception, and the instructions after it still run. A patch that doesn't fit what's on screen makes the page ask the program for the whole view, in either mode, and skip patches until it comes. If the whole view doesn't fit either, the page waits for the next one rather than asking again. Elm keeps one work queue for every program compiled into the same file, and an exception thrown back into it would stop them all.
+- Nothing it's sent runs JavaScript, apart from the document in an `iframe`'s `srcdoc`, as with elm/html: give that frame `sandbox` when the HTML comes from outside. It skips `on...` attributes and the `innerHTML` and `outerHTML` properties, empties `javascript:` and `data:text/html` URLs, won't load one for `Navigation.load`, and creates each `script` element a view adds already marked as started, so it never runs. Those are the rules Elm applies before sending, and [PROTOCOL.md](../PROTOCOL.md#nodes) lists them. Scripts in the page's own HTML run as usual.
 
 ## Tests
 
-`test/run.ts` runs in jsdom: unit tests for live form state and events, then thousands of random view sequences generated in Elm, checking the DOM after every patch and routing every event back through the event router. `test/runtime.ts` runs a small app through `Jorn.application` and `start`. `test/routing.ts` clicks every kind of link in an app with URL routing and runs every navigation effect, in the page or, with `server`, on a server. See [CONTRIBUTING.md](../CONTRIBUTING.md) for how to run them.
+`test/run.ts` runs in jsdom: unit tests for live form state and events, then thousands of random view sequences generated in Elm, checking the DOM after every patch and routing every event back through the event router. `test/runtime.ts` runs a small app through `Jorn.application` and `start`. `test/routing.ts` clicks every kind of link in an app with URL routing and runs every navigation effect, in the page or, with `server`, on a server. `test/browser.ts` runs components and server components in a real browser, Chromium, Firefox or WebKit, with Playwright. See [CONTRIBUTING.md](../CONTRIBUTING.md) for how to run them.

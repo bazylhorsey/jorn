@@ -23,7 +23,7 @@ import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { copyFile, mkdir, mkdtemp, readdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
-import { stripTypeScriptTypes } from "node:module";
+import * as nodeModule from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Program } from "../client/jorn.ts";
@@ -199,12 +199,20 @@ export async function build({
 export async function patcher(): Promise<string> {
   if (existsSync(patcherScript)) return readFile(patcherScript, "utf8");
   const source = await readFile(patcherSource, "utf8");
+  // Node and Deno take the types out with stripTypeScriptTypes. Bun doesn't
+  // have it, but its transpiler does the same.
+  const strip = (nodeModule as { stripTypeScriptTypes?: (code: string) => string }).stripTypeScriptTypes;
+  if (!strip) {
+    const { Bun } = globalThis as { Bun?: { Transpiler: new (options: { loader: "ts" }) => { transformSync(code: string): string } } };
+    if (!Bun) throw new Error("Jorn: client/jorn.ts needs its types taken out, which takes Node 22.13 or newer, Deno or Bun");
+    return new Bun.Transpiler({ loader: "ts" }).transformSync(source);
+  }
   // Node calls this experimental, and says so the first time it's used.
   // That's meant for code it runs, and this only writes a file.
   const { emitWarning } = process;
   process.emitWarning = () => {};
   try {
-    return stripTypeScriptTypes(source);
+    return strip(source);
   } finally {
     process.emitWarning = emitWarning;
   }

@@ -9,9 +9,10 @@ import { JSDOM } from "jsdom";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import net, { type AddressInfo } from "node:net";
-import { WebSocket } from "ws";
+import { WebSocket, WebSocketServer } from "ws";
 import { stream } from "../../client/jorn.ts";
 import { attach } from "../jorn.ts";
+import { wire } from "./wire.ts";
 
 const require = createRequire(import.meta.url);
 const { Elm } = require("../../client/test/elm/build/runtime.js");
@@ -25,6 +26,16 @@ function check(condition, what, detail = {}) {
 }
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Where the element with this id is in a mounted view, as events give it.
+function pathTo(node, id, path = []) {
+  if (node.attrs?.id === id) return path;
+  for (const [index, child] of (node.children ?? []).entries()) {
+    const found = pathTo(child, id, [...path, index]);
+    if (found) return found;
+  }
+  return null;
+}
 
 async function until(condition, what, detail = () => ({}), ms = 3000) {
   const end = Date.now() + ms;
@@ -51,22 +62,26 @@ const app = attach(server, { ...common, path: "/app" });
 const short = attach(server, { ...common, path: "/short", replay: 1 });
 const brief = attach(server, { ...common, path: "/brief", linger: 50 });
 const limited = attach(server, { ...common, path: "/limited", maxSessions: 1, maxMessagesPerSecond: 50 });
+const paced = attach(server, { ...common, path: "/paced", maxMessagesPerSecond: 10 });
 const patient = attach(server, { ...common, path: "/patient", heartbeat: 60_000 });
 const closing = attach(server, { ...common, path: "/closing" });
 
 // A TCP proxy between the pages and the server. `silence` stops bytes in
 // one or both directions without closing anything, `cut` kills every
-// connection, and `refuse` turns new ones away.
+// connection, `refuse` turns new ones away, and `hold` lets new ones in but
+// passes nothing through them, like a connection the network dropped
+// without a word.
 function proxy() {
   const pairs = new Set<{ page: net.Socket; upstream: net.Socket; up: boolean; down: boolean }>();
   let refusing = false;
+  let holding = false;
   const relay = net.createServer((page) => {
     if (refusing) {
       page.destroy();
       return;
     }
     const upstream = net.connect(port, "127.0.0.1");
-    const pair = { page, upstream, up: true, down: true };
+    const pair = { page, upstream, up: !holding, down: !holding };
     pairs.add(pair);
     page.on("data", (data) => pair.up && upstream.write(data));
     upstream.on("data", (data) => pair.down && page.write(data));
@@ -99,6 +114,9 @@ function proxy() {
     },
     set refusing(value) {
       refusing = value;
+    },
+    set holding(value) {
+      holding = value;
     },
     close: () => new Promise((resolve) => relay.close(resolve)),
   };
@@ -294,32 +312,74 @@ function deferred() {
   await until(() => first.frames.some((frame) => "mount" in frame), "a page joins");
   const session = first.frames.find((frame) => "session" in frame)?.session;
   const seen = Math.max(...first.frames.filter((frame) => "seq" in frame).map((frame) => frame.seq));
-  const pathTo = (node, id, path = []) => {
-    if (node.attrs?.id === id) return path;
-    for (const [index, child] of (node.children ?? []).entries()) {
-      const found = pathTo(child, id, [...path, index]);
-      if (found) return found;
-    }
-    return null;
-  };
   const path = pathTo(first.frames.find((frame) => "mount" in frame).mount, "increment");
   first.ws.terminate();
   await until(() => lines.some((line) => line.includes("lost its page")), "the server notices the page is gone");
 
-  const back = socket();
-  await back.opened;
-  const tcp = (back.ws as unknown as { _socket: { cork(): void; uncork(): void } })._socket;
-  tcp.cork();
-  back.ws.send(JSON.stringify({ join: { protocol: 2, session, seen } }));
-  back.ws.send(JSON.stringify({ event: { path, name: "click", event: {} }, seen }));
-  tcp.uncork();
+  const back = await wire(port, "/app");
+  back.send(JSON.stringify({ join: { protocol: 2, session, seen } }), JSON.stringify({ event: { path, name: "click", event: {} }, seen }));
   await until(
     () => back.frames.some((frame) => JSON.stringify(frame.patches ?? []).includes('"4"')),
     "a click in the same packet as the join reaches the session",
     () => ({ frames: back.frames }),
   );
   check(back.frames[0]?.session === session, "the same session", { frames: back.frames.slice(0, 2) });
-  back.ws.close(1000);
+  back.close();
+}
+
+// ---- A connection that never opens is given up -----------------------------------
+
+{
+  network.holding = true;
+  const p = page("/app");
+  await wait(450);
+  check(p.$("increment") === null && p.status() !== "open", "a connection that passes nothing doesn't open", { status: p.status() });
+  network.holding = false;
+  await until(() => p.$("increment")?.textContent === "3", "the page gives it up after two heartbeats and connects again");
+  check(app.sessions === 1, "in one session", { sessions: app.sessions });
+  p.app.close();
+  await until(() => app.sessions === 0, "which ends when the page closes");
+  p.window.close();
+  network.cut();
+}
+
+// ---- A page that misses a message comes back for it --------------------------------
+
+{
+  // A server that skips a number, as when a message goes missing on the way.
+  const fake = createServer();
+  const sockets = new WebSocketServer({ server: fake });
+  const joins = [];
+  sockets.on("connection", (socket) => {
+    socket.on("message", (data) => {
+      const message = JSON.parse(data.toString());
+      if (!message.join) return;
+      joins.push(message.join);
+      socket.send(JSON.stringify({ session: "kept" }));
+      if (joins.length === 1) {
+        socket.send(JSON.stringify({ seq: 1, mount: { tag: "p", attrs: { id: "said" }, children: [{ text: "one" }] } }));
+        socket.send(JSON.stringify({ seq: 3, patches: [{ op: "set-text", path: [0], text: "three" }], instructions: [] }));
+      } else {
+        socket.send(JSON.stringify({ seq: 2, patches: [{ op: "set-text", path: [0], text: "two" }], instructions: [] }));
+      }
+    });
+  });
+  await new Promise<void>((resolve) => fake.listen(0, "127.0.0.1", resolve));
+  const { window } = new JSDOM("<!doctype html><html><body><div id=app></div></body></html>", {
+    url: `http://127.0.0.1:${(fake.address() as AddressInfo).port}/`,
+  });
+  const warn = console.warn;
+  console.warn = () => {};
+  const gapped = stream(window.document.getElementById("app"), "/", { heartbeat: 100 });
+  await until(() => joins.length === 2, "a page that gets a message past the next one comes back");
+  console.warn = warn;
+  check(joins[1]?.session === "kept" && joins[1]?.seen === 1, "for what came after the last one it applied", { join: joins[1] });
+  await until(() => window.document.getElementById("said")?.textContent === "two", "and applies it");
+  gapped.close();
+  window.close();
+  sockets.close();
+  fake.closeAllConnections();
+  await new Promise((resolve) => fake.close(resolve));
 }
 
 // ---- A page that loses track asks for the whole view -------------------------------
@@ -337,6 +397,40 @@ function deferred() {
   check(warnings.some((line) => line.includes("Asking the server for the whole view")), "and says so", { warnings });
   p.click("increment");
   await until(() => p.$("increment").textContent === "5", "and it keeps working");
+  p.app.close();
+  p.window.close();
+}
+
+// ---- A whole view that doesn't fit isn't asked for again ---------------------------
+
+{
+  const p = page("/app");
+  await until(() => p.$("increment")?.textContent === "3", "mounts");
+  const warnings = [];
+  const errors = [];
+  const { warn, error } = console;
+  console.warn = (line) => warnings.push(String(line));
+  console.error = (line) => errors.push(String(line));
+  try {
+    p.document.createTextNode = () => {
+      throw new p.window.DOMException("refused", "NotSupportedError");
+    };
+    p.$("increment").firstChild.remove();
+    p.click("increment");
+    await until(() => errors.some((line) => line.includes("the page can't show this view")), "the whole view doesn't fit either", () => ({ warnings, errors }));
+    await wait(300);
+    check(warnings.filter((line) => line.includes("Asking the server for the whole view")).length === 1, "the page asks once, not over and over", { warnings });
+    check(errors.length === 1, "and waits", { errors });
+    delete p.document.createTextNode;
+    // A new connection is a new chance.
+    network.cut();
+    await until(() => p.$("increment")?.textContent === "4", "after reconnecting, the page asks again and is whole", () => ({ html: p.container.innerHTML }));
+    p.click("increment");
+    await until(() => p.$("increment").textContent === "5", "and it keeps working");
+  } finally {
+    console.warn = warn;
+    console.error = error;
+  }
   p.app.close();
   p.window.close();
 }
@@ -381,7 +475,64 @@ function closed(socket) {
   await until(() => limited.sessions === 0, "and its session is gone after the page");
 }
 
-await Promise.all([app.close(), short.close(), brief.close(), limited.close(), patient.close()]);
+{
+  // A page's events count toward its limit, but the `painted` messages the
+  // server asks for don't: an app that waits for its paints, like one that
+  // measures what it drew, doesn't use up its page's limit twice as fast.
+  const frames = [];
+  const page = new WebSocket(`ws://127.0.0.1:${port}/paced`);
+  page.on("message", (data) => frames.push(JSON.parse(data.toString())));
+  const ended = closed(page);
+  await new Promise((resolve) => page.on("open", resolve));
+  page.send(JSON.stringify({ join: { protocol: 2, flags: 1 } }));
+  await until(() => frames.some((frame) => "mount" in frame), "a page joins");
+  const path = pathTo(frames.find((frame) => "mount" in frame).mount, "open");
+  const newest = () => Math.max(...frames.filter((frame) => "seq" in frame).map((frame) => frame.seq));
+  // 15 events and the join are within the burst of 20, and with their 15
+  // paints they wouldn't be.
+  let painted = 0;
+  for (let round = 0; round < 15 && page.readyState === page.OPEN; round++) {
+    const from = frames.length;
+    page.send(JSON.stringify({ event: { path, name: "click", event: {} }, seen: newest() }));
+    if (!(await until(() => frames.slice(from).some((frame) => frame.painted === true), "the program asks to hear when its patch is painted"))) break;
+    page.send(JSON.stringify({ painted: true }));
+    painted++;
+  }
+  await wait(50);
+  check(painted === 15 && page.readyState === page.OPEN && paced.sessions === 1, "painted messages the server asked for don't count toward a page's limit", {
+    painted,
+    state: page.readyState,
+    lines: lines.slice(-2),
+  });
+  for (let i = 0; i < 40; i++) page.send(JSON.stringify({ painted: true }));
+  check((await ended) === 1008, "and ones it didn't ask for do");
+  await until(() => paced.sessions === 0, "and the session ends with the page");
+}
+
+{
+  // With no limits set, as by default, nothing a page sends is turned away for
+  // its pace or its size, and its events still work after it.
+  const frames = [];
+  const page = new WebSocket(`ws://127.0.0.1:${port}/app`);
+  page.on("message", (data) => frames.push(JSON.parse(data.toString())));
+  let code = 0;
+  page.on("close", (closedWith) => (code = closedWith));
+  await new Promise((resolve) => page.on("open", resolve));
+  page.send(JSON.stringify({ join: { protocol: 2, flags: 1 } }));
+  await until(() => frames.some((frame) => "mount" in frame), "a page joins a server with no limits set");
+  const path = pathTo(frames.find((frame) => "mount" in frame).mount, "open");
+  const newest = () => Math.max(...frames.filter((frame) => "seq" in frame).map((frame) => frame.seq));
+  for (let i = 0; i < 3000; i++) page.send(JSON.stringify({ painted: true }));
+  page.send(JSON.stringify({ painted: true, padding: "x".repeat(3 << 20) }));
+  const from = frames.length;
+  page.send(JSON.stringify({ event: { path, name: "click", event: {} }, seen: newest() }));
+  await until(() => frames.slice(from).some((frame) => "seq" in frame), "the page's event still gets its patch", () => ({ code }), 10_000);
+  check(page.readyState === page.OPEN && code === 0, "with no limits set, a page may send fast and send big", { code, state: page.readyState });
+  page.close(1000);
+  await until(() => app.sessions === 0, "and it leaves as usual");
+}
+
+await Promise.all([app.close(), short.close(), brief.close(), limited.close(), paced.close(), patient.close()]);
 await network.close();
 await new Promise((resolve) => server.close(resolve));
 

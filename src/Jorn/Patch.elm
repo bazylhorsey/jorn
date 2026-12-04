@@ -1,4 +1,4 @@
-module Jorn.Patch exposing (Patch, diff, encode, encodeHtml)
+module Jorn.Patch exposing (Patch, diff, encode, encodeElement)
 
 {-| Diff two trees into a list of patches, and encode them for the wire.
 
@@ -11,7 +11,7 @@ module Jorn.Patch exposing (Patch, diff, encode, encodeHtml)
 The wire format is specified in
 [PROTOCOL.md](https://github.com/bazylhorsey/jorn/blob/main/PROTOCOL.md).
 
-@docs Patch, diff, encode, encodeHtml
+@docs Patch, diff, encode, encodeElement
 
 -}
 
@@ -50,9 +50,9 @@ encode =
 
 {-| Encode a whole tree, for the initial mount:
 
-    mount (Patch.encodeHtml (view model))
+    mount (Patch.encodeElement (view model))
 
 -}
-encodeHtml : Element msg -> Value
-encodeHtml element =
+encodeElement : Element msg -> Value
+encodeElement element =
     Vdom.encodeNode (Vdom.toNode element)

@@ -336,14 +336,62 @@ unit("patcher instructions run against the page", () => {
   check(warnings.length === 2, "missing ids and unregistered effects warn", { warnings });
   jorn.run([{ effect: "blur", id: "first" }]);
   check(document.activeElement !== first, "blur");
-  let threw = false;
+  // An instruction this page doesn't know, from a newer program, is skipped,
+  // and the ones after it still run.
+  const skipped = [];
+  console.warn = (message) => skipped.push(message);
   try {
     // @ts-expect-error: no such instruction
-    jorn.run([{ effect: "explode" }]);
-  } catch {
-    threw = true;
+    jorn.run([{ effect: "explode" }, { effect: "focus", id: "second" }]);
+  } finally {
+    console.warn = warn;
   }
-  check(threw, "unknown instruction throws");
+  check(JSON.stringify(skipped) === '["Jorn: no effect called \\"explode\\""]', "an unknown instruction warns", { skipped });
+  check(document.activeElement === second, "and the rest still run");
+});
+
+unit("nodes something else adds are left alone, and don't throw paths off", () => {
+  const { container, sent, jorn } = setup();
+  const button = (id) => el("button", { attrs: { id }, events: { click: opts() } }, [text(id)]);
+  jorn.mount(el("div", {}, [button("a"), button("b"), button("c")]));
+  const list = container.firstChild;
+  const click = (id) => container.querySelector(`#${id}`).dispatchEvent(new window.Event("click"));
+  // An extension puts nodes of its own among the buttons, before the view,
+  // and inside a button.
+  const badge = document.createElement("span");
+  badge.id = "badge";
+  list.insertBefore(badge, list.childNodes[1]);
+  container.insertBefore(document.createElement("i"), list);
+  container.querySelector("#b").prepend(document.createElement("img"));
+  click("b");
+  click("c");
+  check(JSON.stringify(sent.map((event) => event.path)) === "[[1],[2]]", "events count only the page's own nodes", { sent });
+  jorn.patch([
+    { op: "set-text", path: [1, 0], text: "B" },
+    { op: "insert", path: [], index: 1, node: button("x") },
+    { op: "move", path: [], from: 3, to: 0 },
+    { op: "remove", path: [], index: 2 },
+    { op: "truncate", path: [], length: 2 },
+    { op: "append", path: [], nodes: [button("d")] },
+  ]);
+  check(
+    container.innerHTML === '<i></i><div><button id="c">c</button><button id="a">a</button><span id="badge"></span><button id="d">d</button></div>',
+    "patches count only the page's own nodes, and leave the others where they are",
+    { html: container.innerHTML },
+  );
+  sent.length = 0;
+  click("d");
+  click("c");
+  check(JSON.stringify(sent.map((event) => event.path)) === "[[2],[0]]", "and so do events after them", { sent });
+  jorn.mount(el("div", {}, [button("c"), button("a"), button("d")]));
+  check(
+    container.innerHTML === '<div><button id="c">c</button><button id="a">a</button><button id="d">d</button></div>',
+    "a whole view clears them out",
+    { html: container.innerHTML },
+  );
+  sent.length = 0;
+  click("d");
+  check(JSON.stringify(sent.map((event) => event.path)) === "[[2]]", "and events still find their way", { sent });
 });
 
 unit("detached elements stay quiet", () => {
@@ -706,6 +754,112 @@ unit("late updates don't undo newer clicks", () => {
     { op: "remove-prop", path: [], name: "checked" },
   ]);
   check(box.checked === true, "a server-side check applies");
+});
+
+unit("a field shows what the view says again once the program has handled its change", () => {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const numbers = [];
+  const jorn = connect(container, { send: (event, field) => numbers.push(field) });
+  const input = opts({ include: ["target.value"] });
+  jorn.mount(
+    el("form", { events: { input } }, [
+      el("input", { attrs: { value: "1" }, events: { input } }),
+      el("input", { attrs: { type: "checkbox" }, props: { checked: false }, events: { change: opts({ include: ["target.checked"] }) } }),
+      el("input", { attrs: { type: "radio", name: "size", checked: "" }, events: { click: opts() } }),
+      el("input", { attrs: { type: "radio", name: "size" }, events: { click: opts() } }),
+      el("input", { attrs: { value: "abc" } }),
+      el("input", {}),
+      el("button", { events: { click: opts() } }),
+    ]),
+  );
+  const [digits, box, small, large, short, free, button] = container.firstChild.children;
+  const type = (field, value) => {
+    field.value = value;
+    field.dispatchEvent(new window.Event("input", { bubbles: true }));
+  };
+
+  // The input event goes to the field's handler and then its form's.
+  type(digits, "1a");
+  check(JSON.stringify(numbers) === "[1,2]", "each event from a field is numbered", { numbers });
+  jorn.handled(1);
+  check(digits.value === "1a", "a field keeps what the user typed while an event of its own is on its way", { value: digits.value });
+  jorn.handled(2);
+  check(digits.value === "1", "then shows what the view says, when the program turned the change down", { value: digits.value });
+
+  // Typing ahead of the program isn't undone.
+  type(digits, "12");
+  const accepted = numbers.at(-1);
+  type(digits, "12a");
+  jorn.patch([{ op: "set-attr", path: [0], name: "value", value: "12" }]);
+  jorn.handled(accepted);
+  check(digits.value === "12a", "nor is newer typing", { value: digits.value });
+  jorn.handled(numbers.at(-1));
+  check(digits.value === "12", "until the program has handled that too", { value: digits.value });
+  type(digits, "123");
+  jorn.patch([{ op: "set-attr", path: [0], name: "value", value: "123" }]);
+  jorn.handled(numbers.at(-1));
+  check(digits.value === "123", "a change the program took stays", { value: digits.value });
+
+  box.checked = true;
+  box.dispatchEvent(new window.Event("change", { bubbles: true }));
+  jorn.handled(numbers.at(-1));
+  check(box.checked === false, "a box the program wouldn't tick is unticked again");
+
+  large.click();
+  check(large.checked && !small.checked, "choosing a radio button unchecks the other");
+  jorn.handled(numbers.at(-1));
+  check(small.checked && !large.checked, "and when the program turns it down, the whole group is put back", { small: small.checked, large: large.checked });
+
+  type(short, "abcd");
+  check(numbers.at(-1) > accepted, "a field whose form handles its events is numbered");
+  jorn.handled(numbers.at(-1));
+  check(short.value === "abc", "and put back", { value: short.value });
+
+  type(free, "anything");
+  jorn.handled(numbers.at(-1));
+  check(free.value === "anything", "a field the view doesn't set is left alone", { value: free.value });
+
+  jorn.patch([
+    {
+      op: "append",
+      path: [],
+      nodes: [
+        el("select", { events: { change: opts() } }, [
+          el("option", { attrs: { value: "a", selected: "" } }),
+          el("option", { attrs: { value: "b" }, props: { selected: false } }),
+        ]),
+      ],
+    },
+  ]);
+  const select = container.firstChild.lastChild;
+  select.value = "b";
+  select.dispatchEvent(new window.Event("change", { bubbles: true }));
+  jorn.handled(numbers.at(-1));
+  check(select.value === "a", "an option the program wouldn't choose gives way to the one it says is selected", { value: select.value });
+
+  const before = numbers.length;
+  button.click();
+  check(numbers.length === before + 1 && numbers.at(-1) === undefined, "an event from anything else isn't numbered", { numbers: numbers.slice(before) });
+  jorn.handled(1000);
+  check(digits.value === "123" && short.value === "abc", "and a number past every field's changes nothing");
+  container.remove();
+});
+
+unit("a server-rendered textarea is put back too", () => {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  container.innerHTML = "<textarea>abc</textarea>";
+  const textarea = container.firstChild;
+  const numbers = [];
+  const jorn = connect(container, { send: (event, field) => numbers.push(field) });
+  jorn.mount(el("textarea", { attrs: { value: "abc" }, events: { input: opts({ include: ["target.value"] }) } }));
+  check(container.firstChild === textarea, "adopted");
+  textarea.value = "abcd";
+  textarea.dispatchEvent(new window.Event("input"));
+  jorn.handled(numbers.at(-1));
+  check(textarea.value === "abc", "a change the program turned down goes", { value: textarea.value });
+  container.remove();
 });
 
 // Debounce and throttle run on real timers, so these wait.

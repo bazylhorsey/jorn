@@ -59,7 +59,8 @@ const backend = createServer((request, response) => {
   request.on("end", () => {
     response.setHeader("set-cookie", ["a=1", "b=2"]);
     response.writeHead(201, { "content-type": "application/json" });
-    response.end(JSON.stringify({ method: request.method, url: request.url, host: request.headers.host, body }));
+    const { host, origin } = request.headers;
+    response.end(JSON.stringify({ method: request.method, url: request.url, host, forwarded: request.headers["x-forwarded-host"], origin, body }));
   });
 });
 const sockets = new WebSocketServer({ noServer: true });
@@ -68,7 +69,9 @@ backend.on("upgrade", (request, socket, head) => {
     socket.end("HTTP/1.1 403 Forbidden\r\n\r\n");
     return;
   }
-  sockets.handleUpgrade(request, socket, head, (ws) => ws.on("message", (data) => ws.send(`echo ${data} from ${request.headers.host}`)));
+  sockets.handleUpgrade(request, socket, head, (ws) =>
+    ws.on("message", (data) => ws.send(`echo ${data} from ${request.headers.origin} to ${request.headers.host} for ${request.headers["x-forwarded-host"]}`)),
+  );
 });
 await new Promise<void>((resolve) => backend.listen(0, "127.0.0.1", resolve));
 const backendUrl = `http://127.0.0.1:${(backend.address() as AddressInfo).port}`;
@@ -85,9 +88,9 @@ const server = await dev({
 const base = new URL(server.url);
 
 // A raw request, so paths like /..%2f reach the server as they are.
-function get(path: string, method = "GET", body?: string): Promise<{ status: number; headers: IncomingHttpHeaders; body: string }> {
+function get(path: string, method = "GET", body?: string, headers: Record<string, string> = {}): Promise<{ status: number; headers: IncomingHttpHeaders; body: string }> {
   return new Promise((resolve, reject) => {
-    const req = request({ host: base.hostname, port: base.port, path, method }, (response) => {
+    const req = request({ host: base.hostname, port: base.port, path, method, headers }, (response) => {
       let body = "";
       response.setEncoding("utf8");
       response.on("data", (chunk) => (body += chunk));
@@ -127,7 +130,12 @@ check((await get("/", "HEAD")).body === "", "HEAD sends no body");
 const api = await get("/api/posts?page=2");
 const seen = JSON.parse(api.body || "{}");
 check(api.status === 201 && seen.url === "/api/posts?page=2", "a request under a proxy's path goes to its server, with the query", { status: api.status, seen });
-check(seen.host === base.host, "keeping this server's Host, so the other server's origin checks pass", { seen, host: base.host });
+const backendHost = new URL(backendUrl).host;
+check(seen.host === backendHost && seen.forwarded === base.host, "with its own Host, and this server's as X-Forwarded-Host", { seen, host: base.host });
+const fromPage = JSON.parse((await get("/api/posts", "POST", "", { origin: `http://${base.host}` })).body || "{}");
+check(fromPage.origin === backendUrl, "a page of this server's comes from the other's origin, so its origin checks pass", { fromPage });
+const fromElsewhere = JSON.parse((await get("/api/posts", "POST", "", { origin: "https://elsewhere.example" })).body || "{}");
+check(fromElsewhere.origin === "https://elsewhere.example", "and a page from elsewhere still comes from there", { fromElsewhere });
 check(JSON.stringify(api.headers["set-cookie"]) === '["a=1","b=2"]', "and its answer comes back with every header", { headers: api.headers });
 check(!api.body.includes("EventSource"), "without the reload script");
 const posted = JSON.parse((await get("/api/posts", "POST", "hello")).body || "{}");
@@ -149,9 +157,9 @@ events.leave();
 for (let tries = 0; tries < 200 && !eventsClosed; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
 check(eventsClosed, "and when the page lets go of it, the other server hears so");
 
-function socketTo(path: string): Promise<string> {
+function socketTo(path: string, options = {}): Promise<string> {
   return new Promise((resolve) => {
-    const ws = new WebSocket(`ws://${base.host}${path}`);
+    const ws = new WebSocket(`ws://${base.host}${path}`, { origin: `http://${base.host}`, ...options });
     ws.on("open", () => ws.send("hi"));
     ws.on("message", (data) => {
       resolve(String(data));
@@ -161,9 +169,22 @@ function socketTo(path: string): Promise<string> {
     ws.on("error", (error) => resolve(`error ${error.message}`));
   });
 }
-check((await socketTo("/api/socket")) === `echo hi from ${base.host}`, "a websocket under the path goes through, both ways");
+check((await socketTo("/api/socket")) === `echo hi from ${backendUrl} to ${backendHost} for ${base.host}`, "a websocket under the path goes through, both ways, as the other server's own", {
+  got: await socketTo("/api/socket"),
+});
 check((await socketTo("/api/refused")) === "refused 403", "one the other server refuses is refused");
 check((await socketTo("/elsewhere")).startsWith("error"), "and one under no proxy's path is dropped");
+
+// ---- Names it answers to ------------------------------------------------------
+
+for (const name of ["localhost", "app.localhost", "127.0.0.1", "[::1]"]) {
+  const answer = await get("/", "GET", undefined, { host: `${name}:${base.port}` });
+  check(answer.status === 200, `it answers to ${name}`, { status: answer.status });
+}
+const rebound = await get("/", "GET", undefined, { host: `rebound.example:${base.port}` });
+check(rebound.status === 403 && rebound.body.includes("--host rebound.example"), "but not to a name a site elsewhere could point here, and says how to allow one", { rebound });
+check((await get("/api/posts", "GET", undefined, { host: "rebound.example" })).status === 403, "even through the proxy");
+check((await socketTo("/api/socket", { headers: { host: "rebound.example" } })) === "refused 403", "or for a websocket");
 
 // Listen for reloads the way a page does.
 const reloads = [];

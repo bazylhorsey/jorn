@@ -5,11 +5,11 @@
 // without disconnecting it. And server components over server-sent events and
 // polling, with the browser's own fetch.
 //
-// Usage: node client/test/browser.ts
+// Usage: node client/test/browser.ts [chromium | firefox | webkit]
 // Build first: cd client/test/elm && elm make src/ComponentSpec.elm src/ThemeSpec.elm src/PlainSpec.elm src/PrerenderSpec.elm --output=build/components.js
 // and elm make src/RuntimeSpec.elm --output=build/runtime.js
-// Needs Playwright with Chromium: npm install --no-save playwright, then
-// npx playwright install chromium.
+// Needs Playwright with that browser, Chromium by default: npm install
+// --no-save playwright, then npx playwright install chromium.
 
 import { readFile } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -18,12 +18,18 @@ import type { AddressInfo } from "node:net";
 import { patcher } from "../../cli/build.ts";
 import { attach, render } from "../../server/jorn.ts";
 
+const engines = { chromium: "Chromium", firefox: "Firefox", webkit: "WebKit" };
+const engine = process.argv[2] ?? "chromium";
+if (!Object.hasOwn(engines, engine)) {
+  console.error(`Usage: node browser.ts [${Object.keys(engines).join(" | ")}]`);
+  process.exit(1);
+}
 const require = createRequire(import.meta.url);
 let playwright;
 try {
   playwright = require("playwright");
 } catch {
-  console.error("The browser tests need Playwright: npm install --no-save playwright && npx playwright install chromium");
+  console.error(`The browser tests need Playwright: npm install --no-save playwright && npx playwright install ${engine}`);
   process.exit(1);
 }
 const { Elm } = require("./elm/build/components.js");
@@ -52,6 +58,16 @@ const files = {
   "/jorn.js": { type: "text/javascript", body: await patcher() },
   "/components.js": { type: "text/javascript", body: await readFile(new URL("./elm/build/components.js", import.meta.url), "utf8") },
   "/style.css": { type: "text/css", body: "button { color: rgb(1, 2, 3); }" },
+  "/runtime.js": { type: "text/javascript", body: await readFile(new URL("./elm/build/runtime.js", import.meta.url), "utf8") },
+  "/runtime": {
+    type: "text/html",
+    body: `<!doctype html><html><body><div id="app"></div>
+      <script src="/runtime.js"></script>
+      <script type="module">
+        import { start } from "/jorn.js";
+        start(Elm.RuntimeSpec, document.getElementById("app"), { flags: 0, effects: { record() {} } });
+      </script></body></html>`,
+  },
   "/stream": {
     type: "text/html",
     body: `<!doctype html><html><body><div id="sse"></div><div id="polling"></div>
@@ -72,7 +88,7 @@ const quiet = { info: () => {}, warn: (line) => console.log(line), error: (line)
 const app = attach(server, { program: Runtime.RuntimeSpec, path: "/app", flags: ({ page }) => page, log: quiet });
 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 
-const browser = await playwright.chromium.launch();
+const browser = await playwright[engine].launch();
 const page = await browser.newPage();
 const problems = [];
 page.on("pageerror", (error) => problems.push(error.message));
@@ -166,6 +182,51 @@ while (app.sessions > 0 && Date.now() < ended) await new Promise((resolve) => se
 check(app.sessions === 0, "closing ends their sessions straight away", { sessions: app.sessions });
 check(streamProblems.length === 0, "no errors or warnings in the streamed page", { problems: streamProblems });
 
+// A node another script puts among the app's, like a browser extension's,
+// doesn't send a click to the wrong handler, and the app's patches leave it
+// where it is.
+const extended = await browser.newPage();
+const extendedProblems = [];
+extended.on("pageerror", (error) => extendedProblems.push(error.message));
+extended.on("console", (message) => {
+  if (["warning", "error"].includes(message.type()) && !message.text().startsWith("Compiled in DEV mode")) extendedProblems.push(message.text());
+});
+await extended.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}/runtime`);
+await extended.waitForFunction(() => document.getElementById("increment")?.textContent === "0");
+await extended.evaluate(() => {
+  const badge = document.createElement("span");
+  badge.id = "badge";
+  document.getElementById("open").before(badge);
+});
+await extended.click("#open");
+await extended
+  .waitForFunction(() => document.getElementById("field") !== null, null, { timeout: 2000 })
+  .catch(() => check(false, "a click after another script's node reaches its own handler"));
+await extended.click("#increment");
+await extended
+  .waitForFunction(() => document.getElementById("increment").textContent === "1", null, { timeout: 2000 })
+  .catch(() => check(false, "and so does one before it"));
+await extended.fill("#field", "Jorn");
+await extended
+  .waitForFunction(() => document.getElementById("name").textContent === "Jorn", null, { timeout: 2000 })
+  .catch(() => check(false, "and typing in a field the app added after it"));
+const order = await extended.evaluate(() => [...document.getElementById("app").firstElementChild.children].slice(0, 5).map((child) => child.id));
+check(JSON.stringify(order) === '["increment","badge","open","field","name"]', "the app's patches leave the other node where it was", { order });
+
+// Typing and clicking a person does, which update turns down, is undone.
+await extended.click("#digits");
+await extended.keyboard.press("End");
+await extended.keyboard.type("2a");
+await extended
+  .waitForFunction(() => (document.getElementById("digits") as HTMLInputElement).value === "12", null, { timeout: 2000 })
+  .catch(() => check(false, "a key update turns down doesn't stay in the field"));
+await extended.click("#refused");
+await extended.click("#large");
+await new Promise((resolve) => setTimeout(resolve, 100));
+const states = await extended.evaluate(() => ["refused", "small", "large"].map((id) => (document.getElementById(id) as HTMLInputElement).checked));
+check(JSON.stringify(states) === "[false,true,false]", "nor does a tick or a choice it turns down", { states });
+check(extendedProblems.length === 0, "no errors or warnings in that page", { problems: extendedProblems });
+
 await browser.close();
 await app.close();
 server.closeAllConnections();
@@ -176,5 +237,5 @@ if (failed) {
   process.exit(1);
 }
 console.log(
-  "PASSED: in a browser, a prerendered component shows before it's registered and is taken over as it is, takes part in its form, matches its states, delegates focus, adopts the page's styles, and can be moved, and server components work over server-sent events and polling.",
+  `PASSED: in ${engines[engine]}, a prerendered component shows before it's registered and is taken over as it is, takes part in its form, matches its states, delegates focus, adopts the page's styles, and can be moved, server components work over server-sent events and polling, another script's nodes among an app's don't throw it off, and fields show what update made of a change.`,
 );

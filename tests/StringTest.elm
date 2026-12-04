@@ -43,6 +43,25 @@ escaping =
                     ]
                     |> Element.toString
                     |> Expect.equal "<div><script>if (a < b && c) { x = \"<\\/script>\" }</script><style>a > b { color: red }</style></div>"
+        , test "a script's text can't start a comment that hides the rest of the page" <|
+            \_ ->
+                Html.script [ Attr.type_ "application/ld+json" ] [ Element.text "{\"name\": \"<!--<script>\"}" ]
+                    |> Element.toString
+                    |> Expect.equal "<script type=\"application/ld+json\">{\"name\": \"\\u003C!--<script>\"}</script>"
+        , test "a style's text keeps a comment opener, which means nothing there" <|
+            \_ ->
+                Html.style [] [ Element.text "<!-- a {} -->" ]
+                    |> Element.toString
+                    |> Expect.equal "<style><!-- a {} --></style>"
+        , test "a newline that starts a pre or a textarea survives the HTML parser" <|
+            \_ ->
+                Html.div []
+                    [ Html.pre [] [ Element.text "\nindented" ]
+                    , Html.textarea [ Attr.value "\nfirst line" ] []
+                    , Html.pre [] [ Element.text "no newline" ]
+                    ]
+                    |> Element.toString
+                    |> Expect.equal "<div><pre>\n\nindented</pre><textarea>\n\nfirst line</textarea><pre>no newline</pre></div>"
         , test "SVG style text is escaped, since the browser parses it" <|
             \_ ->
                 Svg.svg [] [ Svg.style [] [ Element.text "a > b {}" ] ]
@@ -54,6 +73,54 @@ escaping =
                     [ Element.element "img src=x onerror=steal()" [] [], Element.element "b" [] [] ]
                     |> Element.toString
                     |> Expect.equal "<div id=\"ok\"><b></b></div>"
+        , test "a style declaration sets only its own property" <|
+            \_ ->
+                Html.div
+                    [ Attr.style "color" "red; position: fixed"
+                    , Attr.style "color: red; top" "0"
+                    , Attr.style "top" "0 } body { color: red"
+                    , Attr.style "font-family" "\"Open"
+                    , Attr.style "font-family" "\"a\nb\""
+                    , Attr.style "width" "calc(1px + (2px)"
+                    , Attr.style "width" "calc(1px))"
+                    , Attr.style "color" "red /* comment"
+                    , Attr.style "color" "red\\"
+                    , Attr.style "1st" "red"
+                    , Attr.styles [ ( "margin", "0; padding: 9px" ), ( "padding", "1px" ) ]
+                    , Attr.style "background" "url(data:image/png;base64,AAAA) no-repeat"
+                    , Attr.style "content" "\"a; } b\""
+                    , Attr.style "--accent" "#c0ffee"
+                    , Attr.style "grid-template-columns" "[full-start] 1fr [full-end]"
+                    , Attr.style "-webkit-line-clamp" "2"
+                    ]
+                    []
+                    |> Element.toString
+                    |> Expect.equal "<div style=\"padding: 1px; background: url(data:image/png;base64,AAAA) no-repeat; content: &quot;a; } b&quot;; --accent: #c0ffee; grid-template-columns: [full-start] 1fr [full-end]; -webkit-line-clamp: 2\"></div>"
+        , test "names a browser would refuse are left out, the same way the page leaves them out" <|
+            \_ ->
+                Html.div
+                    [ Attr.attribute "@click" "a"
+                    , Attr.attribute "1st" "b"
+                    , Attr.attribute "a×b" "c"
+                    , Attr.attribute ":class" "d"
+                    , Attr.attribute "x-on:click.once" "e"
+                    , Attr.attribute "_x" "f"
+                    , Attr.data "café" "g"
+                    , Attr.data "a b" "h"
+                    ]
+                    [ Element.element "1a" [] [ Element.text "gone" ]
+                    , Element.element "a:b" [] []
+                    , Element.element "a@b" [] []
+                    , Element.element "my-café.x_1" [] []
+                    , Keyed.element "a b" [] [ ( "k", Element.text "gone" ) ]
+                    , Element.unsafeRawHtml "" "a/b" [] "gone"
+                    , Element.advanced { namespace = "", tag = "", closing = Element.Normal } [] []
+                    , Element.namespaced "http://www.w3.org/2000/xmlns/" "x" [] []
+                    , Element.namespaced Svg.namespace "xmlns" [] []
+                    , Element.namespaced Svg.namespace "foreignObject" [] []
+                    ]
+                    |> Element.toString
+                    |> Expect.equal "<div :class=\"d\" _x=\"f\" data-café=\"g\" x-on:click.once=\"e\"><my-café.x_1></my-café.x_1><foreignObject></foreignObject></div>"
         ]
 
 
@@ -145,7 +212,7 @@ structure =
             \_ ->
                 [ Element.none, Element.fragment [ Html.b [] [] ], Element.fragment [ Html.b [] [], Html.i [] [] ] ]
                     |> List.map Element.toString
-                    |> Expect.equal [ "", "<b></b>", "<jorn-fragment style=\"display: contents\"><b></b><i></i></jorn-fragment>" ]
+                    |> Expect.equal [ "", "<jorn-fragment style=\"display: contents\"><b></b></jorn-fragment>", "<jorn-fragment style=\"display: contents\"><b></b><i></i></jorn-fragment>" ]
         , test "keyed children render in order" <|
             \_ ->
                 Keyed.ul [] [ ( "b", Html.li [] [ Element.text "B" ] ), ( "a", Html.li [] [ Element.text "A" ] ) ]

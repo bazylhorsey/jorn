@@ -11,10 +11,14 @@ npm install --save-dev https://github.com/bazylhorsey/jorn/releases/download/1.0
 npx jorn build
 ```
 
-From a clone of this repository, run it with Node 22.18 or newer, which runs the TypeScript as it is:
+It runs on Node 22.18 or newer, Deno and Bun. With Bun, `bun add --dev` the same address and run `bunx jorn build`. Deno can't install a package from an address, so install it with npm and run `deno run -A node_modules/jorn/cli/jorn.js build`.
+
+From a clone of this repository, run it with any of the three, which run the TypeScript as it is:
 
 ```
 node path/to/jorn/cli/jorn.ts build
+deno run -A path/to/jorn/cli/jorn.ts build
+bun path/to/jorn/cli/jorn.ts build
 ```
 
 ```
@@ -26,7 +30,7 @@ jorn build [site] [--out folder] [--elm command] [--minify]
 - `--elm` is the `elm` to compile with. By default it's the one npm installed here or in a folder above, or else the one on your PATH.
 - `--minify` minifies the scripts Jorn writes, each compiled Elm program and `jorn.js`, with [terser](https://terser.org), using the settings the [Elm guide recommends](https://elm-lang.org/0.19.1/optimize). That usually takes a compiled program to around a quarter of its size. It uses the `terser` npm installed here or in a folder above, or else the one on your PATH, so `npm install --save-dev terser` first. Stylesheets and pages are left as they are. It's off by default.
 
-It compiles the site with `elm make --optimize` and runs it in Node. The site sends every page, already rendered to HTML, and its assets. Then `jorn build`:
+It compiles the site with `elm make --optimize` and runs it in the same process. The site sends every page, already rendered to HTML, and its assets. Then `jorn build`:
 
 1. Checks every path before it writes anything. Two things can't go in one place, even when only the case of their names differs, since some file systems don't tell those apart. Nothing can go outside the site, and nothing it reads can be inside the folder it replaces.
 2. Copies and compiles the assets, writes each `Static.file`, and writes Jorn's script for the page to `/jorn.js`, from the same copy of Jorn as the command, so the page and your Elm code always match. From a clone, that's [client/jorn.ts](../client/jorn.ts) with its types taken out. With `--minify`, it minifies the compiled programs and `jorn.js` as it goes.
@@ -67,7 +71,9 @@ jorn dev [site] [--out folder] [--elm command] [--host name] [--port number] [--
 
 It serves the folder the way a static host does: a folder's `index.html`, a redirect to add the slash a folder needs, and `404.html` for anything missing. Pages get a small script that listens for new builds. Scripts aren't minified, so errors in the browser point at readable code. `--host` and `--port` say where it listens.
 
-`--proxy` sends requests under a path to another server, like your app's API: `--proxy /api=http://localhost:3000/api` sends `/api/posts?page=2` to `http://localhost:3000/api/posts?page=2`. Give it once for each path. Websockets and event streams go through too, and the `Host` header stays `jorn dev`'s, so a server that checks where a page comes from, as `attach` does, lets it in. A server that isn't running gets a 502 that says so.
+`--proxy` sends requests under a path to another server, like your app's API: `--proxy /api=http://localhost:3000/api` sends `/api/posts?page=2` to `http://localhost:3000/api/posts?page=2`. Give it once for each path. Websockets and event streams go through too. The other server gets requests the way it will when the two are served together: with its own `Host`, `jorn dev`'s in `X-Forwarded-Host`, and a page of `jorn dev`'s coming from the other server's origin, so a server that checks where a page comes from, as `attach` does, lets it in, and one elsewhere, over HTTPS, finds its own name. A server that isn't running gets a 502 that says so.
+
+`jorn dev` answers only to `localhost`, names ending in `.localhost` and IP addresses, so a site you visit can't point a name of its own at your computer and read what `jorn dev` serves. To open it under another name, like your computer's on the local network, pass that name as `--host`.
 
 ## An app on a server
 

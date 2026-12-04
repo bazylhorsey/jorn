@@ -7,9 +7,10 @@
 // Build first: cd client/test/elm && elm make src/RuntimeSpec.elm --output=build/runtime.js
 
 import { JSDOM } from "jsdom";
-import { createServer } from "node:http";
+import { createServer, get, type IncomingMessage } from "node:http";
 import { createRequire } from "node:module";
 import net, { type AddressInfo } from "node:net";
+import { WebSocket } from "ws";
 import { defineServerComponent, stream } from "../../client/jorn.ts";
 import { attach } from "../jorn.ts";
 
@@ -25,6 +26,16 @@ function check(condition, what, detail = {}) {
 }
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// Where the element with this id is in a mounted view, as events give it.
+function pathTo(node, id, path = []) {
+  if (node?.attrs?.id === id) return path;
+  for (const [index, child] of (node?.children ?? []).entries()) {
+    const found = pathTo(child, id, [...path, index]);
+    if (found) return found;
+  }
+  return null;
+}
 
 async function until(condition, what, detail = () => ({}), ms = 3000) {
   const end = Date.now() + ms;
@@ -51,13 +62,21 @@ const origin = `http://127.0.0.1:${port}`;
 const common = { program: Elm.RuntimeSpec, flags: ({ page }) => page, heartbeat: 100, poll: 200, log };
 const app = attach(server, { ...common, path: "/app" });
 const brief = attach(server, { ...common, path: "/brief", linger: 50 });
-const limited = attach(server, { ...common, path: "/limited", maxSessions: 1, maxMessagesPerSecond: 50 });
+const limited = attach(server, { ...common, path: "/limited", maxSessions: 1, maxMessagesPerSecond: 50, maxPayload: 1 << 20 });
+const paced = attach(server, { ...common, path: "/paced", maxMessagesPerSecond: 10 });
 const guarded = attach(server, {
   ...common,
   path: "/guarded",
   origins: ["https://friend.example"],
   authorize: ({ csrfToken }) => csrfToken === "secret",
 });
+// It only notices a page that stops asking after a minute, so the one that
+// notices a page that stops reading is maxBuffered.
+const tight = attach(server, { ...common, path: "/tight", heartbeat: 60_000, maxBuffered: 512 * 1024 });
+// No limits, and a page that doesn't poll while it sends isn't taken for gone.
+const open = attach(server, { ...common, path: "/open", heartbeat: 60_000 });
+const websocketsOnly = attach(server, { ...common, path: "/websockets-only", transports: ["websocket"] });
+const httpOnly = attach(server, { ...common, path: "/http-only", transports: ["sse", "polling"] });
 const closers = {
   sse: attach(server, { ...common, path: "/closing-sse" }),
   polling: attach(server, { ...common, path: "/closing-polling" }),
@@ -65,17 +84,20 @@ const closers = {
 
 // A TCP proxy between the pages and the server. `silence` stops bytes in
 // one or both directions without closing anything, `cut` kills every
-// connection, and `refuse` turns new ones away.
+// connection, `refuse` turns new ones away, and `hold` lets new ones in but
+// passes nothing through them, like a connection the network dropped
+// without a word.
 function proxy() {
   const pairs = new Set<{ page: net.Socket; upstream: net.Socket; up: boolean; down: boolean }>();
   let refusing = false;
+  let holding = false;
   const relay = net.createServer((page) => {
     if (refusing) {
       page.destroy();
       return;
     }
     const upstream = net.connect(port, "127.0.0.1");
-    const pair = { page, upstream, up: true, down: true };
+    const pair = { page, upstream, up: !holding, down: !holding };
     pairs.add(pair);
     page.on("data", (data) => pair.up && upstream.write(data));
     upstream.on("data", (data) => pair.down && page.write(data));
@@ -109,6 +131,9 @@ function proxy() {
     set refusing(value) {
       refusing = value;
     },
+    set holding(value) {
+      holding = value;
+    },
     close: () => new Promise((resolve) => relay.close(resolve)),
   };
 }
@@ -131,9 +156,10 @@ function page(path: string, { transport = "sse", flags = 3, heartbeat = 100, csr
 const at = (path, query) => `${origin}${path}?${new URLSearchParams(query)}`;
 const join = (path, transport, body: unknown = { join: { protocol: 2, flags: 1 } }, headers = {}) =>
   fetch(at(path, { jorn: "join", transport }), { method: "POST", body: JSON.stringify(body), headers });
-const send = (path, link, messages) => fetch(at(path, { jorn: "send", link }), { method: "POST", body: JSON.stringify(messages) });
-const poll = async (path, link) => {
-  const response = await fetch(at(path, { jorn: "poll", link }));
+const send = (path, link, messages, n?: number) =>
+  fetch(at(path, { jorn: "send", link, ...(n === undefined ? {} : { n: String(n) }) }), { method: "POST", body: JSON.stringify(messages) });
+const poll = async (path, link, got?: number) => {
+  const response = await fetch(at(path, { jorn: "poll", link, ...(got === undefined ? {} : { got: String(got) }) }));
   return { status: response.status, body: await response.json() };
 };
 
@@ -245,6 +271,22 @@ for (const transport of ["sse", "polling"]) {
     await until(() => app.sessions === 0, `${transport}: which ends when the page closes`);
     p.window.close();
     // Connections that were silenced may still be open, waiting to be reused.
+    network.cut();
+  }
+
+  {
+    // A connection that never opens is given up after two heartbeats, and
+    // the page tries again.
+    network.holding = true;
+    const p = page("/app", { transport });
+    await wait(450);
+    check(p.$("increment") === null && p.status() !== "open", `${transport}: a connection that passes nothing doesn't open`, { status: p.status() });
+    network.holding = false;
+    await until(() => p.$("increment")?.textContent === "3", `${transport}: the page gives it up and connects again`);
+    check(app.sessions === 1, `${transport}: in one session`, { sessions: app.sessions });
+    p.app.close();
+    await until(() => app.sessions === 0, `${transport}: which ends when the page closes`);
+    p.window.close();
     network.cut();
   }
 
@@ -365,6 +407,70 @@ for (const transport of ["sse", "polling"]) {
 }
 
 {
+  // An HTTP client can send a request again when its connection dies before
+  // the answer comes. A send the server took already is dropped, and a poll
+  // that missed an answer closes the link, so the page comes back for it.
+  const { link } = await (await join("/app", "polling")).json();
+  const brought = [];
+  let got = 0;
+  for (let polls = 0; polls < 5 && !brought.some((message) => "mount" in message); polls++) {
+    const next = await poll("/app", link, got);
+    if (next.body.length > 0) got++;
+    brought.push(...next.body);
+  }
+  const session = brought.find((message) => "session" in message)?.session;
+  const mount = brought.find((message) => "mount" in message);
+  const click = [{ event: { path: pathTo(mount?.mount, "increment"), name: "click", event: {} }, seen: mount?.seq }];
+  const once = await send("/app", link, click, 1);
+  const twice = await send("/app", link, click, 1);
+  check(once.status === 204 && twice.status === 204, "a send that comes twice is answered both times", { once: once.status, twice: twice.status });
+  await wait(50);
+  const patched = await poll("/app", link, got);
+  got++;
+  const text = JSON.stringify(patched.body);
+  check(text.includes('"2"') && !text.includes('"3"'), "but its events run once", { patched: patched.body });
+
+  await send("/app", link, [{ ping: true }], 2);
+  const pong = await poll("/app", link, got);
+  check(pong.body.some((message) => message.pong === true), "a poll brings news", pong);
+  // That answer never reached the page, whose client asks again.
+  const again = await poll("/app", link, got);
+  check(again.status === 200 && again.body[0]?.closed?.code === 1006, "a poll that says it missed an answer closes the link", again);
+  check((await poll("/app", link, got + 1)).status === 410, "which is gone from then on");
+  check(app.sessions === 1, "and its session waits for the page", { sessions: app.sessions });
+  const back = await join("/app", "polling", { join: { protocol: 2, session, seen: mount?.seq } });
+  const { link: relink } = await back.json();
+  // The session can answer a poll before it has everything the page missed,
+  // and the page asks again.
+  const resumed = [];
+  for (let polls = 0; polls < 5 && !JSON.stringify(resumed).includes('"2"'); polls++) {
+    const next = await poll("/app", relink, polls);
+    if (next.body.length === 0) break;
+    resumed.push(...next.body);
+  }
+  check(resumed[0]?.session === session, "the page comes back to the same session", resumed);
+  check(JSON.stringify(resumed).includes('"2"'), "and gets what it missed", resumed);
+  await send("/app", relink, [{ bye: true }], 1);
+  await until(() => app.sessions === 0, "and it ends when the page leaves");
+}
+
+{
+  // With no limits set, as by default, nothing a page sends is turned away for
+  // its pace or its size.
+  const { link } = await (await join("/open", "polling")).json();
+  await until(() => open.sessions === 1, "a page joins a server with no limits set");
+  const many = await send("/open", link, Array.from({ length: 3000 }, () => ({ painted: true })));
+  const big = await send("/open", link, [{ painted: true, padding: "x".repeat(3 << 20) }]);
+  check(many.status === 204 && big.status === 204 && open.sessions === 1, "with no limits set, a page may send fast and send big", {
+    many: many.status,
+    big: big.status,
+    sessions: open.sessions,
+  });
+  await send("/open", link, [{ bye: true }]);
+  await until(() => open.sessions === 0, "and it leaves as usual");
+}
+
+{
   // Past maxSessions, and too many messages.
   const first = await join("/limited", "polling");
   const { link } = await first.json();
@@ -394,6 +500,103 @@ for (const transport of ["sse", "polling"]) {
   await until(() => limited.sessions === 0, "with its session");
   const hugeJoin = await join("/limited", "polling", { join: { protocol: 2, flags: "x".repeat(1 << 20) } });
   check(hugeJoin.status === 413, "and so is a join that big", { status: hugeJoin.status });
+}
+
+{
+  // As over a websocket, the `painted` messages the server asks for don't
+  // count toward a page's limit, and others do.
+  const { link } = await (await join("/paced", "polling")).json();
+  const brought = [];
+  let got = 0;
+  let sends = 0;
+  const take = async () => {
+    const next = await poll("/paced", link, got);
+    if (next.body.length > 0) got++;
+    brought.push(...next.body);
+  };
+  for (let polls = 0; polls < 5 && !brought.some((message) => "mount" in message); polls++) await take();
+  const path = pathTo(brought.find((message) => "mount" in message)?.mount, "open");
+  const newest = () => Math.max(...brought.filter((message) => "seq" in message).map((message) => message.seq));
+  let painted = 0;
+  for (let round = 0; round < 15; round++) {
+    const from = brought.length;
+    const sent = await send("/paced", link, [{ event: { path, name: "click", event: {} }, seen: newest() }], ++sends);
+    if (sent.status !== 204) break;
+    for (let polls = 0; polls < 5 && !brought.slice(from).some((message) => message.painted === true); polls++) await take();
+    if ((await send("/paced", link, [{ painted: true }], ++sends)).status !== 204) break;
+    painted++;
+  }
+  check(painted === 15 && paced.sessions === 1, "painted messages the server asked for don't count toward a page's limit, over HTTP", {
+    painted,
+    lines: lines.slice(-2),
+  });
+  const flood = await send("/paced", link, Array.from({ length: 40 }, () => ({ painted: true })), ++sends);
+  check(flood.status === 410, "and ones it didn't ask for do", { status: flood.status });
+  await until(() => paced.sessions === 0, "and the session ends with the page");
+}
+
+{
+  // Only the transports the server offers.
+  const sse = await join("/websockets-only", "sse");
+  const refused = await sse.json();
+  check(sse.status === 400 && refused.closed?.code === 1002, "a server that only takes websockets turns an event stream away", { status: sse.status, refused });
+  check(refused.closed?.reason === "This server doesn't take sse", "and says so", { refused });
+
+  const upgrade = await new Promise<number | string>((resolve) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/http-only`);
+    socket.on("unexpected-response", (request, response) => {
+      resolve(response.statusCode ?? 0);
+      socket.terminate();
+    });
+    socket.on("open", () => {
+      resolve("open");
+      socket.terminate();
+    });
+    socket.on("error", () => {});
+  });
+  check(upgrade === 404, "one that doesn't take websockets turns a websocket away", { upgrade });
+  const polled = await join("/http-only", "polling");
+  const { link } = await polled.json();
+  check(polled.status === 200 && typeof link === "string", "and takes the ones it offers", { status: polled.status });
+  await send("/http-only", link, [{ bye: true }]);
+  await until(() => httpOnly.sessions === 0, "and its session ends with a goodbye");
+}
+
+// ---- A page that doesn't read what it's sent ------------------------------------------
+
+{
+  // Each name the page sends comes back to it as a 200 KB patch.
+  const name = (i) => ({ event: { path: [2], name: "input", event: { target: { value: String(i % 10).repeat(200_000) } } } });
+  const open = { event: { path: [1], name: "click", event: {} } };
+
+  // Over server-sent events, its stream stops being read.
+  const { link } = await (await join("/tight", "sse")).json();
+  const stalled = await new Promise<IncomingMessage>((resolve, reject) => get(at("/tight", { jorn: "events", link }), resolve).on("error", reject));
+  stalled.pause();
+  stalled.on("error", () => {});
+  await wait(50);
+  const before = lines.length;
+  const stoppedReading = () => lines.slice(before).some((line) => line.includes("lost its page (it stopped reading)"));
+  await send("/tight", link, [open]);
+  for (let i = 0; i < 200 && !stoppedReading(); i++) {
+    await send("/tight", link, [name(i)]);
+    await wait(20);
+  }
+  check(stoppedReading(), "the server lets go of an event stream nobody reads", { lines: lines.slice(before) });
+  check((await send("/tight", link, [{ ping: true }])).status === 410, "and of its link");
+  stalled.destroy();
+
+  // Polling, it stops asking, and what it hasn't asked for can't pile up.
+  const polling = (await (await join("/tight", "polling")).json()).link;
+  const mark = lines.length;
+  await send("/tight", polling, [open]);
+  const stoppedPolling = () => lines.slice(mark).some((line) => line.includes("lost its page (it stopped reading)"));
+  for (let i = 0; i < 200 && !stoppedPolling(); i++) {
+    await send("/tight", polling, [name(i)]);
+    await wait(20);
+  }
+  check(stoppedPolling(), "the server lets go of a page that stops polling, before what it holds for it gets big", { lines: lines.slice(mark) });
+  check((await poll("/tight", polling)).status === 410, "and of its link");
 }
 
 // ---- The element ---------------------------------------------------------------------
@@ -456,7 +659,7 @@ for (const transport of ["sse", "polling"]) {
   p.window.close();
 }
 
-await Promise.all([app.close(), brief.close(), limited.close(), guarded.close()]);
+await Promise.all([app.close(), brief.close(), limited.close(), paced.close(), guarded.close(), tight.close(), open.close(), websocketsOnly.close(), httpOnly.close()]);
 await network.close();
 server.closeAllConnections();
 await new Promise((resolve) => server.close(resolve));

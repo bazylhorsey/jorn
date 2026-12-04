@@ -87,10 +87,19 @@ type alias Element msg =
 
     Element.element "star-rating" [ Attribute.property "value" (Encode.int 4) ] []
 
+A tag has to be a name every browser takes: an ASCII letter, then letters,
+digits, `-`, `.`, `_` or non-ASCII characters. With any other tag, such as
+one with a space, a quote or a `:` in it, the element and its children are
+left out, as if it were `none`, in the page and in HTML alike.
+
 -}
 element : String -> List (Attribute msg) -> List (Element msg) -> Element msg
 element tag attributes children =
-    Vdom.Element "" tag Vdom.Normal attributes children
+    if Vdom.validTag "" tag then
+        Vdom.Element "" tag Vdom.Normal attributes children
+
+    else
+        none
 
 
 {-| An element in an XML namespace, such as SVG:
@@ -98,12 +107,17 @@ element tag attributes children =
     Element.namespaced "http://www.w3.org/2000/svg" "circle" [ Attribute.attribute "r" "4" ] []
 
 `Jorn.Element.Svg` and `Jorn.Element.MathMl` have a function for each of
-their elements.
+their elements. The tag follows the same rule as `element`'s, and an element
+can't be in the namespace for XML namespaces.
 
 -}
 namespaced : String -> String -> List (Attribute msg) -> List (Element msg) -> Element msg
 namespaced namespace tag attributes children =
-    Vdom.Element namespace tag Vdom.Normal attributes children
+    if Vdom.validTag namespace tag then
+        Vdom.Element namespace tag Vdom.Normal attributes children
+
+    else
+        none
 
 
 {-| A text node. Its text is never read as HTML, so it's safe to show
@@ -160,9 +174,11 @@ fragment's place in its parent, as if they had been written there directly:
 Fragments can nest, and can grow or shrink between renders.
 
 A view always has one root, so a fragment as the whole of a view needs a
-stand-in. With no children it renders as an empty text node, with one it is
-that child, and with several they are wrapped in a `jorn-fragment` element
-styled `display: contents`, which leaves layout as if it weren't there.
+stand-in. With no children it renders as an empty text node, and otherwise its
+children are wrapped in a `jorn-fragment` element styled `display: contents`,
+which leaves layout as if it weren't there. A `Navigation.application`'s body
+is a fragment like that. It's wrapped even with one child, so a second one
+coming and going doesn't replace the first, with what the user typed in it.
 
 -}
 fragment : List (Element msg) -> Element msg
@@ -211,10 +227,16 @@ for HTML), its tag, and how its tags are written when rendered as HTML.
 
     Element.advanced { namespace = "", tag = "br", closing = Element.Void } [] []
 
+The tag and namespace follow the same rules as `namespaced`'s.
+
 -}
 advanced : { namespace : String, tag : String, closing : Closing } -> List (Attribute msg) -> List (Element msg) -> Element msg
 advanced options attributes children =
-    Vdom.Element options.namespace options.tag (toClosing options.closing) attributes children
+    if Vdom.validTag options.namespace options.tag then
+        Vdom.Element options.namespace options.tag (toClosing options.closing) attributes children
+
+    else
+        none
 
 
 {-| An element whose content is a string of HTML, set as its `innerHTML`.
@@ -223,7 +245,8 @@ For content that arrives as HTML, like rendered Markdown:
     Element.unsafeRawHtml "" "article" [ Attribute.class "post" ] post.html
 
 The arguments are the namespace (`""` for HTML), the tag, the element's own
-attributes, and the HTML inside it.
+attributes, and the HTML inside it. The tag and namespace follow the same
+rules as `namespaced`'s.
 
 **The HTML is not escaped or checked.** Whatever it contains goes into the
 page, including attributes like `onerror` that run JavaScript. Only pass HTML
@@ -236,7 +259,11 @@ has no handlers of its own, and when the HTML changes, it's replaced as a whole.
 -}
 unsafeRawHtml : String -> String -> List (Attribute msg) -> String -> Element msg
 unsafeRawHtml namespace tag attributes html =
-    Vdom.Raw namespace tag attributes html
+    if Vdom.validTag namespace tag then
+        Vdom.Raw namespace tag attributes html
+
+    else
+        none
 
 
 {-| A view as HTML, written the way the browser's `innerHTML` writes the
@@ -259,9 +286,12 @@ than as an attribute.
 
 Text inside an HTML `script` or `style` isn't escaped, since the browser
 reads it as it is; any `</` in it is written `<\/` so it can't close the
-element early. Raw HTML from `unsafeRawHtml` is written as it is. A tag or
-attribute name the browser would refuse, such as one with a space or a quote
-in it, is left out.
+element early, and any `<!--` in a script is written `\u003C!--` so it can't
+hide the rest of the page. Both mean the same in a JavaScript string or JSON.
+A newline at the start of a `pre` or `textarea` gets another in front of it,
+since the browser drops the first. Raw HTML from `unsafeRawHtml` is written
+as it is. A tag or attribute name the browser would refuse, such as one with a
+space or a quote in it, is left out.
 
 -}
 toString : Element msg -> String

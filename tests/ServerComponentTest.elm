@@ -34,7 +34,7 @@ event path name payload =
 
 encode : Element msg -> String
 encode element =
-    Encode.encode 0 (Jorn.Patch.encodeHtml element)
+    Encode.encode 0 (Jorn.Patch.encodeElement element)
 
 
 suite : Test
