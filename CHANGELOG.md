@@ -5,7 +5,7 @@
 The first release with the JavaScript package, `jorn-1.0.1.tgz`, and `jorn.js` with its types on it. The Elm package is the same as 1.0.0's apart from the README, whose links now point at these files.
 
 - `attach` limits a page to 1,000 messages a second again, with bursts of twice that, unless you set `maxMessagesPerSecond`. v0.5 limited it to 100, and 1.0.0 not at all. Every session runs on one thread, so a page sending nonstop slows every other session, and past the limit its connection closes with code 1008. `Infinity` turns the limit off, and the other limits stay off unless you set them.
-- 1.0.0's release came out without its files: releases here are immutable, and the release workflow tried to add them once it was published, which GitHub refuses. Pushing a version's tag now runs the workflow, which publishes the release itself with the files already on it.
+- 1.0.0's release came out without its files: releases here are immutable, and the release workflow tried to add them once it was published, which GitHub refuses. Pushing a version's tag now runs the workflow, which publishes the release itself with the files already on it, and then the Elm package with `elm publish`.
 
 ## 1.0.0 (2026-12-04)
 
