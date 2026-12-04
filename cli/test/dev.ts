@@ -3,13 +3,13 @@
 // reload script to pages, stays inside the site, sends what's under a proxy's
 // path to another server, websockets included, and builds again and tells
 // pages to reload when a source changes, keeping the last good build when a
-// change doesn't compile. Then the settings in package.json, read by
-// cli/config.ts and used by the jorn command.
+// change doesn't compile. Then the jorn command with settings in
+// package.json, which cli/elm's tests check one by one.
 //
 // Usage: node cli/test/dev.ts
 // Needs `npm install` at the repository's root, or elm on the PATH.
 
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, request, type IncomingHttpHeaders } from "node:http";
@@ -18,7 +18,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { WebSocket, WebSocketServer } from "ws";
-import { readConfig } from "../config.ts";
 import { dev } from "../dev.ts";
 
 const jorn = fileURLToPath(new URL("../../", import.meta.url));
@@ -230,26 +229,17 @@ await server.close();
 
 // ---- Settings in package.json ---------------------------------------------
 
-const settings = async (section: unknown) => {
-  await writeFile(join(project, "package.json"), JSON.stringify({ name: "site", jorn: section }));
-  return readConfig(project).then(
-    (config) => config,
-    (error) => error.message,
-  );
-};
-check(
-  JSON.stringify(await settings({ site: "src/Site.elm", out: "public", minify: true, port: 8000, proxy: { "/api": "http://localhost:3000/api" } })) ===
-    '{"site":"src/Site.elm","out":"public","minify":true,"port":8000,"proxy":{"/api":"http://localhost:3000/api"}}',
-  "package.json's jorn section has the settings",
-);
-check(/doesn't know.*It takes site/.test(await settings({ ports: 80 })), "a setting jorn doesn't know is a mistake", { message: await settings({ ports: 80 }) });
-check(/port has to be a number/.test(await settings({ port: "80" })), "so is one of the wrong type");
-check(/proxy has to be an object/.test(await settings({ proxy: ["/api"] })), "a proxy is an object from paths to addresses");
-check(/has to be an object/.test(await settings([])), "the section is an object");
-await writeFile(join(project, "package.json"), JSON.stringify({ name: "site" }));
-check(JSON.stringify(await readConfig(project)) === "{}", "a package.json without one has no settings");
+const jornCommand = (args: string[]) => spawnSync(process.execPath, [join(jorn, "cli/jorn.ts"), ...args], { cwd: project, encoding: "utf8" });
+await writeFile(join(project, "package.json"), JSON.stringify({ jorn: { ports: 80 } }));
+const unknownSetting = jornCommand(["dev"]);
+check(unknownSetting.status === 1 && /doesn't know.*It takes site/.test(unknownSetting.stderr), "a setting jorn doesn't know stops the command", { unknownSetting });
 await rm(join(project, "package.json"));
-check(JSON.stringify(await readConfig(project)) === "{}", "and so does a project without a package.json");
+const help = jornCommand(["--help"]);
+check(help.status === 0 && help.stdout.startsWith("Usage: jorn build"), "--help shows the usage", { help });
+const unknownCommand = jornCommand(["serve"]);
+check(unknownCommand.status === 1 && unknownCommand.stderr.startsWith("Usage: jorn build"), "a command jorn doesn't have shows the usage", { unknownCommand });
+const badPort = jornCommand(["dev", "--port", "70000"]);
+check(badPort.status === 1 && badPort.stderr.startsWith("--port needs a number"), "and so does a port that can't be one", { badPort });
 
 // The command takes them, and its flags win.
 await writeFile(join(project, "package.json"), JSON.stringify({ jorn: { host: "127.0.0.1", port: 0, elm, proxy: { "/api": "http://localhost:9/api", "/v1": "http://localhost:9/v1" } } }));

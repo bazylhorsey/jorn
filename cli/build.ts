@@ -10,9 +10,10 @@
 // in Node, twice. The first run sends its files through its `toJorn` port,
 // with their paths checked and turned into file names. Once those files are
 // written, the second run gets their hashes and sends the pages, rendered to
-// HTML with the hashes in their URLs. What's left here is what needs Node:
-// reading folders, finding files that would collide, compiling, minifying,
-// hashing and writing. Everything is checked before anything is written, and
+// HTML with the hashes in their URLs. Checking what the site sends, finding
+// files that would collide and planning where each goes is the command's
+// Elm side (cli/worker.ts). What's left here is what needs a computer:
+// reading folders, compiling, minifying, hashing and writing. Everything is checked before anything is written, and
 // the site is put together in a folder next to `out`, which only replaces
 // `out` once it's whole. A build that fails leaves the last one where it was.
 //
@@ -32,6 +33,7 @@ import * as nodeModule from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Program } from "../client/jorn.ts";
+import { ask, elmMake, findTool } from "./worker.ts";
 
 // The browser patcher from the same copy of Jorn, so the page and the Elm
 // code it was built with always match. A release has it as JavaScript. A
@@ -61,18 +63,14 @@ export type BuildOptions = {
   log?: Log;
 };
 
-/** What a site sent about itself, the first time it ran. */
-type Description = {
-  url: string;
-  pages: { path: string; to: string[] }[];
-  assets: ({ to: string[]; path?: string } & ({ copy: string; folder?: boolean } | { compile: string } | { text: string }))[];
-};
-
-/** The pages, rendered, the second time it ran. */
+/** The pages, rendered, the second time the site ran. */
 type Rendered = { pages: { to: string[]; html: string }[]; warnings: string[] };
 
-/** One file of the site: copied, compiled or written. */
-type Step = { to: string[] } & ({ copy: string } | { compile: string } | { text: string; module?: boolean });
+/** One file of the site: copied, compiled, written, or jorn.js. `scan` says whether it can import from jorn.js. */
+type Step = { to: string[]; scan: boolean } & ({ copy: string; file: string[] } | { compile: string } | { text: string } | { patcher: true });
+
+/** Where each file goes, from the command's Elm side. */
+type Plan = { steps: Step[]; pages: string[][]; summary: string };
 
 /**
  * Build the site that `site`, a Jorn.Static program, describes into `out`.
@@ -122,34 +120,22 @@ export async function build({
   if (inside(resolve(cwd, site), outDir)) throw new Error(`${site} is inside ${out}, which jorn build replaces.`);
 
   const program = await compileSite(elmCommand, cwd, site, log);
-  const description = check<Description>(
-    await program.run(undefined),
-    site,
-    (message) => (message as { site?: unknown } | null)?.site,
-    (found) => {
-      const candidate = found as Partial<Description> | undefined;
-      return typeof candidate?.url === "string" && Array.isArray(candidate.pages) && Array.isArray(candidate.assets);
-    },
-  );
-  const plan = await planSite(description, cwd, outDir, out);
-  const render = async (hashes: Record<string, string>) =>
-    check<Rendered>(
-      await program.run({ hashes }),
-      site,
-      (message) => message,
-      (found) => {
-        const candidate = found as Partial<Rendered> | undefined;
-        return Array.isArray(candidate?.pages) && Array.isArray(candidate.warnings);
-      },
-    );
+  const described = await program.run(undefined);
+  const plan = await planSite(site, described, cwd, outDir, out);
+  const render = async (hashes: Record<string, string>) => ask<Rendered>({ ask: "pages", site, message: await program.run({ hashes }) });
 
-  // What the pages import from jorn.js doesn't depend on the hashes, so the
-  // pages without them can say, before jorn.js is written and hashed.
-  let patcherNote = "";
+  // jorn.js, and with --minify, only what the site imports from it. That
+  // doesn't depend on the hashes, so the pages without them can say, before
+  // jorn.js is written and hashed.
+  let patcherText = await patcher();
   if (minify) {
-    const trimmed = trimPatcher(plan.patcher.text, await importers(plan, (await render({})).pages));
-    plan.patcher.text = trimmed.text;
-    patcherNote = trimmed.note;
+    const files = (await render({})).pages.map(({ to, html }) => ({ to, text: html }));
+    for (const step of plan.steps) {
+      if (step.scan) files.push({ to: step.to, text: "copy" in step ? await readFile(source(cwd, step), "utf8") : (step as { text: string }).text });
+    }
+    const trimmed = await ask<{ text: string; note: string }>({ ask: "trim", patcher: patcherText, files });
+    patcherText = trimmed.text;
+    log.info(`Minifying /jorn.js ${trimmed.note}`);
   }
 
   const partial = join(dirname(outDir), `.${basename(outDir)}.partial`);
@@ -161,16 +147,20 @@ export async function build({
       const target = join(partial, ...step.to);
       await mkdir(dirname(target), { recursive: true });
       if ("copy" in step) {
-        if (await importsTailwind(step.copy)) {
-          log.info(`Building ${relative(cwd, step.copy)} with Tailwind to /${step.to.join("/")}${minify ? ", minified" : ""}`);
-          await tailwindBuild(tailwindCommand, cwd, step.copy, target, minify, relative(cwd, step.copy));
+        const from = source(cwd, step);
+        if (await importsTailwind(from)) {
+          log.info(`Building ${relative(cwd, from)} with Tailwind to /${step.to.join("/")}${minify ? ", minified" : ""}`);
+          await tailwindBuild(tailwindCommand, cwd, from, target, minify, relative(cwd, from));
         } else {
-          await copyFile(step.copy, target);
+          await copyFile(from, target);
         }
       } else if ("compile" in step) {
         log.info(`Compiling ${step.compile} to /${step.to.join("/")}${minify ? ", minified" : ""}`);
         await elmMake(elmCommand, cwd, step.compile, target);
         if (minify) await minifyScript(terserCommand, target, ["--compress", elmCompress, "--mangle"]);
+      } else if ("patcher" in step) {
+        await writeFile(target, patcherText);
+        if (minify) await minifyScript(terserCommand, target, ["--module", "--compress", "--mangle"]);
       } else if (isStylesheet(target) && TAILWIND.test(step.text)) {
         const name = `/${step.to.join("/")}`;
         log.info(`Building ${name} with Tailwind${minify ? ", minified" : ""}`);
@@ -183,8 +173,6 @@ export async function build({
         }
       } else {
         await writeFile(target, step.text);
-        if (step === plan.patcher && patcherNote) log.info(`Minifying /jorn.js ${patcherNote}`);
-        if (minify && step.module) await minifyScript(terserCommand, target, ["--module", "--compress", "--mangle"]);
       }
     }
 
@@ -207,11 +195,9 @@ export async function build({
   }
 
   for (const warning of warnings) log.warn(`Warning: ${warning}`);
+  log.info(`Built ${plan.summary} in ${relative(cwd, outDir)}`);
   const pages = plan.pages.map((page) => page.join("/"));
-  const files = plan.steps.map((step) => step.to.join("/"));
-  const count = (n: number, what: string) => `${n} ${what}${n === 1 ? "" : "s"}`;
-  log.info(`Built ${count(pages.length, "page")} and ${count(files.length, "other file")} in ${relative(cwd, outDir)}`);
-  return { pages, files: [...files, ...pages], warnings };
+  return { pages, files: [...plan.steps.map((step) => step.to.join("/")), ...pages], warnings };
 }
 
 /**
@@ -294,168 +280,34 @@ function starting<T>(site: string, start: () => T): T {
   }
 }
 
-// What the site sent, if it's what was asked for. The site reports its own
-// mistakes, like a page path that would leave the site.
-function check<T>(message: unknown, site: string, pick: (message: unknown) => unknown, fits: (found: unknown) => boolean): T {
-  const error = (message as { error?: unknown } | null)?.error;
-  if (typeof error === "string") throw new Error(error);
-  const found = pick(message);
-  if (!fits(found)) throw new Error(`${site} didn't send a site. Its main should be Static.site.`);
-  return found as T;
-}
-
-// Check every source, and that no two things go in the same place, and list
-// what goes where: each step copies, compiles or writes one file. The site
-// checked the paths and made them file names. Pages are written last, once
-// the files they refer to are there to hash.
-async function planSite(description: Description, cwd: string, outDir: string, out: string) {
-  const files = new Map<string, string>();
-  const folders = new Map<string, string>();
-  // Two things in one place is a mistake, even when only the case of the
-  // name differs, since some file systems don't tell those apart.
-  function claim(to: string[], what: string) {
-    const path = to.join("/");
-    const key = path.toLowerCase();
-    const there = files.get(key) ?? folders.get(key);
-    if (there) throw new Error(`${capitalize(what)} and ${there} both go to ${path}.`);
-    for (let n = 1; n < to.length; n++) {
-      const folder = to.slice(0, n).join("/");
-      const file = files.get(folder.toLowerCase());
-      if (file) throw new Error(`${capitalize(what)} goes in ${folder}, which is a file from ${file}.`);
-      if (!folders.has(folder.toLowerCase())) folders.set(folder.toLowerCase(), what);
-    }
-    files.set(key, what);
-  }
-
-  const steps: Step[] = [];
-  for (const asset of description.assets) {
-    const to = asset.to;
-    if ("copy" in asset && typeof asset.copy === "string") {
-      const from = resolve(cwd, asset.copy);
-      const info = await stat(from).catch(() => null);
-      if (!info) throw new Error(`There's no ${asset.copy} to copy.`);
-      if (outDir === from || inside(outDir, from)) throw new Error(`The site goes in ${out}, so ${asset.copy} can't be copied into it.`);
-      if (inside(from, outDir)) throw new Error(`${asset.copy} is inside ${out}, which jorn build replaces.`);
-      if (info.isDirectory()) {
-        for (const file of await listFiles(from)) {
-          claim([...to, ...file], join(asset.copy, ...file));
-          steps.push({ copy: join(from, ...file), to: [...to, ...file] });
-        }
-      } else {
-        const target = asset.folder ? [...to, basename(from)] : to;
-        if (target.length === 0) throw new Error(`The copy of ${asset.copy} needs a file name, like "/${basename(from)}".`);
-        claim(target, asset.copy);
-        steps.push({ copy: from, to: target });
-      }
-    } else if ("compile" in asset && typeof asset.compile === "string") {
-      if (!existsSync(resolve(cwd, asset.compile))) throw new Error(`There's no ${asset.compile} to compile.`);
-      if (inside(resolve(cwd, asset.compile), outDir)) throw new Error(`${asset.compile} is inside ${out}, which jorn build replaces.`);
-      claim(to, asset.compile);
-      steps.push({ compile: asset.compile, to });
-    } else if ("text" in asset && typeof asset.text === "string") {
-      claim(to, `the file ${asset.path}`);
-      steps.push({ text: asset.text, to });
-    } else {
-      throw new Error(`The site has an asset jorn build doesn't know: ${JSON.stringify(asset)}`);
-    }
-  }
-  claim(["jorn.js"], "Jorn's own jorn.js");
-  const patcherStep = { text: await patcher(), module: true, to: ["jorn.js"] };
-  steps.push(patcherStep);
-
-  const pages: string[][] = [];
-  for (const page of description.pages) {
-    claim(page.to, `the page ${page.path}`);
-    pages.push(page.to);
-  }
-  return { steps, pages, patcher: patcherStep };
-}
-
-/** A file of the site that can import from jorn.js. */
-type Importer = { name: string; html: boolean; text: string };
-
-// The files that can import from jorn.js: the pages, and the HTML and
-// scripts the site copies or writes. Compiled Elm programs can't.
-async function importers(plan: Awaited<ReturnType<typeof planSite>>, pages: Rendered["pages"]): Promise<Importer[]> {
-  const files = pages.map((page) => ({ name: page.to.join("/"), html: true, text: page.html }));
-  for (const step of plan.steps) {
-    const name = step.to.join("/");
-    const html = /\.(html?|xhtml|svg)$/i.test(name);
-    if (step === plan.patcher || "compile" in step || !(html || /\.m?js$/i.test(name))) continue;
-    files.push({ name, html, text: "copy" in step ? await readFile(step.copy, "utf8") : step.text });
-  }
-  return files;
-}
-
-// jorn.js with only the functions the site imports still exported, so that
-// terser leaves out the rest, unless it can't tell what the site uses. And
-// what to say about it.
-function trimPatcher(source: string, files: Importer[]): { text: string; note: string } {
-  const whole = (why: string) => ({ text: source, note: `whole, since ${why}` });
-  const names = new Set<string>();
-  for (const file of files) {
-    if (MENTION.test(file.text) && !(file.html ? readPage : readScript)(file.text, names)) {
-      return whole(`${file.name} loads it without naming what it uses`);
-    }
-  }
-  if (names.size === 0) return whole("nothing in the site imports from it");
-  const exported = [...source.matchAll(/^export function (\w+)\b/gm)].map((match) => match[1]);
-  const unknown = [...names].filter((name) => !exported.includes(name));
-  if (unknown.length > 0) return whole(`the site imports ${unknown.join(", ")} from it, which it doesn't have`);
-  // Any other kind of export could be what a page uses.
-  if ((source.match(/^[ \t]*export\b/gm) ?? []).length !== exported.length) return whole("it exports something jorn build can't take out");
-  return {
-    text: source.replace(/^export (function (\w+)\b)/gm, (statement, declaration: string, name: string) => (names.has(name) ? statement : declaration)),
-    note: `with only what the site imports from it: ${exported.filter((name) => names.has(name)).join(", ")}`,
+// Ask the site's Elm side where each file goes, with what's on disk for
+// each source the site copies or compiles.
+async function planSite(site: string, described: unknown, cwd: string, outDir: string, out: string): Promise<Plan> {
+  const sources = await ask<{ copies: string[]; compiles: string[] }>({ ask: "sources", site, message: described });
+  const look = async (given: string, list: boolean) => {
+    const from = resolve(cwd, given);
+    const info = await stat(from).catch(() => null);
+    const folder = info?.isDirectory() ?? false;
+    return [
+      given,
+      {
+        found: info !== null,
+        folder,
+        name: basename(from),
+        files: list && folder ? await listFiles(from) : [],
+        holdsOut: outDir === from || inside(outDir, from),
+        inOut: inside(from, outDir),
+      },
+    ];
   };
+  const copies = Object.fromEntries(await Promise.all(sources.copies.map((given) => look(given, true))));
+  const compiles = Object.fromEntries(await Promise.all(sources.compiles.map((given) => look(given, false))));
+  return ask<Plan>({ ask: "plan", site, out, message: described, copies, compiles });
 }
 
-// jorn.js, however a page or script refers to it: "/jorn.js",
-// "./jorn.js?v=..." or "https://you.github.io/project/jorn.js".
-const MENTION = /jorn\.js/i;
-
-// `import { a, b as c } from "..."`, or the same with `export`.
-const NAMED_IMPORT = /\b(?:import|export)\s*\{([^{}]*)\}\s*from\s*("[^"\r\n]*"|'[^'\r\n]*')/g;
-
-// One name in that list: `a`, `b as c` or `"a" as c`.
-const IMPORTED_NAME = /^\s*([\w$]+|"[^"]*"|'[^']*')(?:\s+as\s+[\w$]+)?\s*$/;
-
-// Add what a script imports from jorn.js to `names`. False when it refers to
-// jorn.js in any other way, which could use any of it.
-function readScript(code: string, names: Set<string>): boolean {
-  let named = true;
-  const rest = code.replace(NAMED_IMPORT, (statement, list: string, from: string) => {
-    if (!MENTION.test(from)) return statement;
-    for (const item of list.replace(/\/\*[\s\S]*?\*\/|\/\/[^\r\n]*/g, "").split(",")) {
-      const name = IMPORTED_NAME.exec(item)?.[1];
-      if (name !== undefined) names.add(name.replace(/^["']|["']$/g, ""));
-      else if (item.trim() !== "") named = false;
-    }
-    return "";
-  });
-  return named && !MENTION.test(rest);
-}
-
-// A start tag and its attributes, where a quoted value can hold a `>`.
-const START_TAG = /<([a-z][^\s/>]*)((?:[^>"']|"[^"]*"|'[^']*')*)>/gi;
-
-// The same for a page, or any HTML: the code in its scripts, and in its
-// tags' attributes. Text is only text. A link's `href` only fetches the file,
-// as a `modulepreload` of jorn.js does, so that's fine too.
-function readPage(html: string, names: Set<string>): boolean {
-  const tags = new RegExp(START_TAG);
-  for (let tag = tags.exec(html); tag; tag = tags.exec(html)) {
-    const name = tag[1].toLowerCase();
-    const attributes = name === "link" ? tag[2].replace(/\shref\s*=\s*("[^"]*"|'[^']*'|[^\s"'>]+)/gi, "") : tag[2];
-    if (MENTION.test(attributes)) return false;
-    if (name === "script") {
-      const end = html.slice(tags.lastIndex).search(/<\/script/i);
-      const code = end === -1 ? html.slice(tags.lastIndex) : html.slice(tags.lastIndex, tags.lastIndex + end);
-      if (!readScript(code, names)) return false;
-      tags.lastIndex += code.length;
-    }
-  }
-  return true;
+// The file a step copies: the source, or a file in the source's folder.
+function source(cwd: string, step: { copy: string; file: string[] }) {
+  return join(resolve(cwd, step.copy), ...step.file);
 }
 
 function hash(contents: Buffer) {
@@ -482,16 +334,6 @@ function findProgram(scope: unknown): Program | null {
     if (program) return program;
   }
   return null;
-}
-
-// The command npm installed here or in a folder above, like `npx` would
-// find, or the one on the PATH.
-function findTool(cwd: string, name: string): string {
-  for (let folder = cwd; ; folder = dirname(folder)) {
-    const tool = join(folder, "node_modules", ".bin", name);
-    if (existsSync(tool)) return tool;
-    if (dirname(folder) === folder) return name;
-  }
 }
 
 // A stylesheet that imports Tailwind, or one of its parts.
@@ -544,30 +386,6 @@ function minifyScript(terser: string, file: string, args: string[]) {
     );
     child.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`terser couldn't minify /${basename(file)}.`))));
   }).then(() => rename(minified, file));
-}
-
-// elm make, showing its errors and not its progress.
-function elmMake(elm: string, cwd: string, input: string, output: string) {
-  return new Promise<void>((resolve, reject) => {
-    const child = spawn(elm, ["make", input, "--optimize", `--output=${output}`], {
-      cwd,
-      stdio: ["ignore", "ignore", "inherit"],
-    });
-    child.on("error", (error: NodeJS.ErrnoException) =>
-      reject(
-        new Error(
-          error.code === "ENOENT"
-            ? `There's no ${elm} to compile with. Install Elm with npm install elm, or say where it is with --elm.`
-            : `Couldn't run ${elm}: ${error.message}`,
-        ),
-      ),
-    );
-    child.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`elm make ${input} failed.`))));
-  });
-}
-
-function capitalize(text: string) {
-  return text.charAt(0).toUpperCase() + text.slice(1);
 }
 
 // Whether `path` is somewhere inside `folder`, and not `folder` itself.

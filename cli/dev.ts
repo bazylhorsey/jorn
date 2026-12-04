@@ -21,28 +21,7 @@ import { isIP, type AddressInfo, type Socket } from "node:net";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Duplex } from "node:stream";
 import { build, type Log } from "./build.ts";
-
-const types: Record<string, string> = {
-  ".html": "text/html; charset=utf-8",
-  ".js": "text/javascript; charset=utf-8",
-  ".mjs": "text/javascript; charset=utf-8",
-  ".css": "text/css; charset=utf-8",
-  ".json": "application/json",
-  ".xml": "application/xml",
-  ".txt": "text/plain; charset=utf-8",
-  ".svg": "image/svg+xml",
-  ".png": "image/png",
-  ".jpg": "image/jpeg",
-  ".jpeg": "image/jpeg",
-  ".gif": "image/gif",
-  ".webp": "image/webp",
-  ".avif": "image/avif",
-  ".ico": "image/x-icon",
-  ".woff": "font/woff",
-  ".woff2": "font/woff2",
-  ".pdf": "application/pdf",
-  ".webmanifest": "application/manifest+json",
-};
+import { ask } from "./worker.ts";
 
 // Where pages listen for a new build. Served HTML gets a small script that
 // reloads the page when one is ready.
@@ -96,7 +75,11 @@ export async function dev({
 }: DevOptions = {}): Promise<{ url: string; close: () => Promise<void> }> {
   cwd = resolve(cwd);
   const outDir = resolve(cwd, out);
-  const proxies = proxyList(proxy);
+  // Where the proxies send, checked, and the content type of each kind of
+  // file, from the command's Elm side.
+  const setup = await ask<{ proxies: { from: string; to: string }[]; types: Record<string, string> }>({ ask: "dev", proxy });
+  const proxies = setup.proxies.map(({ from, to }) => ({ from, to: new URL(to) }));
+  const { types } = setup;
   const options = { site, out, elm, cwd, log };
   await build(options);
 
@@ -114,7 +97,7 @@ export async function dev({
       forward(request, response, target);
       return;
     }
-    serve(outDir, request, response, listeners).catch((error) => {
+    serve(outDir, types, request, response, listeners).catch((error) => {
       if (!response.headersSent) response.writeHead(500, { "content-type": "text/plain; charset=utf-8" });
       response.end(`Jorn couldn't serve this: ${(error as Error).message}\n`);
     });
@@ -189,25 +172,6 @@ export async function dev({
 // ---- Proxying ---------------------------------------------------------------
 
 type Proxy = { from: string; to: URL };
-
-// The paths to send elsewhere, longest first, so `/api/v2` wins over `/api`.
-function proxyList(proxy: Record<string, string>): Proxy[] {
-  return Object.entries(proxy)
-    .map(([from, to]) => {
-      if (!from.startsWith("/")) throw new Error(`A proxy's path starts with a slash, like "/api". ${JSON.stringify(from)} doesn't.`);
-      let url: URL;
-      try {
-        url = new URL(to);
-      } catch {
-        throw new Error(`The proxy for ${from} needs an address like http://localhost:3000${from}. ${JSON.stringify(to)} isn't one.`);
-      }
-      if (url.protocol !== "http:" && url.protocol !== "https:") {
-        throw new Error(`The proxy for ${from} needs an http or https address. ${JSON.stringify(to)} isn't one.`);
-      }
-      return { from: from.length > 1 ? from.replace(/\/+$/, "") : from, to: url };
-    })
-    .sort((a, b) => b.from.length - a.from.length);
-}
 
 // Where a request goes, if it's under one of the proxies' paths: the
 // proxy's address with the rest of the path, and the query.
@@ -336,7 +300,7 @@ async function watched(cwd: string) {
   return folders;
 }
 
-async function serve(outDir: string, request: IncomingMessage, response: ServerResponse, listeners: Set<ServerResponse>) {
+async function serve(outDir: string, types: Record<string, string>, request: IncomingMessage, response: ServerResponse, listeners: Set<ServerResponse>) {
   const { pathname } = new URL(request.url ?? "/", "http://localhost");
   if (pathname === events) {
     response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-cache", connection: "keep-alive" });
