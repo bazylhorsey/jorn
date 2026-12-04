@@ -1,7 +1,7 @@
 module Jorn.Dev.Simulate exposing
     ( App, simple, application
     , Simulation, start
-    , message, event, click, input, submit
+    , message, event, click, input, typing, change, check, submit
     , model, view, history, Event(..), problem
     )
 
@@ -49,7 +49,7 @@ bring back with `message`.
 
 # Sending
 
-@docs message, event, click, input, submit
+@docs message, event, click, input, typing, change, check, submit
 
 
 # Inspecting
@@ -231,6 +231,57 @@ click target =
 input : Query -> String -> Simulation model msg -> Simulation model msg
 input target value =
     event target "input" [ ( "target", Encode.object [ ( "value", Encode.string value ) ] ) ]
+
+
+{-| Type into a field one character at a time: an `input` event for each,
+with the text so far as `target.value`, as a person typing would send.
+
+    simulation
+        |> Simulate.typing email "joe"
+
+sends the same events as
+
+    simulation
+        |> Simulate.input email "j"
+        |> Simulate.input email "jo"
+        |> Simulate.input email "joe"
+
+-}
+typing : Query -> String -> Simulation model msg -> Simulation model msg
+typing target text simulation =
+    String.foldl
+        (\char ( typed, sofar ) ->
+            let
+                next =
+                    typed ++ String.fromChar char
+            in
+            ( next, input target next sofar )
+        )
+        ( "", simulation )
+        text
+        |> Tuple.second
+
+
+{-| A `change` event with `target.value`, for `Event.onChange`, as a `select`
+or a field whose value was committed sends:
+
+    Simulate.change (Query.element (Query.tag "select")) "dark"
+
+-}
+change : Query -> String -> Simulation model msg -> Simulation model msg
+change target value =
+    event target "change" [ ( "target", Encode.object [ ( "value", Encode.string value ) ] ) ]
+
+
+{-| A `change` event with `target.checked`, for `Event.onCheck`, as a checkbox
+sends when it's ticked or unticked:
+
+    Simulate.check (Query.element (Query.attribute "type" "checkbox")) True
+
+-}
+check : Query -> Bool -> Simulation model msg -> Simulation model msg
+check target checked =
+    event target "change" [ ( "target", Encode.object [ ( "checked", Encode.bool checked ) ] ) ]
 
 
 {-| A form's `submit` event with its fields, as `( name, value )` pairs.

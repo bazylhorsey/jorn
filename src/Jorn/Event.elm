@@ -1,7 +1,7 @@
 module Jorn.Event exposing
     ( on, custom, Options
     , advanced, Handler
-    , onClick, onInput, onCheck, onSubmit, onSubmitFields
+    , onClick, onDoubleClick, onInput, onCheck, onSubmit, onSubmitFields
     , onMouseDown, onMouseUp, onMouseEnter, onMouseLeave, onMouseOver, onMouseOut
     , onKeydown, onKeyup, onKeypress
     , onChange, onFocus, onBlur
@@ -41,7 +41,7 @@ option only reaches the handler it wraps.
 
 # Common events
 
-@docs onClick, onInput, onCheck, onSubmit, onSubmitFields
+@docs onClick, onDoubleClick, onInput, onCheck, onSubmit, onSubmitFields
 
 
 # Mouse
@@ -159,6 +159,13 @@ type alias Handler msg =
 onClick : msg -> Attribute msg
 onClick msg =
     on "click" (Decode.succeed msg)
+
+
+{-| Fires on `dblclick`.
+-}
+onDoubleClick : msg -> Attribute msg
+onDoubleClick msg =
+    on "dblclick" (Decode.succeed msg)
 
 
 {-| Includes `target.value`.

@@ -19,10 +19,12 @@ type Msg
     | Signed (List ( String, String ))
     | Saved
     | Pressed String
+    | Subscribed Bool
+    | Picked String
 
 
 type alias Model =
-    { count : Int, name : String, fields : List ( String, String ), saved : Bool, key : String }
+    { count : Int, name : String, fields : List ( String, String ), saved : Bool, key : String, subscribed : Bool, plan : String }
 
 
 counter : Simulate.App () Int Msg
@@ -49,7 +51,7 @@ counter =
 form : Simulate.App String Model Msg
 form =
     Simulate.application
-        { init = \name -> ( { count = 0, name = name, fields = [], saved = False, key = "" }, Effect.none )
+        { init = \name -> ( { count = 0, name = name, fields = [], saved = False, key = "", subscribed = False, plan = "free" }, Effect.none )
         , update = update
         , view = view
         }
@@ -73,12 +75,23 @@ update msg model =
         Pressed key ->
             ( { model | key = key }, Effect.none )
 
+        Subscribed subscribed ->
+            ( { model | subscribed = subscribed }, Effect.none )
+
+        Picked plan ->
+            ( { model | plan = plan }, Effect.none )
+
 
 view : Model -> Element Msg
 view model =
     Html.form [ Event.onSubmitFields Signed ]
         [ Html.input [ Attribute.id "name", Attribute.value model.name, Event.onInput Typed, Event.onKeydown Pressed ]
         , Html.p [ Attribute.class "greeting" ] [ Element.text ("Hi " ++ model.name) ]
+        , Html.input [ Attribute.type_ "checkbox", Attribute.id "news", Attribute.checked model.subscribed, Event.onCheck Subscribed ]
+        , Html.select [ Attribute.id "plan", Event.onChange Picked ]
+            [ Html.option [ Attribute.value "free" ] [ Element.text "Free" ]
+            , Html.option [ Attribute.value "pro" ] [ Element.text "Pro" ]
+            ]
         , Html.button [ Event.on "click" (Decode.field "detail" Decode.int |> Decode.map (\_ -> Increment)) ] [ Element.text "Needs detail" ]
         , if model.saved then
             Html.p [ Attribute.class "saved" ] [ Element.text "Saved" ]
@@ -136,6 +149,38 @@ suite =
                     |> Query.find (Query.element (Query.class "greeting"))
                     |> Maybe.map Element.toString
                     |> Expect.equal (Just "<p class=\"greeting\">Hi Joe</p>")
+        , test "typing sends an input for each character, with the text so far" <|
+            \_ ->
+                let
+                    simulation =
+                        form
+                            |> Simulate.start ""
+                            |> Simulate.typing (Query.element (Query.id "name")) "Joe"
+                in
+                ( Simulate.model simulation |> .name, Simulate.history simulation |> List.map describeEvent )
+                    |> Expect.equal
+                        ( "Joe"
+                        , [ "event input on #name {\"target\":{\"value\":\"J\"}}"
+                          , "event input on #name {\"target\":{\"value\":\"Jo\"}}"
+                          , "event input on #name {\"target\":{\"value\":\"Joe\"}}"
+                          ]
+                        )
+        , test "change sends target.value" <|
+            \_ ->
+                form
+                    |> Simulate.start ""
+                    |> Simulate.change (Query.element (Query.id "plan")) "pro"
+                    |> Simulate.model
+                    |> .plan
+                    |> Expect.equal "pro"
+        , test "check sends target.checked" <|
+            \_ ->
+                form
+                    |> Simulate.start ""
+                    |> Simulate.check (Query.element (Query.id "news")) True
+                    |> Simulate.model
+                    |> .subscribed
+                    |> Expect.equal True
         , test "submit sends the form's fields" <|
             \_ ->
                 form

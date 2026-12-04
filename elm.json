@@ -7,6 +7,7 @@
     "exposed-modules": [
         "Jorn",
         "Jorn.Attribute",
+        "Jorn.Attribute.Svg",
         "Jorn.Element",
         "Jorn.Element.Html",
         "Jorn.Element.Keyed",

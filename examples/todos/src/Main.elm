@@ -7,6 +7,7 @@ jorn.js, which also keeps the list in localStorage.
 
 import Jorn
 import Jorn.Attribute as Attr
+import Jorn.Attribute.Svg as SvgAttr
 import Jorn.Effect as Effect exposing (Effect)
 import Jorn.Element as Element exposing (Element)
 import Jorn.Element.Html as Html
@@ -231,7 +232,7 @@ progress todos =
                 circumference * toFloat done / toFloat total
     in
     Svg.svg
-        [ Attr.attribute "viewBox" "0 0 40 40"
+        [ SvgAttr.viewBox "0 0 40 40"
         , Attr.class "progress"
         , Attr.role "progressbar"
         , Attr.ariaLabel "Completed"
@@ -239,14 +240,14 @@ progress todos =
         , Attr.ariaValuemax (String.fromInt total)
         , Attr.ariaValuenow (String.fromInt done)
         ]
-        [ Svg.circle [ Attr.class "track", Attr.attribute "cx" "20", Attr.attribute "cy" "20", Attr.attribute "r" "16" ] []
+        [ Svg.circle [ Attr.class "track", SvgAttr.cx "20", SvgAttr.cy "20", SvgAttr.r "16" ] []
         , Svg.circle
             [ Attr.class "fill"
-            , Attr.attribute "cx" "20"
-            , Attr.attribute "cy" "20"
-            , Attr.attribute "r" "16"
-            , Attr.attribute "stroke-dasharray" (String.fromFloat filled ++ " " ++ String.fromFloat circumference)
-            , Attr.attribute "transform" "rotate(-90 20 20)"
+            , SvgAttr.cx "20"
+            , SvgAttr.cy "20"
+            , SvgAttr.r "16"
+            , SvgAttr.strokeDasharray (String.fromFloat filled ++ " " ++ String.fromFloat circumference)
+            , SvgAttr.transform "rotate(-90 20 20)"
             ]
             []
         ]

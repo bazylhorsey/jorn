@@ -45,7 +45,11 @@ noPayload =
 suite : Test
 suite =
     describe "Jorn.Event"
-        [ test "routes a click to a nested handler" <|
+        [ test "onDoubleClick hears dblclick" <|
+            \_ ->
+                Event.route (incoming [ 0 ] "dblclick" noPayload) (Html.div [] [ Html.p [ Events.onDoubleClick Clicked ] [] ])
+                    |> Expect.equal (Ok Clicked)
+        , test "routes a click to a nested handler" <|
             \_ ->
                 Event.route (incoming [ 1, 1 ] "click" noPayload) view
                     |> Expect.equal (Ok Clicked)
