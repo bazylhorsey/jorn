@@ -319,10 +319,14 @@ unit =
             \_ ->
                 node Element.none
                     |> Expect.equal (Vdom.NodeText "")
-        , test "a root fragment with one child is that child" <|
+        , test "a root fragment with one child is wrapped too, so a second one is added without replacing it" <|
             \_ ->
-                Jorn.Patch.diff (Html.div [] []) (Element.fragment [ Element.none, Html.div [] [] ])
-                    |> expectPatches []
+                Jorn.Patch.diff (Element.fragment [ Element.none, Html.div [] [] ]) (Element.fragment [ Html.div [] [], Html.p [] [] ])
+                    |> expectPatches [ Append [] [ node (Html.p [] []) ] ]
+        , test "and taken away without replacing the one that stays" <|
+            \_ ->
+                Jorn.Patch.diff (Element.fragment [ Html.div [] [], Html.p [] [] ]) (Element.fragment [ Html.div [] [] ])
+                    |> expectPatches [ Truncate [] 1 ]
         , test "a root fragment with several children gets a layout-free wrapper" <|
             \_ ->
                 node (Element.fragment [ Element.text "a", Element.text "b" ])

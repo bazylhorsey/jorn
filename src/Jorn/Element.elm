@@ -160,9 +160,11 @@ fragment's place in its parent, as if they had been written there directly:
 Fragments can nest, and can grow or shrink between renders.
 
 A view always has one root, so a fragment as the whole of a view needs a
-stand-in. With no children it renders as an empty text node, with one it is
-that child, and with several they are wrapped in a `jorn-fragment` element
-styled `display: contents`, which leaves layout as if it weren't there.
+stand-in. With no children it renders as an empty text node, and otherwise its
+children are wrapped in a `jorn-fragment` element styled `display: contents`,
+which leaves layout as if it weren't there. A `Navigation.application`'s body
+is a fragment like that. It's wrapped even with one child, so a second one
+coming and going doesn't replace the first, with what the user typed in it.
 
 -}
 fragment : List (Element msg) -> Element msg

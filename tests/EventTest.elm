@@ -123,9 +123,9 @@ suite =
                 Event.route (incoming [ 1 ] "click" noPayload)
                     (Element.fragment [ Element.text "a", Html.button [ Events.onClick Clicked ] [] ])
                     |> Expect.equal (Ok Clicked)
-        , test "a root fragment with one child is that child" <|
+        , test "a root fragment's child is inside its wrapper, even when it's the only one" <|
             \_ ->
-                Event.route (incoming [] "click" noPayload)
+                Event.route (incoming [ 0 ] "click" noPayload)
                     (Element.fragment [ Element.none, Html.button [ Events.onClick Clicked ] [] ])
                     |> Expect.equal (Ok Clicked)
         , test "routes to keyed children by their position on screen" <|

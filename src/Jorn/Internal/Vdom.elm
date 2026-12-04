@@ -621,9 +621,11 @@ unique seen raw occurrence =
 
 {-| The node a view puts on screen. A view's root is a single node on the
 wire, so a fragment at the root needs a stand-in: with no children it's an
-empty text node, with one it's that child, and with several they're wrapped in
-a `jorn-fragment` element styled `display: contents`, which leaves layout as
-if the wrapper weren't there. A key at the root means nothing and is dropped.
+empty text node, and otherwise they're wrapped in a `jorn-fragment` element
+styled `display: contents`, which leaves layout as if the wrapper weren't
+there. One child is wrapped too, so a second one coming and going patches the
+wrapper instead of replacing the first. A key at the root means nothing and is
+dropped.
 
 A memo stands for one node too, so what it builds goes through this as well.
 
@@ -636,11 +638,8 @@ root html =
                 [] ->
                     Text ""
 
-                [ only ] ->
-                    unkey only
-
-                several ->
-                    Element "" "jorn-fragment" Normal [ Attr "style" "display: contents" ] several
+                children_ ->
+                    Element "" "jorn-fragment" Normal [ Attr "style" "display: contents" ] children_
 
         Keyed _ wrapped ->
             root wrapped

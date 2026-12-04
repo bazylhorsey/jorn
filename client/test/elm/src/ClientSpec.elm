@@ -435,13 +435,13 @@ label : Vdom.Element () -> Vdom.Element String
 label html =
     case html of
         Fragment kids ->
-            -- A root fragment with several children is wrapped in an element
-            -- of its own, which comes first on screen.
-            if List.length (Vdom.flatten kids) > 1 then
-                Tuple.first (labelChildren kids 1) |> Fragment
+            -- A root fragment with children is wrapped in an element of its
+            -- own, which comes first on screen.
+            if List.isEmpty (Vdom.flatten kids) then
+                Tuple.first (labelChildren kids 0) |> Fragment
 
             else
-                Tuple.first (labelChildren kids 0) |> Fragment
+                Tuple.first (labelChildren kids 1) |> Fragment
 
         _ ->
             Tuple.first (labelHelp html 0)

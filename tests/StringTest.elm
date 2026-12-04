@@ -164,7 +164,7 @@ structure =
             \_ ->
                 [ Element.none, Element.fragment [ Html.b [] [] ], Element.fragment [ Html.b [] [], Html.i [] [] ] ]
                     |> List.map Element.toString
-                    |> Expect.equal [ "", "<b></b>", "<jorn-fragment style=\"display: contents\"><b></b><i></i></jorn-fragment>" ]
+                    |> Expect.equal [ "", "<jorn-fragment style=\"display: contents\"><b></b></jorn-fragment>", "<jorn-fragment style=\"display: contents\"><b></b><i></i></jorn-fragment>" ]
         , test "keyed children render in order" <|
             \_ ->
                 Keyed.ul [] [ ( "b", Html.li [] [ Element.text "B" ] ), ( "a", Html.li [] [ Element.text "A" ] ) ]
