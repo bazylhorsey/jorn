@@ -20,13 +20,16 @@ jobs:
 
   # The package takes any Elm 0.19, and npm installs 0.19.3 now, so the Elm
   # tests, the client and the server run with 0.19.3, and again with 0.19.1.
+  # The first of each is named as main's rules require: elm and client.
   elm:
-    name: elm (Elm ${{ matrix.elm }})
+    name: ${{ matrix.check }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        elm: ["0.19.3", "0.19.1"]
+        include:
+          - { elm: "0.19.3", check: elm }
+          - { elm: "0.19.1", check: "elm (Elm 0.19.1)" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -60,16 +63,16 @@ jobs:
         working-directory: examples/site
 
   client:
-    name: client (Node ${{ matrix.node }}, Elm ${{ matrix.elm }})
+    name: ${{ matrix.check }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { node: 22, elm: "0.19.3" }
-          - { node: 24, elm: "0.19.3" }
-          - { node: 26, elm: "0.19.3" }
-          - { node: 22, elm: "0.19.1" }
+          - { node: 22, elm: "0.19.3", check: client }
+          - { node: 24, elm: "0.19.3", check: "client (Node 24)" }
+          - { node: 26, elm: "0.19.3", check: "client (Node 26)" }
+          - { node: 22, elm: "0.19.1", check: "client (Elm 0.19.1)" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -125,16 +128,16 @@ jobs:
         working-directory: cli/test
 
   server:
-    name: server (Node ${{ matrix.node }}, Elm ${{ matrix.elm }})
+    name: ${{ matrix.check }}
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
         include:
-          - { node: 22, elm: "0.19.3" }
-          - { node: 24, elm: "0.19.3" }
-          - { node: 26, elm: "0.19.3" }
-          - { node: 22, elm: "0.19.1" }
+          - { node: 22, elm: "0.19.3", check: server }
+          - { node: 24, elm: "0.19.3", check: "server (Node 24)" }
+          - { node: 26, elm: "0.19.3", check: "server (Node 26)" }
+          - { node: 22, elm: "0.19.1", check: "server (Elm 0.19.1)" }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -203,6 +206,16 @@ jobs:
       - name: Components and transports in ${{ matrix.browser }}
         run: node browser.ts ${{ matrix.browser }}
         working-directory: client/test
+
+  # The package builds with Elm 0.19.2 as well.
+  elm-0-19-2:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npx --yes elm@0.19.2-0 make --docs=docs.json
 
   package:
     name: package (Node ${{ matrix.node }})
