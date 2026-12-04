@@ -39,11 +39,15 @@ toReadableString element =
 
 
 {-| How text is written. Inside an HTML `script` or `style`, the browser reads
-text as it is, so it isn't escaped.
+text as it is, so it isn't escaped. It ends the element at the first `</`,
+which is written `<\/` instead, and inside a `script`, a `<!--` followed by
+`<script` would hide the rest of the page, so `<!--` is written `\u003C!--`.
+Both mean the same in JavaScript strings and in JSON.
 -}
 type TextMode
     = Escaped
     | RawText
+    | ScriptText
 
 
 type Shape msg
@@ -72,6 +76,9 @@ shape mode element =
 
                 RawText ->
                     Leaf (String.replace "</" "<\\/" content)
+
+                ScriptText ->
+                    Leaf (String.replace "<!--" "\\u003C!--" (String.replace "</" "<\\/" content))
 
         Fragment children ->
             Many (Vdom.flatten children)
@@ -112,7 +119,7 @@ shape mode element =
 
                     _ ->
                         Branch
-                            { open = start ++ ">"
+                            { open = start ++ ">" ++ keepNewline namespace tag kids
                             , close = "</" ++ tag ++ ">"
                             , content = Children (textMode namespace tag) kids
                             }
@@ -134,11 +141,34 @@ shape mode element =
 
 textMode : String -> String -> TextMode
 textMode namespace tag =
-    if namespace == "" && (tag == "script" || tag == "style") then
+    if namespace /= "" then
+        Escaped
+
+    else if tag == "script" then
+        ScriptText
+
+    else if tag == "style" then
         RawText
 
     else
         Escaped
+
+
+{-| The HTML parser drops a newline right after `<pre>`, `<textarea>` or
+`<listing>`, so one the content starts with needs another in front of it.
+-}
+keepNewline : String -> String -> List (Element msg) -> String
+keepNewline namespace tag kids =
+    case kids of
+        (Text content) :: _ ->
+            if namespace == "" && (tag == "pre" || tag == "textarea" || tag == "listing") && String.startsWith "\n" content then
+                "\n"
+
+            else
+                ""
+
+        _ ->
+            ""
 
 
 

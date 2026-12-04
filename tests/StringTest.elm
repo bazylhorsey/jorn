@@ -43,6 +43,25 @@ escaping =
                     ]
                     |> Element.toString
                     |> Expect.equal "<div><script>if (a < b && c) { x = \"<\\/script>\" }</script><style>a > b { color: red }</style></div>"
+        , test "a script's text can't start a comment that hides the rest of the page" <|
+            \_ ->
+                Html.script [ Attr.type_ "application/ld+json" ] [ Element.text "{\"name\": \"<!--<script>\"}" ]
+                    |> Element.toString
+                    |> Expect.equal "<script type=\"application/ld+json\">{\"name\": \"\\u003C!--<script>\"}</script>"
+        , test "a style's text keeps a comment opener, which means nothing there" <|
+            \_ ->
+                Html.style [] [ Element.text "<!-- a {} -->" ]
+                    |> Element.toString
+                    |> Expect.equal "<style><!-- a {} --></style>"
+        , test "a newline that starts a pre or a textarea survives the HTML parser" <|
+            \_ ->
+                Html.div []
+                    [ Html.pre [] [ Element.text "\nindented" ]
+                    , Html.textarea [ Attr.value "\nfirst line" ] []
+                    , Html.pre [] [ Element.text "no newline" ]
+                    ]
+                    |> Element.toString
+                    |> Expect.equal "<div><pre>\n\nindented</pre><textarea>\n\nfirst line</textarea><pre>no newline</pre></div>"
         , test "SVG style text is escaped, since the browser parses it" <|
             \_ ->
                 Svg.svg [] [ Svg.style [] [ Element.text "a > b {}" ] ]

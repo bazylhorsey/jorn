@@ -259,9 +259,12 @@ than as an attribute.
 
 Text inside an HTML `script` or `style` isn't escaped, since the browser
 reads it as it is; any `</` in it is written `<\/` so it can't close the
-element early. Raw HTML from `unsafeRawHtml` is written as it is. A tag or
-attribute name the browser would refuse, such as one with a space or a quote
-in it, is left out.
+element early, and any `<!--` in a script is written `\u003C!--` so it can't
+hide the rest of the page. Both mean the same in a JavaScript string or JSON.
+A newline at the start of a `pre` or `textarea` gets another in front of it,
+since the browser drops the first. Raw HTML from `unsafeRawHtml` is written
+as it is. A tag or attribute name the browser would refuse, such as one with a
+space or a quote in it, is left out.
 
 -}
 toString : Element msg -> String
