@@ -45,6 +45,9 @@ const PROTOCOL = 2;
 // At most one render per frame's worth of time, as in a browser. A lone event
 // still renders right away, and a `beforePaint` loop can't spin the server.
 const FRAME_MS = 16;
+// The most calls a session remembers sending the page. Its answer to any other
+// call is dropped.
+const ASKED = 1024;
 
 /** The names of the two ports Jorn talks to a program on, if they aren't `toJorn` and `fromJorn`. */
 export type PortNames = { toJorn?: string; fromJorn?: string };
@@ -200,6 +203,15 @@ export function session(
   const resuming: ((resumed: Resumed) => void)[] = []; // Waiting for the program's answer, in order.
   let lastSeq = 0; // The newest message whose server effects have run.
   let lastCall = 0; // The newest call seen, since the program sends calls the page skipped again.
+  // The calls the page was sent and hasn't answered, oldest first. Only these
+  // take an answer from the page, so it can't answer for a server effect.
+  const asked = new Set<number>();
+
+  function ask(id: number) {
+    asked.delete(id);
+    asked.add(id);
+    if (asked.size > ASKED) asked.delete(asked.values().next().value as number);
+  }
 
   function requestFrame() {
     if (frame) return;
@@ -236,7 +248,10 @@ export function session(
     for (const instruction of message.instructions) {
       if (instruction.effect !== "call" && instruction.effect !== "client") kept.push(instruction);
       else if (!Object.hasOwn(effects, instruction.name)) {
-        if (instruction.effect === "call") lastCall = Math.max(lastCall, instruction.id);
+        if (instruction.effect === "call") {
+          lastCall = Math.max(lastCall, instruction.id);
+          ask(instruction.id);
+        }
         kept.push(instruction);
       } else if (instruction.effect === "client") {
         if (fresh) run(instruction.name, instruction.payload).catch((error) => log.warn(`Jorn: the server effect ${instruction.name} failed: ${messageOf(error)}`));
@@ -285,7 +300,9 @@ export function session(
       else if (message.remount === true) tell(Number.isInteger(message.seen) ? { remount: true, seen: message.seen as number } : { remount: true });
       else if (typeof message.url === "string") tell({ url: message.url });
       else if (typeof message.link === "string") tell({ link: message.link });
-      else if (Number.isInteger(message.call)) tell(answerOf(message));
+      else if (Number.isInteger(message.call)) {
+        if (asked.delete(message.call as number)) tell(answerOf(message));
+      }
       else if (named(message.context, "key")) tell({ context: { key: message.context.key, value: message.context.value ?? null } });
       else if (named(message.attribute, "name") && (typeof message.attribute.value === "string" || message.attribute.value === null)) {
         tell({ attribute: { name: message.attribute.name, value: message.attribute.value as string | null } });

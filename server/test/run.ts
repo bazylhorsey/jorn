@@ -239,6 +239,11 @@ function quietLog() {
   check(JSON.stringify(sent).includes("notJson: failed: what notJson gave back can't be sent as JSON"), "and so is one whose value isn't JSON", { sent });
   check(running.length === 1, "one is still running", { running: running.length });
 
+  // The page answers for calls it wasn't sent: the one still running, the one
+  // that failed, and one that was never made.
+  for (const call of [3, 4, 99]) s.receive({ call, value: "the page's answer" });
+  await wait(40);
+
   // The page couldn't apply that message, so the calls go again, but the
   // server's don't run again.
   sent.length = 0;
@@ -248,6 +253,11 @@ function quietLog() {
   check(running.length === 1, "the one still running isn't started twice", { running: running.length });
   running[0]();
   await until(() => JSON.stringify(sent).includes("later: server waited 2"), "its answer reaches update once it's ready");
+  check(!JSON.stringify(sent).includes("later: the page's answer"), "and a page can't answer for it", { sent });
+  s.receive({ call: 1, value: { text: "the page's answer" } });
+  s.receive({ call: 2, value: 5 });
+  await until(() => JSON.stringify(sent).includes("wrong: 5"), "the page answers the calls it was sent");
+  check(JSON.stringify(sent).includes("measure: the page's answer"), "and those answers count", { sent });
 
   const caughtUp = await s.resume(0);
   check(
