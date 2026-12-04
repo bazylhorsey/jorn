@@ -65,6 +65,7 @@ const limited = attach(server, { ...common, path: "/limited", maxSessions: 1, ma
 const paced = attach(server, { ...common, path: "/paced", maxMessagesPerSecond: 10 });
 const patient = attach(server, { ...common, path: "/patient", heartbeat: 60_000 });
 const closing = attach(server, { ...common, path: "/closing" });
+const open = attach(server, { ...common, path: "/open", maxMessagesPerSecond: Infinity });
 
 // A TCP proxy between the pages and the server. `silence` stops bytes in
 // one or both directions without closing anything, `cut` kills every
@@ -510,16 +511,34 @@ function closed(socket) {
 }
 
 {
-  // With no limits set, as by default, nothing a page sends is turned away for
-  // its pace or its size, and its events still work after it.
+  // By default, a page that floods the server is closed, at 1,000 messages a
+  // second with bursts of twice that.
   const frames = [];
   const page = new WebSocket(`ws://127.0.0.1:${port}/app`);
+  page.on("message", (data) => frames.push(JSON.parse(data.toString())));
+  await new Promise((resolve) => page.on("open", resolve));
+  page.send(JSON.stringify({ join: { protocol: 2, flags: 1 } }));
+  await until(() => frames.some((frame) => "mount" in frame), "a page joins a server with the default limit");
+  const flooded = Promise.race([closed(page), new Promise((resolve) => setTimeout(resolve, 5000, "still open").unref?.())]);
+  for (let i = 0; i < 5000; i++) page.send(JSON.stringify({ painted: true }));
+  const code = await flooded;
+  check(code === 1008, "by default, a page sending more than 1,000 messages a second is closed", { code });
+  check(lines.some((line) => line.includes("more than 1000 messages a second")), "and the log says why", { lines });
+  await until(() => app.sessions === 0, "and its session is gone after the page");
+}
+
+{
+  // With `maxMessagesPerSecond: Infinity`, and no other limit set, nothing a
+  // page sends is turned away for its pace or its size, and its events still
+  // work after it.
+  const frames = [];
+  const page = new WebSocket(`ws://127.0.0.1:${port}/open`);
   page.on("message", (data) => frames.push(JSON.parse(data.toString())));
   let code = 0;
   page.on("close", (closedWith) => (code = closedWith));
   await new Promise((resolve) => page.on("open", resolve));
   page.send(JSON.stringify({ join: { protocol: 2, flags: 1 } }));
-  await until(() => frames.some((frame) => "mount" in frame), "a page joins a server with no limits set");
+  await until(() => frames.some((frame) => "mount" in frame), "a page joins a server with no limits");
   const path = pathTo(frames.find((frame) => "mount" in frame).mount, "open");
   const newest = () => Math.max(...frames.filter((frame) => "seq" in frame).map((frame) => frame.seq));
   for (let i = 0; i < 3000; i++) page.send(JSON.stringify({ painted: true }));
@@ -527,12 +546,12 @@ function closed(socket) {
   const from = frames.length;
   page.send(JSON.stringify({ event: { path, name: "click", event: {} }, seen: newest() }));
   await until(() => frames.slice(from).some((frame) => "seq" in frame), "the page's event still gets its patch", () => ({ code }), 10_000);
-  check(page.readyState === page.OPEN && code === 0, "with no limits set, a page may send fast and send big", { code, state: page.readyState });
+  check(page.readyState === page.OPEN && code === 0, "with no limits, a page may send fast and send big", { code, state: page.readyState });
   page.close(1000);
-  await until(() => app.sessions === 0, "and it leaves as usual");
+  await until(() => open.sessions === 0, "and it leaves as usual");
 }
 
-await Promise.all([app.close(), short.close(), brief.close(), limited.close(), paced.close(), patient.close()]);
+await Promise.all([app.close(), short.close(), brief.close(), limited.close(), paced.close(), patient.close(), open.close()]);
 await network.close();
 await new Promise((resolve) => server.close(resolve));
 

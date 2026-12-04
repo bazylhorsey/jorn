@@ -577,15 +577,18 @@ type PageSocket = WebSocket & { missedPing?: boolean; link?: Link };
  * `maxReplayBytes` of them. A page that closes on purpose ends its session
  * straight away.
  *
- * `attach` limits nothing a page does unless you set a limit:
- * `maxSessions` running at once, counting ones waiting for their page,
- * `maxMessagesPerSecond` from a page, in bursts of up to twice that, not
- * counting the `painted` messages the server asks for, `maxPayload` bytes in
- * a message from a page, and `maxBuffered` bytes waiting to go to a page that
- * isn't reading them. A page past `maxBuffered` is taken for gone, and gets
- * what it missed when it reconnects. Every session runs on one thread, so a
- * server open to anyone should set them, or limit pages in a proxy in front
- * of it. server/README.md has what sessions and events cost, to set them by.
+ * Every session runs on one thread, and a page sending nonstop would slow
+ * every other one, so `attach` closes a page that sends more than
+ * `maxMessagesPerSecond` messages a second: 1,000 unless you set it, with
+ * bursts of up to twice that. The `painted` messages the server asks for
+ * don't count, and `Infinity` turns the limit off. The other limits are off
+ * unless you set them: `maxSessions` running at once, counting ones waiting
+ * for their page, `maxPayload` bytes in a message from a page, and
+ * `maxBuffered` bytes waiting to go to a page that isn't reading them. A page
+ * past `maxBuffered` is taken for gone, and gets what it missed when it
+ * reconnects. A server open to anyone should set them, or limit pages in a
+ * proxy in front of it. server/README.md has what sessions and events cost,
+ * to set them by.
  *
  * `onSession` is how server code reaches the sessions. It's called as each
  * session starts, with the program's ports other than `toJorn` and
@@ -617,7 +620,7 @@ export function attach(
     poll = 25_000,
     transports = ["websocket", "sse", "polling"],
     maxSessions = Infinity,
-    maxMessagesPerSecond = Infinity,
+    maxMessagesPerSecond = 1_000,
     maxPayload = Infinity,
     maxBuffered = Infinity,
     log = console,

@@ -74,7 +74,7 @@ const guarded = attach(server, {
 // notices a page that stops reading is maxBuffered.
 const tight = attach(server, { ...common, path: "/tight", heartbeat: 60_000, maxBuffered: 512 * 1024 });
 // No limits, and a page that doesn't poll while it sends isn't taken for gone.
-const open = attach(server, { ...common, path: "/open", heartbeat: 60_000 });
+const open = attach(server, { ...common, path: "/open", heartbeat: 60_000, maxMessagesPerSecond: Infinity });
 const websocketsOnly = attach(server, { ...common, path: "/websockets-only", transports: ["websocket"] });
 const httpOnly = attach(server, { ...common, path: "/http-only", transports: ["sse", "polling"] });
 const closers = {
@@ -455,13 +455,26 @@ for (const transport of ["sse", "polling"]) {
 }
 
 {
-  // With no limits set, as by default, nothing a page sends is turned away for
-  // its pace or its size.
+  // By default, a page that floods the server loses its link, at 1,000
+  // messages a second with bursts of twice that.
+  const { link } = await (await join("/app", "polling")).json();
+  await until(() => app.sessions === 1, "a page joins a server with the default limit");
+  const answer = await send("/app", link, Array.from({ length: 5000 }, () => ({ painted: true })));
+  check(answer.status === 410, "by default, a page sending more than 1,000 messages a second loses its link", { status: answer.status });
+  const told = await poll("/app", link);
+  check(told.body.at(-1)?.closed?.code === 1008, "and its next poll says why", told);
+  check(lines.some((line) => line.includes("more than 1000 messages a second")), "and the log says why", { lines });
+  await until(() => app.sessions === 0, "and its session is gone");
+}
+
+{
+  // With `maxMessagesPerSecond: Infinity`, and no other limit set, nothing a
+  // page sends is turned away for its pace or its size.
   const { link } = await (await join("/open", "polling")).json();
-  await until(() => open.sessions === 1, "a page joins a server with no limits set");
+  await until(() => open.sessions === 1, "a page joins a server with no limits");
   const many = await send("/open", link, Array.from({ length: 3000 }, () => ({ painted: true })));
   const big = await send("/open", link, [{ painted: true, padding: "x".repeat(3 << 20) }]);
-  check(many.status === 204 && big.status === 204 && open.sessions === 1, "with no limits set, a page may send fast and send big", {
+  check(many.status === 204 && big.status === 204 && open.sessions === 1, "with no limits, a page may send fast and send big", {
     many: many.status,
     big: big.status,
     sessions: open.sessions,

@@ -109,7 +109,8 @@ Node 22.23.5 on Linux, on a 2.1 GHz Xeon:
 
 A session renders at most one frame every 16 ms, and frames cost more than
 the events that cause them, so a page sending 1,000 events a second costs
-about what one sending 250 does. `attach` sets no limits unless you do, and
-these figures are for setting yours: 1,000 messages a second is well above
-what pages send, and low enough that the events cost no more than the
-frames, and 4,000 sessions as busy as these take under 1 GiB.
+about what one sending 250 does. That's why `attach` limits a page to 1,000
+messages a second unless you set another rate: it's well above what pages
+send, and low enough that the events cost no more than the frames. It sets
+no other limits unless you do, and these figures are for setting yours:
+4,000 sessions as busy as these take under 1 GiB.
