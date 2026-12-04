@@ -170,6 +170,43 @@ await flushFrames();
 check($("increment").textContent === String(before + 10), "a message sent into a port updates the view", { got: $("increment").textContent });
 check(JSON.stringify(totals) === JSON.stringify([before + 10]), "and the program answers on its own port", { totals });
 
+// A field the user changed shows what the view says once update has had the
+// change, so one that update turned down goes back, as with elm/html.
+{
+  const type = (id, value) => {
+    $(id).value = value;
+    $(id).dispatchEvent(new window.Event("input", { bubbles: true }));
+  };
+  sent.length = 0;
+  type("digits", "12");
+  await flushFrames();
+  check($("digits").value === "12", "a change update takes stays", { value: $("digits").value });
+  type("digits", "12a");
+  check($("digits").value === "12a", "and what the user typed stays until update has had it");
+  await flushFrames();
+  check($("digits").value === "12", "a change update turns down is undone", { value: $("digits").value });
+  const handled = sent.filter((message) => "handled" in message).map((message) => message.handled);
+  check(
+    handled.length === 2 && handled[1] === handled[0] + 1 && sent.findIndex((message) => "handled" in message) > sent.findIndex((message) => message.patches),
+    "the program says which field events it has handled, after each render's patches",
+    { sent },
+  );
+  $("refused").click();
+  await flushFrames();
+  check(!$("refused").checked, "a box update won't tick is unticked again");
+  $("large").click();
+  await flushFrames();
+  check($("small").checked && !$("large").checked, "a radio button update won't choose gives way to the one before", {
+    small: $("small").checked,
+    large: $("large").checked,
+  });
+  type("short", "abc");
+  await flushFrames();
+  type("short", "abcd");
+  await flushFrames();
+  check($("short").value === "abc", "and a field whose form handles it goes back too", { value: $("short").value });
+}
+
 // Shutdown.
 app.shutdown();
 check(container.childNodes.length === 0, "shutdown empties the container");
@@ -326,5 +363,5 @@ if (failed) {
   process.exit(1);
 }
 console.log(
-  "PASSED: the runtime batches messages into one render per frame, runs every kind of effect, hands the page the program's own ports, and keeps what the page can't apply from stopping any program.",
+  "PASSED: the runtime batches messages into one render per frame, runs every kind of effect, hands the page the program's own ports, puts back a field whose change update turned down, and keeps what the page can't apply from stopping any program.",
 );

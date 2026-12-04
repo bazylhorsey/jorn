@@ -307,7 +307,8 @@ export function session(
   }
 
   // Frames are kept here and errors are logged here. Only what the page
-  // applies, numbered by the program, goes over the wire. This runs inside
+  // applies, numbered by the program, goes over the wire, and word of which
+  // field events the program has handled. This runs inside
   // the Elm runtime, which every session of the program shares, and a throw
   // there would stop them all, so nothing gets out.
   function fromProgram(message: FromProgram) {
@@ -327,6 +328,8 @@ export function session(
         kept(json);
         send(page, json);
       }
+      // Not kept: a later one says the same and more.
+      if ("handled" in message && Number.isInteger(message.handled)) send({ handled: message.handled }, JSON.stringify({ handled: message.handled }));
     } catch (error) {
       crash(error);
     }
@@ -411,7 +414,11 @@ export function session(
       // Only these. Frames, lifecycle and shutdown are the server's to decide.
       if (message.event !== undefined) {
         const event = message.event as Extract<ToProgram, { event: unknown }>["event"];
-        tell(Number.isInteger(message.seen) ? { event, seen: message.seen as number } : { event });
+        tell({
+          event,
+          ...(Number.isInteger(message.seen) ? { seen: message.seen as number } : {}),
+          ...(Number.isInteger(message.field) ? { field: message.field as number } : {}),
+        });
       } else if (message.painted === true) tell({ painted: true });
       else if (message.remount === true) tell(Number.isInteger(message.seen) ? { remount: true, seen: message.seen as number } : { remount: true });
       else if (typeof message.url === "string") tell({ url: message.url });

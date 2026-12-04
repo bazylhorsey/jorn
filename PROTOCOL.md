@@ -84,6 +84,8 @@ A patch message is a JSON array of patches. **Apply them strictly in order.** Th
 
 **Late updates.** Updates lag behind the user: the update for "Ba" can arrive after they've typed "Baz". So the client remembers the `value` and `checked` state each element had when it reported an event, and an update matching one of those is treated as an echo of the past and not written. An update to anything else, such as clearing a field, is applied. Within one patch message, an echo stays an echo, since one change can arrive as both an attribute and a property patch.
 
+**Changes turned down.** When `update` turns down a change, the view doesn't change, so no patch comes, and the field would go on showing it. So the page numbers each event from a field that has live state, its element's or its target's, as `field`, counting up from 1, and once the program has run `update` with that event and rendered, it sends `{ "handled": k }` with the last number it has had, after that render's patches. Then each field with no newer event of its own on its way shows what the view says again, `value` and `checked`, and for a `select`, its options' `selected`: the property the view sets, or else the attribute (`true` for `checked` and `selected` when present). A field the view sets neither for is the user's, and so is a file input's value. Choosing a radio button unchecks another, so the rest of its group, the radio buttons with the same `name` and form, is put back too. Like an update, this writes `value` only when it differs.
+
 **Resetting a property.** If the element's tag has the property natively, it goes back to its value on a freshly created element of that tag, unless an attribute of the same name is present, in which case it follows the attribute (`true` for boolean properties). Any other property is deleted.
 
 ## Patcher instructions
@@ -151,6 +153,7 @@ Program to page, on `toJorn`:
 | `{ "resumed": { "messages": [...], "remounted": bool } }` | The answer to `resume` (see [Server mode](#server-mode)) |
 | `{ "component": description }` | The answer to `describe` (see [Components](#components)): what a component's element passes on, or `null` for a program that isn't a component |
 | `{ "error": "..." }` | Log it. The program got an event or message it couldn't read |
+| `{ "handled": k }` | The program has run `update` with every field event up to `k`, and the page has the view since. Put back the fields whose changes it turned down (see [Changes turned down](#patches)) |
 | `{ "pong": true }` | The answer to `ping` |
 
 A program with URL routing adds `"routing": true` to every `mount`, and `"title": "..."` to a `mount` and to any `patches` message whose view changed the title. The page sets `document.title` to it.
@@ -162,7 +165,7 @@ Page to program, on `fromJorn`:
 | Message | Program behavior |
 |---|---|
 | `{ "url": "..." }` | Sent once when the page starts the program, and again whenever the address changes. A program with URL routing starts with the first, and gets `onUrlChange` for the rest. A component starts with the first too. Others ignore it |
-| `{ "event": { "path", "name", "event" }, "seen": n }` | Route the event to its handler in the view the page showed, and run `update` |
+| `{ "event": { "path", "name", "event" }, "seen": n, "field": k }` | Route the event to its handler in the view the page showed, and run `update`. With `field`, from a field with live state, ask for a frame, and send `{ "handled": k }` after its patches |
 | `{ "decide": { "path", "name", "event" }, "seen": n, "reply": object }` | Run the handler's decoder, but not `update`, and answer through `reply` before `send` returns (below) |
 | `{ "link": "..." }` | Someone clicked a link (see [URL routing](#url-routing)) |
 | `{ "frame": true }` | Run `beforePaint` messages, diff once, and send the patches and instructions |
@@ -212,7 +215,7 @@ Page to server:
 | Message | Server behavior |
 |---|---|
 | `{ "join": { "protocol": 2, "flags": ..., "csrfToken": "...", "session": "...", "seen": n, "url": "..." } }` | Must be first. Start a session for this page, or resume the one named by `session`. Everything but `protocol` is optional, and the server decides what to do with `flags` and `csrfToken`. `url` is the page's address: a new session's program gets it as its first `url`, and a resumed one gets it if it differs from the last address the page reported, since the page may have moved while it was away |
-| `{ "event": { "path", "name", "event" }, "seen": n }` | Pass it to the program. `event` holds only the fields in the handler's `include`, and `seen` is the last `seq` the page applied |
+| `{ "event": { "path", "name", "event" }, "seen": n, "field": k }` | Pass it to the program. `event` holds only the fields in the handler's `include`, `seen` is the last `seq` the page applied, and `field` numbers the events from fields |
 | `{ "painted": true }` | Pass it to the program |
 | `{ "remount": true, "seen": n }` | The page couldn't apply message `n`. Pass it to the program, which sends the whole view again, and the calls the page skipped |
 | `{ "call": n, ... }` | The answer to a call. Pass it to the program |
@@ -221,7 +224,7 @@ Page to server:
 | `{ "url": "..." }`, `{ "link": "..." }` | Pass it to the program (see [URL routing](#url-routing)) |
 | `{ "ping": true }` | Answer `{ "pong": true }` |
 
-Anything else from the page is ignored. Server to page, numbered by the program as in client mode (`session` and `pong` have no `seq`):
+Anything else from the page is ignored. Server to page, numbered by the program as in client mode (`session`, `handled` and `pong` have no `seq`):
 
 | Message | Page behavior |
 |---|---|
@@ -229,6 +232,7 @@ Anything else from the page is ignored. Server to page, numbered by the program 
 | `{ "seq": n, "mount": node, "painted": bool }` | Render the whole view, adopting what's there (below). If `painted` is `true`, send `{ "painted": true }` back |
 | `{ "seq": n, "patches": [...], "instructions": [...], "painted": bool }` | As in client mode: apply, run, and send `{ "painted": true }` back if asked |
 | `{ "seq": n, "navigate": instruction }` | As in client mode: change the address, and report it |
+| `{ "handled": k }` | As in client mode: put back the fields whose changes the program turned down. It isn't kept for a page that reconnects, since the next one says the same and more |
 | `{ "pong": true }` | Nothing. It only shows the server is there |
 
 `mount` and `patches` carry `routing` and `title` as in client mode, and `mount` carries `component` and `contexts`.

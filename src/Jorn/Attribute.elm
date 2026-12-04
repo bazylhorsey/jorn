@@ -585,8 +585,10 @@ for =
 
 
 {-| The value of a form control. Sent as the `value` attribute, so it shows up
-in server-rendered HTML. The client runtime keeps the live `value` property in
-sync with it.
+in server-rendered HTML. The page keeps what the field shows in step with it:
+when `update` turns down what someone typed, the field goes back to the
+model's value, as with elm/html. To start a field off without controlling it,
+use `defaultValue`.
 
     Html.input [ Attribute.value model.name, Event.onInput Rename ]
 
@@ -597,7 +599,9 @@ value v =
 
 
 {-| Present as an attribute when `True`. When `False`, sets the `checked`
-property to `false`, so a box the user ticked is reset too.
+property to `false`, so a box the user ticked is reset too. When `update` turns
+down a tick, or the choice of a radio button, the box or the whole group goes
+back to what the view says.
 
     Html.input [ Attribute.type_ "checkbox", Attribute.checked todo.done, Event.onCheck (SetDone todo.id) ]
 

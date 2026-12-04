@@ -89,10 +89,10 @@ function quietLog() {
 
   // A bad event is logged on the server and goes nowhere else.
   sent.length = 0;
-  click([9]);
+  click([99]);
   await wait(40);
   check(sent.length === 0, "nothing goes to the page for a bad event", { sent });
-  check(log.lines.some((line) => line.includes("No node at path [9]")), "the bad event is logged", { lines: log.lines });
+  check(log.lines.some((line) => line.includes("No node at path [99]")), "the bad event is logged", { lines: log.lines });
 
   // Server code talks to the program through its own ports.
   check(JSON.stringify(Object.keys(s.ports).sort()) === '["add","total"]', "a session has the program's other ports", { ports: Object.keys(s.ports) });
@@ -592,6 +592,28 @@ function closed(socket: WebSocket): Promise<{ code?: number; reason?: string; st
   check(log.lines.some((line) => line.includes("unlucky")), "and says why in the log", { lines: log.lines });
 }
 
+// ---- A field whose change update turns down -------------------------------------
+
+for (const transport of ["websocket", "polling"] as const) {
+  const before = app.sessions;
+  const { window } = new JSDOM("<!doctype html><html><body><div id=app></div></body></html>", { url: `${origin}/` });
+  const $ = (id) => window.document.getElementById(id);
+  const page = stream($("app"), "/app", { flags: 1, transport, heartbeat: 200 });
+  const type = (value) => {
+    $("digits").value = value;
+    $("digits").dispatchEvent(new window.Event("input", { bubbles: true }));
+  };
+  await until(() => $("digits")?.value === "1", `${transport}: a field shows its value`);
+  type("12");
+  type("12a");
+  await until(() => $("digits").value === "12", `${transport}: what update took stays, and what it turned down goes`);
+  $("refused").click();
+  await until(() => !$("refused").checked, `${transport}: a box update won't tick is unticked again`);
+  page.close();
+  window.close();
+  await until(() => app.sessions === before, `${transport}: the page's session ends`);
+}
+
 // ---- A page whose program throws ---------------------------------------------
 
 for (const transport of ["websocket", "polling"] as const) {
@@ -762,4 +784,4 @@ if (failed) {
   console.log(`FAILED: ${failed} problems`);
   process.exit(1);
 }
-console.log("PASSED: the server runs one program per page, batches renders, runs every kind of effect over the socket and server effects on the server, hands server code each session's ports, and refuses what it should.");
+console.log("PASSED: the server runs one program per page, batches renders, runs every kind of effect over the socket and server effects on the server, hands server code each session's ports, puts back a field whose change update turned down, and refuses what it should.");

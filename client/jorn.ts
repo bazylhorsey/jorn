@@ -162,6 +162,7 @@ export type FromProgram =
   | { resumed: Resumed }
   | { component: Description | null }
   | { error: string }
+  | { handled: number }
   | { pong: true };
 
 /** What a component's element reports about itself. */
@@ -180,7 +181,7 @@ export type ContextValue = { context: { key: string; value: unknown } };
 /** A message to the program, on its `fromJorn` port. */
 export type ToProgram =
   | { url: string }
-  | { event: Incoming; seen?: number }
+  | { event: Incoming; seen?: number; field?: number }
   | { decide: Incoming; seen: number; reply: Decision }
   | { link: string }
   | { frame: true }
@@ -202,7 +203,7 @@ export type Join = { protocol: number; flags?: unknown; csrfToken?: string; sess
 /** A message from the page to the server. */
 export type FromPage =
   | { join: Join }
-  | { event: Incoming; seen: number }
+  | { event: Incoming; seen: number; field?: number }
   | { painted: true }
   | { remount: true; seen: number }
   | Answer
@@ -215,7 +216,7 @@ export type FromPage =
   | { bye: true }; // Over HTTP, where closing a connection says nothing.
 
 /** A message from the server to the page. */
-export type ToPage = Mount | Patches | Navigation | { session: string } | { pong: true };
+export type ToPage = Mount | Patches | Navigation | { session: string } | { handled: number } | { pong: true };
 
 // ---- Programs ----------------------------------------------------------------
 
@@ -252,6 +253,7 @@ export type Patcher = {
   run(instructions: Instruction[]): void;
   contexts(contexts: Contexts): void;
   connected(yes: boolean): void;
+  handled(field: number): void;
   nodeAt(path: Path): ChildNode | null;
   unmount(): void;
 };
@@ -301,6 +303,11 @@ const properties = (el: Element) => el as unknown as Properties;
  * each event, so the patcher calls `decide` with the event before sending
  * it, and applies what comes back, which has to come back right away. Without
  * `decide`, as in server mode, only the handler's options apply.
+ *
+ * `send` gets a number with each event from a form field, counting up. Once
+ * the program has handled that event and its view since is on the page, call
+ * `handled` with the number, and a field whose change the program turned
+ * down shows what the view says again, as with elm/html.
  */
 export function connect(
   container: Element | ShadowRoot,
@@ -314,7 +321,7 @@ export function connect(
     internals,
     forms = true,
   }: {
-    send: (event: Incoming) => void;
+    send: (event: Incoming, field?: number) => void;
     decide?: (event: Incoming) => Decision | null | undefined;
     raw?: boolean;
     effects?: Record<string, ClientEffect>;
@@ -339,6 +346,9 @@ export function connect(
   const held = new WeakMap<Element, Map<string, Limit>>(); // debounce and throttle state, by event name
   const rawHtml = new WeakSet<Element>(); // elements whose content is raw HTML, opaque to Jorn
   const assigned = new WeakMap<Element, Set<string>>(); // property names Jorn assigned
+  const wanted = new WeakMap<Element, Properties>(); // the live state the view sets as properties, like checked: false
+  const unsettled = new Map<Element, number>(); // fields with events the program hasn't handled, and the last one's number
+  let fieldEvents = 0;
   let echoed = new Map<Element, Record<string, unknown>>(); // echoes skipped in the current batch
   let changing = false; // true while mount, patch or unmount is changing the DOM
 
@@ -439,8 +449,12 @@ export function connect(
     let names = assigned.get(el);
     if (!names) assigned.set(el, (names = new Set()));
     names.add(name);
-    if (isLive(el, name)) writeLive(el, name, value);
-    else assign(el, name, value);
+    if (isLive(el, name)) {
+      let live = wanted.get(el);
+      if (!live) wanted.set(el, (live = {}));
+      live[name] = value;
+      writeLive(el, name, value);
+    } else assign(el, name, value);
   }
 
   // A property the element won't take, like a read-only one, a file input's
@@ -468,6 +482,7 @@ export function connect(
         : properties(fresh)[name];
       setProperty(el, name, value);
       assigned.get(el)?.delete(name);
+      if (wanted.has(el)) delete wanted.get(el)![name];
     } else {
       try {
         delete properties(el)[name];
@@ -553,7 +568,13 @@ export function connect(
     }
     for (const [name, given] of attrs) {
       const value = safeAttribute(name, given);
-      if (attributeIs(dom, name, value)) continue;
+      if (attributeIs(dom, name, value)) {
+        // Server-rendered HTML holds a textarea's value as its content. It
+        // goes on as the attribute too, as on a textarea the page makes, so
+        // it can put back a change, and what the user typed stays.
+        if (!dom.hasAttribute(name)) dom.setAttribute(name, value);
+        continue;
+      }
       dom.setAttribute(name, value);
       live.add(name);
     }
@@ -643,7 +664,12 @@ export function connect(
     if (changing) return;
     const path = pathOf(el);
     if (!path) return;
-    remember(el);
+    const fields = fieldsOf(el, event.target);
+    const field = fields.length > 0 ? ++fieldEvents : undefined;
+    for (const each of fields) {
+      remember(each);
+      unsettled.set(each, field!);
+    }
     const include = options.include ?? NO_FIELDS;
     const payload: Record<string, unknown> = raw ? (event as unknown as Record<string, unknown>) : pick(event, include);
     if (include.includes("formFields")) payload.formFields = formFields(event);
@@ -655,18 +681,75 @@ export function connect(
       if (answer?.stopPropagation === true) event.stopPropagation();
     }
     if ((options.debounce ?? 0) > 0 || (options.throttle ?? 0) > 0) {
-      limited(el, event.type, options, payload);
+      limited(el, event.type, options, payload, field);
     } else {
       flushHeld();
-      send({ path, name: event.type, event: payload });
+      send({ path, name: event.type, event: payload }, field);
     }
+  }
+
+  // The fields whose value or checked state an event may have changed: its
+  // element's, and its target's, for a handler on a form or another
+  // ancestor. Only Jorn's own.
+  function fieldsOf(el: Element, target: EventTarget | null) {
+    const fields: Element[] = [];
+    if (isField(el)) fields.push(el);
+    const other = target as Element | null;
+    if (other && other !== el && other.nodeType === 1 && isField(other) && pathOf(other)) fields.push(other);
+    return fields;
+  }
+
+  function isField(el: Element) {
+    return isLive(el, "value") || isLive(el, "checked");
+  }
+
+  // The program has handled every field event up to `field`, and its view
+  // since is on the page. A field the user changed, with no events of its
+  // own still on their way, shows what the view says, which is what the
+  // user's change became, or what it was before if the program turned it
+  // down. Choosing a radio button unchecks another, so its group is put back
+  // too.
+  function handled(field: number) {
+    for (const [el, last] of unsettled) {
+      if (last > field) continue;
+      unsettled.delete(el);
+      reported.delete(el);
+      for (const each of radioGroup(el)) putBack(each);
+    }
+  }
+
+  function putBack(el: Element) {
+    if (unsettled.has(el) || !el.isConnected) return;
+    // A file input's value can only be cleared, which would lose the file.
+    if (el.localName === "input" && (el as HTMLInputElement).type === "file") return;
+    putBackLive(el, "value");
+    putBackLive(el, "checked");
+    if (el.localName === "select") for (const option of (el as HTMLSelectElement).options) putBackLive(option, "selected");
+  }
+
+  function putBackLive(el: Element, name: string) {
+    if (!isLive(el, name)) return;
+    const live = wanted.get(el);
+    // What a property sets wins over the attribute, as when the field was made.
+    const want = live && Object.hasOwn(live, name) ? live[name] : name === "value" ? el.getAttribute(name) : el.hasAttribute(name) ? true : undefined;
+    // A field the view doesn't set is the user's.
+    if (want === undefined || want === null) return;
+    if (properties(el)[name] !== want) assign(el, name, want);
+  }
+
+  function radioGroup(el: Element): Element[] {
+    const input = el as HTMLInputElement;
+    if (el.localName !== "input" || input.type !== "radio" || !input.name) return [el];
+    return [...container.querySelectorAll("input")].filter(
+      (other) => other === el || (other.type === "radio" && other.name === input.name && other.form === input.form),
+    );
   }
 
   // Debounce and throttle hold events back here, so dropped ones never leave
   // the page. What's held is the latest event's payload, picked when it
   // fired. Its path is worked out when it's sent, so it fits the tree on
   // screen by then, and an element that's gone by then sends nothing.
-  function limited(el: Element, name: string, { debounce = 0, throttle = 0 }: EventOptions, payload: Record<string, unknown>) {
+  function limited(el: Element, name: string, { debounce = 0, throttle = 0 }: EventOptions, payload: Record<string, unknown>, field: number | undefined) {
     let byName = held.get(el);
     if (!byName) held.set(el, (byName = new Map()));
     let limit = byName.get(name);
@@ -676,18 +759,18 @@ export function connect(
     if (debounce > 0) {
       // Send the last one once they stop. With throttle too, don't hold
       // them back longer than that.
-      current.hold(payload);
+      current.hold(payload, field);
       clearTimeout(current.debounce);
       current.debounce = setTimeout(() => current.flush(), debounce);
       if (throttle > 0 && !current.throttle) current.throttle = setTimeout(() => current.flush(), throttle);
     } else if (current.throttle) {
       // Throttle on its own, mid-interval: keep the latest.
-      current.hold(payload);
+      current.hold(payload, field);
     } else {
       // The first goes now. The latest one held during the interval goes
       // when it ends, and starts the next one.
       flushHeld();
-      report(el, name, payload);
+      report(el, name, payload, field);
       const interval = () => {
         current.throttle = setTimeout(() => {
           current.throttle = undefined;
@@ -709,6 +792,7 @@ export function connect(
     el: Element;
     name: string;
     pending: Record<string, unknown> | undefined = undefined;
+    field: number | undefined = undefined;
     waiting = false;
     debounce: ReturnType<typeof setTimeout> | undefined = undefined;
     throttle: ReturnType<typeof setTimeout> | undefined = undefined;
@@ -718,17 +802,18 @@ export function connect(
       this.name = name;
     }
 
-    hold(payload: Record<string, unknown>) {
+    hold(payload: Record<string, unknown>, field: number | undefined) {
       this.pending = payload;
+      this.field = field;
       this.waiting = true;
       holding.delete(this);
       holding.add(this);
     }
 
     flush() {
-      const { waiting, pending } = this;
+      const { waiting, pending, field } = this;
       this.cancel();
-      if (waiting && pending) report(this.el, this.name, pending);
+      if (waiting && pending) report(this.el, this.name, pending, field);
     }
 
     cancel() {
@@ -737,6 +822,7 @@ export function connect(
       this.debounce = this.throttle = undefined;
       this.waiting = false;
       this.pending = undefined;
+      this.field = undefined;
       holding.delete(this);
     }
   }
@@ -745,9 +831,9 @@ export function connect(
     for (const limit of [...holding]) limit.flush();
   }
 
-  function report(el: Element, name: string, payload: Record<string, unknown>) {
+  function report(el: Element, name: string, payload: Record<string, unknown>, field: number | undefined) {
     const path = pathOf(el);
-    if (path) send({ path, name, event: payload });
+    if (path) send({ path, name, event: payload }, field);
   }
 
   // Paths are computed when the event fires, so they're always correct for
@@ -1248,6 +1334,14 @@ export function connect(
       }
     },
 
+    /**
+     * The program has handled the field events numbered up to `field`, and
+     * its view since is on the page. See `connect`.
+     */
+    handled(field) {
+      if (Number.isInteger(field)) handled(field);
+    },
+
     /** The DOM node at a path, or `null`. Handy in tests. */
     nodeAt(path) {
       try {
@@ -1371,7 +1465,7 @@ function launch(
   let lost = false;
   const doc = (isShadowRoot(container) ? container.host : container).ownerDocument;
   const jorn = connect(container, {
-    send: (event) => lost || tell({ event, seen }),
+    send: (event, field) => lost || tell(field ? { event, seen, field } : { event, seen }),
     decide,
     raw: !strict,
     effects,
@@ -1393,7 +1487,7 @@ function launch(
     // Instructions can cause events, which belong to the view they run on.
     if ("seq" in message && Number.isInteger(message.seq)) seen = message.seq;
     if ("mount" in message) lost = false;
-    else if (lost && "patches" in message) return;
+    else if (lost && ("patches" in message || "handled" in message)) return;
     try {
       draw(jorn, routes, message, () => tellSafely({ painted: true }));
     } catch (error) {
@@ -1549,7 +1643,7 @@ function streaming(
     if (running && socket?.open) socket.send(JSON.stringify(message));
   };
   const jorn = connect(container, {
-    send: (event) => lost || post({ event, seen }),
+    send: (event, field) => lost || post(field ? { event, seen, field } : { event, seen }),
     effects,
     answer,
     // A value that comes while the page is away is sent again with the
@@ -2319,6 +2413,7 @@ function draw(jorn: Patcher, routes: Router, message: FromProgram | ToPage, pain
   if ("title" in message && typeof message.title === "string") routes.title(message.title);
   if (("mount" in message || "patches" in message) && message.painted) painted();
   if ("navigate" in message) routes.navigate(message.navigate);
+  if ("handled" in message) jorn.handled(message.handled);
 }
 
 // The page's side of URL routing, for apps made with

@@ -29,6 +29,11 @@ can check what an exception stops. Typing "read only" gives the field a
 property it won't take, and "client throws" runs a client effect called
 `explode` and then one called `note`, so tests can check what the page does
 with what goes wrong there.
+
+The fields at the end turn some changes down: `digits` takes only digits,
+`refused` can't be ticked, the `size` radio buttons can't be set to large, and
+`short`, which its form handles, takes three characters at most.
+
 -}
 port add : (Int -> msg) -> Sub msg
 
@@ -44,6 +49,9 @@ type alias Model =
     , keys : List String
     , asked : Bool
     , answers : List String
+    , digits : String
+    , size : String
+    , short : String
     }
 
 
@@ -59,12 +67,16 @@ type Msg
     | Add Int
     | Ask
     | Answered String (Result Effect.CallError String)
+    | Digits String
+    | Tick Bool
+    | Size String
+    | Short String
 
 
 main : Jorn.Program Int Model Msg
 main =
     Jorn.application
-        { init = \count -> ( { count = count, open = False, name = "", log = [], keys = [], asked = False, answers = [] }, Effect.none )
+        { init = \count -> ( { count = count, open = False, name = "", log = [], keys = [], asked = False, answers = [], digits = "1", size = "small", short = "" }, Effect.none )
         , update = update
         , view = view
         , subscriptions = \_ -> add Add
@@ -148,6 +160,30 @@ update msg model =
         Answered name result ->
             ( { model | answers = model.answers ++ [ name ++ ": " ++ describe result ] }, Effect.none )
 
+        Digits text ->
+            if String.all Char.isDigit text then
+                ( { model | digits = text }, Effect.none )
+
+            else
+                ( model, Effect.none )
+
+        Tick _ ->
+            ( model, Effect.none )
+
+        Size size ->
+            if size == "large" then
+                ( model, Effect.none )
+
+            else
+                ( { model | size = size }, Effect.none )
+
+        Short text ->
+            if String.length text <= 3 then
+                ( { model | short = text }, Effect.none )
+
+            else
+                ( model, Effect.none )
+
 
 describe : Result Effect.CallError String -> String
 describe result =
@@ -215,4 +251,10 @@ view model =
 
           else
             Element.none
+        , Html.input [ Attr.id "digits", Attr.value model.digits, Event.onInput Digits ]
+        , Html.input [ Attr.id "refused", Attr.type_ "checkbox", Attr.checked False, Event.onCheck Tick ]
+        , Html.input [ Attr.id "small", Attr.type_ "radio", Attr.name "size", Attr.checked (model.size == "small"), Event.onClick (Size "small") ]
+        , Html.input [ Attr.id "large", Attr.type_ "radio", Attr.name "size", Attr.checked (model.size == "large"), Event.onClick (Size "large") ]
+        , Html.form [ Event.custom "input" (Event.include [ "target.value" ]) (Decode.map Short (Decode.at [ "target", "value" ] Decode.string)) ]
+            [ Html.input [ Attr.id "short", Attr.value model.short ] ]
         ]

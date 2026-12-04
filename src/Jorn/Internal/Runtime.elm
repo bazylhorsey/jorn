@@ -85,6 +85,7 @@ type alias Live model msg =
     , provided : Dict String Value
     , subscribed : Dict String (Decode.Decoder msg)
     , outbox : List Value
+    , handled : Int
     }
 
 
@@ -213,6 +214,7 @@ begin config url keep ( model, Effect.Effect items ) =
             , provided = Dict.empty
             , subscribed = Dict.empty
             , outbox = []
+            , handled = 0
             }
 
         -- The contexts `init` provides and subscribes to go with the first
@@ -465,18 +467,22 @@ unreadable url =
 receive : Config flags model msg -> Incoming -> Live model msg -> ( Live model msg, Cmd (Message msg) )
 receive config kind live =
     case kind of
-        Event event seen ->
-            case viewSeen seen live of
-                Just ( screen, pruned ) ->
-                    case Events.route event screen of
-                        Ok msg ->
-                            updateWith config msg pruned
+        Event event seen field ->
+            let
+                ( routed, cmd ) =
+                    case viewSeen seen live of
+                        Just ( screen, pruned ) ->
+                            case Events.route event screen of
+                                Ok msg ->
+                                    updateWith config msg pruned
 
-                        Err problem ->
-                            ( say "error" (Encode.string (Events.errorToString problem)) pruned, Cmd.none )
+                                Err problem ->
+                                    ( say "error" (Encode.string (Events.errorToString problem)) pruned, Cmd.none )
 
-                Nothing ->
-                    ( say "error" (Encode.string (gone event)) live, Cmd.none )
+                        Nothing ->
+                            ( say "error" (Encode.string (gone event)) live, Cmd.none )
+            in
+            ( fieldEvent field routed, cmd )
 
         Decide event seen reply ->
             case Maybe.map Tuple.first (viewSeen seen live) |> Maybe.map (Events.decide event) of
@@ -807,7 +813,7 @@ else happens: the event itself follows as an ordinary `Event`.
 
 -}
 type Incoming
-    = Event Events.Incoming (Maybe Int)
+    = Event Events.Incoming (Maybe Int) Int
     | Decide Events.Incoming (Maybe Int) Value
     | Frame
     | Painted
@@ -833,7 +839,7 @@ type Incoming
 incoming : Decode.Decoder Incoming
 incoming =
     Decode.oneOf
-        [ Decode.map2 Event (Decode.field "event" Events.decoder) seenField
+        [ Decode.map3 Event (Decode.field "event" Events.decoder) seenField (Decode.oneOf [ Decode.field "field" Decode.int, Decode.succeed 0 ])
         , Decode.map3 Decide (Decode.field "decide" Events.decoder) seenField (Decode.field "reply" Decode.value)
         , Decode.field "frame" (Decode.succeed Frame)
         , Decode.field "painted" (Decode.succeed Painted)
@@ -1013,6 +1019,19 @@ context kind key fields =
     Encode.object (( "effect", Encode.string kind ) :: ( "key", Encode.string key ) :: fields)
 
 
+{-| The page numbers the events from form fields. After the next render, it
+hears the number of the last one `update` has seen, whatever became of it, and
+puts back a field whose change `update` turned down.
+-}
+fieldEvent : Int -> Live model msg -> Live model msg
+fieldEvent field live =
+    if field > 0 then
+        requestFrame { live | handled = max field live.handled }
+
+    else
+        live
+
+
 requestFrame : Live model msg -> Live model msg
 requestFrame live =
     if live.frameRequested then
@@ -1078,12 +1097,20 @@ render config live =
                     True
                     painted
                     |> carried
+
+        -- After the patches, so the page has the view the number goes with.
+        told =
+            if sent.handled > 0 then
+                say "handled" (Encode.int sent.handled) { sent | handled = 0 }
+
+            else
+                sent
     in
     ( if List.isEmpty ready.beforePaint then
-        sent
+        told
 
       else
-        requestFrame sent
+        requestFrame told
     , beforeCmds
     )
 

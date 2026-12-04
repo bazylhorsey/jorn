@@ -110,7 +110,7 @@ jorn.mount(tree);    // once, with the output of Jorn.Patch.encodeElement
 jorn.patch(patches); // after every update, with the output of Jorn.Patch.encode
 ```
 
-`send` receives `{ path, name, event }`, the message the client event decoder reads.
+`send` receives `{ path, name, event }`, the message the client event decoder reads, and for an event from a form field, a number counting up. Once your program has handled that event, and its view since is on the page, call `jorn.handled(number)`, and a field whose change it turned down shows the view's value again.
 
 ## Two modes
 
@@ -128,6 +128,7 @@ jorn.patch(patches); // after every update, with the output of Jorn.Patch.encode
 | `.mount(node)` | Render a whole tree. Whatever the container holds, like server-rendered HTML or an earlier mount, is adopted: nodes that fit the view are kept, and the rest is made to match. |
 | `.patch(patches)` | Apply patches strictly in order. Throws on a patch that doesn't fit the page, which means the page and the server have drifted apart. |
 | `.run(instructions)` | Run patcher instructions from `Jorn.Effect` (focus, scroll, custom events, named effects and calls), in order. Call it after the patches they came with. One that throws, or one this page doesn't know, doesn't stop the rest. |
+| `.handled(field)` | The program has handled every field event numbered up to `field`, and its view since is on the page. Fields whose changes it turned down show what the view says again. `start` and `stream` call it for you. |
 | `.nodeAt(path)` | The DOM node at a path, or `null`. |
 | `.unmount()` | Empty the container. |
 
@@ -140,6 +141,7 @@ jorn.patch(patches); // after every update, with the output of Jorn.Patch.encode
 - Events the browser fires because of a patch, like the `blur` Chrome sends when a patch removes the focused element, aren't reported. They aren't the user's doing.
 - `value`, `checked` and `selected` attributes are mirrored onto the live properties, so updates still show after a user has typed or clicked. `value` is only written when it changed, so the caret stays put.
 - Updates that arrive late, after the user has typed or clicked further, don't overwrite what's on screen: an update matching a value the user already reported is treated as an echo. Anything else, like clearing a field after a submit, is applied.
+- A change `update` turns down doesn't stay on screen, as with elm/html. A field that takes only digits goes back when someone types a letter, a box the model won't tick is unticked, and a radio button it won't choose gives way to the one before. That happens once the program says it has handled the field's events, so typing ahead of a slow server isn't undone.
 - What the page can't apply never reaches Elm. A property the element won't take, like a read-only one, is skipped with a warning. A client effect or a context subscriber that throws is reported like any uncaught exception, and the instructions after it still run. A patch that doesn't fit what's on screen makes the page ask the program for the whole view, in either mode, and skip patches until it comes. If the whole view doesn't fit either, the page waits for the next one rather than asking again. Elm keeps one work queue for every program compiled into the same file, and an exception thrown back into it would stop them all.
 - Nothing it's sent runs JavaScript. It skips `on...` attributes and the `innerHTML` and `outerHTML` properties, empties `javascript:` and `data:text/html` URLs, and creates each `script` element a view adds already marked as started, so it never runs. Those are the rules Elm applies before sending, and [PROTOCOL.md](../PROTOCOL.md#nodes) lists them. Scripts in the page's own HTML run as usual.
 

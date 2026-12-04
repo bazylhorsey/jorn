@@ -206,6 +206,19 @@ await extended
   .catch(() => check(false, "and typing in a field the app added after it"));
 const order = await extended.evaluate(() => [...document.getElementById("app").firstElementChild.children].slice(0, 5).map((child) => child.id));
 check(JSON.stringify(order) === '["increment","badge","open","field","name"]', "the app's patches leave the other node where it was", { order });
+
+// Typing and clicking a person does, which update turns down, is undone.
+await extended.click("#digits");
+await extended.keyboard.press("End");
+await extended.keyboard.type("2a");
+await extended
+  .waitForFunction(() => (document.getElementById("digits") as HTMLInputElement).value === "12", null, { timeout: 2000 })
+  .catch(() => check(false, "a key update turns down doesn't stay in the field"));
+await extended.click("#refused");
+await extended.click("#large");
+await new Promise((resolve) => setTimeout(resolve, 100));
+const states = await extended.evaluate(() => ["refused", "small", "large"].map((id) => (document.getElementById(id) as HTMLInputElement).checked));
+check(JSON.stringify(states) === "[false,true,false]", "nor does a tick or a choice it turns down", { states });
 check(extendedProblems.length === 0, "no errors or warnings in that page", { problems: extendedProblems });
 
 await browser.close();
@@ -218,5 +231,5 @@ if (failed) {
   process.exit(1);
 }
 console.log(
-  "PASSED: in a browser, a prerendered component shows before it's registered and is taken over as it is, takes part in its form, matches its states, delegates focus, adopts the page's styles, and can be moved, server components work over server-sent events and polling, and another script's nodes among an app's don't throw it off.",
+  "PASSED: in a browser, a prerendered component shows before it's registered and is taken over as it is, takes part in its form, matches its states, delegates focus, adopts the page's styles, and can be moved, server components work over server-sent events and polling, another script's nodes among an app's don't throw it off, and fields show what update made of a change.",
 );
