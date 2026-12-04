@@ -57,7 +57,7 @@ console.log(JSON.stringify(names));
 );
 const exported = JSON.parse(run("node", ["load.js"]));
 const expected = {
-  client: ["connect", "defineServerComponent", "start", "stream"],
+  client: ["connect", "defineServerComponent", "register", "start", "stream"],
   server: ["XMLHttpRequest", "attach", "render", "session"],
   build: ["build", "patcher"],
   dev: ["dev"],
