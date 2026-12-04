@@ -75,6 +75,11 @@ jobs:
       - name: URL routing
         run: node routing.ts
         working-directory: client/test
+      - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/ComponentSpec.elm src/ThemeSpec.elm src/PlainSpec.elm src/PrerenderSpec.elm --output=build/components.js
+        working-directory: client/test/elm
+      - name: Components, in the page and on a server
+        run: node component.ts
+        working-directory: client/test
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/Main.elm --output=build/main.js
         working-directory: examples/todos
       - name: Todos example
@@ -131,6 +136,22 @@ jobs:
         working-directory: client/test
       - name: URL routing on a server
         run: node routing.ts server
+        working-directory: client/test
+
+  browser:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: Playwright and Chromium
+        run: npm install --no-save playwright@1.63.0 && npx playwright install --with-deps chromium
+      - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/ComponentSpec.elm src/ThemeSpec.elm src/PlainSpec.elm src/PrerenderSpec.elm --output=build/components.js
+        working-directory: client/test/elm
+      - name: Components in Chromium
+        run: node browser.ts
         working-directory: client/test
 
   package:

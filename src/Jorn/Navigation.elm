@@ -117,6 +117,7 @@ application config =
                 { onUrlChange = \address -> Maybe.map config.onUrlChange (Url.fromString address)
                 , onLink = \current href -> config.onUrlRequest (request current href)
                 }
+        , component = Nothing
         }
 
 

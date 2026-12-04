@@ -26,11 +26,23 @@ answer into a message until the answer comes. It also keeps the call itself
 and which message carried it, so when the page gets the whole view again
 after skipping messages, the calls in those go again.
 
+The program also keeps the contexts it provides and the decoders of those it
+subscribes to. They go to the page with every whole view, which the page
+takes as the complete list, so a page that skipped messages, or one that
+starts showing a new session, ends up with exactly the program's.
+
+A component made with `Jorn.component` waits for the page's address before
+it starts, like a program with URL routing, so the page can ask it to
+describe itself (`describe`) without running its `init`. Its element reports
+attributes, properties, lifecycle and form callbacks, which become messages
+for the component's handlers.
+
 -}
 
 import Dict exposing (Dict)
 import Jorn.Effect exposing (Effect)
 import Jorn.Element exposing (Element)
+import Jorn.Internal.Component as Component
 import Jorn.Internal.Effect as Effect exposing (Item(..))
 import Jorn.Internal.Event as Events
 import Jorn.Internal.Html
@@ -48,7 +60,7 @@ type alias Ports msg =
 
 
 type State model msg
-    = Waiting Int (String -> Maybe ( model, Effect msg ))
+    = Waiting Int (List Incoming) (String -> Maybe ( model, Effect msg ))
     | Running (Live model msg)
     | Stopped
 
@@ -69,6 +81,8 @@ type alias Live model msg =
     , sent : List ( Int, Value )
     , calls : Dict Int (Pending msg)
     , callCount : Int
+    , provided : Dict String Value
+    , subscribed : Dict String (Decode.Decoder msg)
     , outbox : List Value
     }
 
@@ -104,6 +118,7 @@ type alias Config flags model msg =
     , subscriptions : model -> Sub msg
     , ports : Ports msg
     , routing : Maybe (Routing msg)
+    , component : Maybe (Component.Config msg)
     }
 
 
@@ -143,12 +158,12 @@ program config =
                         flush config (begin config "" 0 started)
 
                     AtUrl starting ->
-                        ( Waiting 0 starting, Cmd.none )
+                        ( Waiting 0 [] starting, Cmd.none )
         , update = \message state -> flush config (step config message state)
         , subscriptions =
             \state ->
                 case state of
-                    Waiting _ _ ->
+                    Waiting _ _ _ ->
                         config.ports.fromJorn FromClient
 
                     Running live ->
@@ -160,7 +175,7 @@ program config =
 
 
 begin : Config flags model msg -> String -> Int -> ( model, Effect msg ) -> ( State model msg, Cmd (Message msg) )
-begin config url keep ( model, effect ) =
+begin config url keep ( model, Effect.Effect items ) =
     let
         view =
             config.view model
@@ -184,10 +199,33 @@ begin config url keep ( model, effect ) =
             , sent = []
             , calls = Dict.empty
             , callCount = 0
+            , provided = Dict.empty
+            , subscribed = Dict.empty
             , outbox = []
             }
+
+        -- The contexts `init` provides and subscribes to go with the first
+        -- view, so they're there as soon as it is.
+        ( withContexts, others ) =
+            List.foldl
+                (\item ( acc, rest ) ->
+                    case item of
+                        Provide key value ->
+                            ( { acc | provided = Dict.insert key value acc.provided }, rest )
+
+                        Subscribe key decoder ->
+                            ( { acc | subscribed = Dict.insert key decoder acc.subscribed }, rest )
+
+                        Unsubscribe key ->
+                            ( { acc | subscribed = Dict.remove key acc.subscribed }, rest )
+
+                        _ ->
+                            ( acc, item :: rest )
+                )
+                ( initial, [] )
+                items
     in
-    running (perform config effect (mount config False initial))
+    running (perform config (Effect.Effect (List.reverse others)) (mount config False withContexts))
 
 
 {-| Send what's in the outbox, oldest first. Elm hands a port the commands in
@@ -217,7 +255,9 @@ post message live =
 
 
 {-| The whole view, saying whether the page should follow links and the
-browser's history for the program, and what the page's title is.
+browser's history for the program, what the page's title is, what a
+component's element passes on, and every context the program provides and
+subscribes to.
 -}
 mount : Config flags model msg -> Bool -> Live model msg -> Live model msg
 mount config painted live =
@@ -236,6 +276,14 @@ mountMessage config painted live =
                 [ ifTrue painted ( "painted", Encode.bool True )
                 , Maybe.map (\_ -> ( "routing", Encode.bool True )) config.routing
                 , Maybe.map (\title -> ( "title", Encode.string title )) live.title
+                , Maybe.map (\component -> ( "component", Component.describe component )) config.component
+                , ifTrue (not (Dict.isEmpty live.provided && Dict.isEmpty live.subscribed))
+                    ( "contexts"
+                    , Encode.object
+                        [ ( "provide", Encode.dict identity identity live.provided )
+                        , ( "subscribe", Encode.list Encode.string (Dict.keys live.subscribed) )
+                        ]
+                    )
                 ]
         )
         True
@@ -299,20 +347,31 @@ step config message state =
         Stopped ->
             ( state, Cmd.none )
 
-        Waiting keep starting ->
+        Waiting keep early starting ->
             case message of
                 FromClient value ->
                     case Decode.decodeValue incoming value of
                         Ok (Url url) ->
                             case starting url of
                                 Just started ->
-                                    begin config url keep started
+                                    begin config url keep (List.foldr (startWith config) started early)
 
                                 Nothing ->
                                     ( state, send config "error" (Encode.string (unreadable url)) )
 
                         Ok (Keep count) ->
-                            ( Waiting (max 0 count) starting, Cmd.none )
+                            ( Waiting (max 0 count) early starting, Cmd.none )
+
+                        Ok Describe ->
+                            ( state, send config "component" (description config) )
+
+                        -- What a component's element starts with, so its
+                        -- first view already shows it.
+                        Ok ((AttributeChanged _ _) as kind) ->
+                            ( Waiting keep (kind :: early) starting, Cmd.none )
+
+                        Ok ((PropertyChanged _ _) as kind) ->
+                            ( Waiting keep (kind :: early) starting, Cmd.none )
 
                         Ok Shutdown ->
                             ( Stopped, Cmd.none )
@@ -345,6 +404,23 @@ step config message state =
 running : ( Live model msg, Cmd (Message msg) ) -> ( State model msg, Cmd (Message msg) )
 running =
     Tuple.mapFirst Running
+
+
+{-| Hand `update` something a component's element reported before it
+started, keeping the effects of both.
+-}
+startWith : Config flags model msg -> Incoming -> ( model, Effect msg ) -> ( model, Effect msg )
+startWith config kind ( model, effect ) =
+    case elementMessage config kind of
+        Just msg ->
+            let
+                ( next, more ) =
+                    config.update msg model
+            in
+            ( next, Jorn.Effect.batch [ effect, more ] )
+
+        Nothing ->
+            ( model, effect )
 
 
 unreadable : String -> String
@@ -457,8 +533,106 @@ receive config kind live =
                 Nothing ->
                     ( live, Cmd.none )
 
+        Describe ->
+            ( say "component" (description config) live, Cmd.none )
+
+        AttributeChanged _ _ ->
+            fromElement config kind live
+
+        PropertyChanged _ _ ->
+            fromElement config kind live
+
+        Lifecycle _ ->
+            fromElement config kind live
+
+        FormReset ->
+            fromElement config kind live
+
+        FormRestore _ ->
+            fromElement config kind live
+
+        FormAutofill _ ->
+            fromElement config kind live
+
+        FormDisabled _ ->
+            fromElement config kind live
+
+        Context key value ->
+            case Dict.get key live.subscribed |> Maybe.andThen (decoded value) of
+                Just msg ->
+                    updateWith config msg live
+
+                -- A key the program stopped listening for, or a value its
+                -- decoder doesn't take.
+                Nothing ->
+                    ( live, Cmd.none )
+
         Shutdown ->
             ( live, Cmd.none )
+
+
+fromElement : Config flags model msg -> Incoming -> Live model msg -> ( Live model msg, Cmd (Message msg) )
+fromElement config kind live =
+    case elementMessage config kind of
+        Just msg ->
+            updateWith config msg live
+
+        Nothing ->
+            ( live, Cmd.none )
+
+
+{-| What a component's element reported, as a message for `update`, if the
+component listens for it. Anything else is dropped, as an element drops
+attributes it doesn't watch.
+-}
+elementMessage : Config flags model msg -> Incoming -> Maybe msg
+elementMessage config kind =
+    Maybe.andThen
+        (\component ->
+            case kind of
+                AttributeChanged name value ->
+                    Component.attributeDecoder name component |> Maybe.andThen (decoded value)
+
+                PropertyChanged name value ->
+                    Component.propertyDecoder name component |> Maybe.andThen (decoded value)
+
+                Lifecycle "connect" ->
+                    component.onConnect
+
+                Lifecycle "disconnect" ->
+                    component.onDisconnect
+
+                Lifecycle "adopt" ->
+                    component.onAdopt
+
+                FormReset ->
+                    component.onFormReset
+
+                FormRestore state ->
+                    Maybe.map (\toMsg -> toMsg state) component.onFormRestore
+
+                FormAutofill state ->
+                    Maybe.map (\toMsg -> toMsg state) component.onFormAutofill
+
+                FormDisabled disabled ->
+                    Maybe.map (\toMsg -> toMsg disabled) component.onFormDisabled
+
+                _ ->
+                    Nothing
+        )
+        config.component
+
+
+decoded : Value -> Decode.Decoder msg -> Maybe msg
+decoded value decoder =
+    Decode.decodeValue decoder value |> Result.toMaybe
+
+
+{-| A component's description, or `null` for a program that isn't one.
+-}
+description : Config flags model msg -> Value
+description config =
+    Maybe.map Component.describe config.component |> Maybe.withDefault Encode.null
 
 
 {-| The view the page showed when it last applied message `seen`: the newest
@@ -586,8 +760,13 @@ resumed remounted messages =
 firing, the animation frame we asked for, word that the last patches are on
 the page, a request for the whole view because the page lost track of it
 (with the message it couldn't apply), the page's address, a link someone
-clicked, the answer to a call, or a request to stop. A server can also ask
-for the view as HTML, for the first load of a page.
+clicked, the answer to a call, the value of a context the program subscribed
+to, or a request to stop. A server can also ask for the view as HTML, for the
+first load of a page.
+
+A component's element also reports its attributes and properties, its
+lifecycle (`connect`, `disconnect` and `adopt`) and what its form does, and
+the page can ask a component to describe itself.
 
 The question comes with a reply object to answer on (see `answer`). Nothing
 else happens: the event itself follows as an ordinary `Event`.
@@ -605,6 +784,15 @@ type Incoming
     | Url String
     | Link String
     | Answer Int Value
+    | Describe
+    | AttributeChanged String Value
+    | PropertyChanged String Value
+    | Lifecycle String
+    | FormReset
+    | FormRestore String
+    | FormAutofill String
+    | FormDisabled Bool
+    | Context String Value
     | Shutdown
 
 
@@ -622,6 +810,15 @@ incoming =
         , Decode.field "url" (Decode.map Url Decode.string)
         , Decode.field "link" (Decode.map Link Decode.string)
         , Decode.map2 Answer (Decode.field "call" Decode.int) Decode.value
+        , Decode.field "describe" (Decode.succeed Describe)
+        , Decode.field "attribute" (Decode.map2 AttributeChanged (Decode.field "name" Decode.string) (Decode.field "value" Decode.value))
+        , Decode.field "property" (Decode.map2 PropertyChanged (Decode.field "name" Decode.string) (Decode.field "value" Decode.value))
+        , Decode.field "lifecycle" (Decode.map Lifecycle Decode.string)
+        , Decode.field "formReset" (Decode.succeed FormReset)
+        , Decode.field "formRestore" (Decode.map FormRestore Decode.string)
+        , Decode.field "formAutofill" (Decode.map FormAutofill Decode.string)
+        , Decode.field "formDisabled" (Decode.map FormDisabled Decode.bool)
+        , Decode.field "context" (Decode.map2 Context (Decode.field "key" Decode.string) (Decode.field "value" Decode.value))
         , Decode.field "shutdown" (Decode.succeed Shutdown)
         ]
 
@@ -714,6 +911,33 @@ perform config (Effect.Effect items) live =
 
                         AfterPaint msg ->
                             ( { acc | afterPaint = msg :: acc.afterPaint }, cs, True )
+
+                        Provide key value ->
+                            ( { acc
+                                | instructions = context "provide" key [ ( "value", value ) ] :: acc.instructions
+                                , provided = Dict.insert key value acc.provided
+                              }
+                            , cs
+                            , True
+                            )
+
+                        Subscribe key decoder ->
+                            ( { acc
+                                | instructions = context "subscribe" key [] :: acc.instructions
+                                , subscribed = Dict.insert key decoder acc.subscribed
+                              }
+                            , cs
+                            , True
+                            )
+
+                        Unsubscribe key ->
+                            ( { acc
+                                | instructions = context "unsubscribe" key [] :: acc.instructions
+                                , subscribed = Dict.remove key acc.subscribed
+                              }
+                            , cs
+                            , True
+                            )
                 )
                 ( live, [], False )
                 items
@@ -725,6 +949,11 @@ perform config (Effect.Effect items) live =
         performed
     , Cmd.batch (List.reverse cmds)
     )
+
+
+context : String -> String -> List ( String, Value ) -> Value
+context kind key fields =
+    Encode.object (( "effect", Encode.string kind ) :: ( "key", Encode.string key ) :: fields)
 
 
 requestFrame : Live model msg -> Live model msg

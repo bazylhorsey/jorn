@@ -8,6 +8,7 @@
         "Jorn",
         "Jorn.Attribute",
         "Jorn.Attribute.Svg",
+        "Jorn.Component",
         "Jorn.Element",
         "Jorn.Element.Html",
         "Jorn.Element.Keyed",

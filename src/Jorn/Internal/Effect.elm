@@ -10,8 +10,13 @@ runtime numbers it and keeps the function that turns the page's answer into
 a message. `Navigate` instructions go to the page straight away, since the
 address has to change before the program hears about it.
 
+Contexts go to the patcher too, and the runtime keeps what the program
+provides and the decoders of what it subscribes to, so it can send the page
+all of them with the whole view, and decode the values the page sends back.
+
 -}
 
+import Json.Decode as Decode exposing (Decoder)
 import Json.Encode exposing (Value)
 
 
@@ -26,6 +31,9 @@ type Item msg
     | Navigate Value
     | BeforePaint msg
     | AfterPaint msg
+    | Provide String Value
+    | Subscribe String (Decoder msg)
+    | Unsubscribe String
 
 
 map : (a -> b) -> Effect a -> Effect b
@@ -53,3 +61,12 @@ mapItem f item =
 
         AfterPaint msg ->
             AfterPaint (f msg)
+
+        Provide key value ->
+            Provide key value
+
+        Subscribe key decoder ->
+            Subscribe key (Decode.map f decoder)
+
+        Unsubscribe key ->
+            Unsubscribe key

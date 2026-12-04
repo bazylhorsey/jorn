@@ -44,7 +44,7 @@ Statuses: **done** is available today. **partial** is available with a stated di
 | Mouse, keyboard, focus, blur, and change helpers | done | Keyboard helpers include `key`, so server components get it. |
 | Debounce and throttle | done | `Event.debounce` and `Event.throttle`. They run in the page, so dropped events never reach a server. |
 | Only the fields a handler includes, in the page too | done | On a server, handlers get only the fields in their `Event.include`. `start`'s `strict: true` and `Simulate.strict` do the same in the page and in tests, so a decoder that reads a field it doesn't include fails before the app reaches a server. |
-| Emitting custom events from a component | todo | |
+| Emitting custom events from a component | done | `Effect.event`, from the component's element, or from the `<jorn-server-component>` showing it. They bubble out of the shadow root. |
 
 ## Wire protocol and routing
 
@@ -59,11 +59,11 @@ Statuses: **done** is available today. **partial** is available with a stated di
 | Feature | Status | Notes |
 |---|---|---|
 | App runtime (`init`, `update`, `view` programs) | done | `Jorn.simple` and `Jorn.application`, started in the page with `start` from `jorn.js`. One diff per animation frame, however many messages arrive. |
-| Effects (`Effect.none`, `batch`, `map`, ...) | done | `Jorn.Effect`: Elm commands, focus and scrolling, paint timing, custom events, and functions the page registers, with `client`, or with `call`, which sends `update` what the function gives back, on a server too. Contexts come with #28. |
+| Effects (`Effect.none`, `batch`, `map`, ...) | done | `Jorn.Effect`: Elm commands, focus and scrolling, paint timing, custom events, and functions the page registers, with `client`, or with `call`, which sends `update` what the function gives back, on a server too. Contexts go between components with `provide` and `subscribe`, by the community context protocol, so they work with other libraries' components too. |
 | Browser patcher (small JavaScript) | done | [client/jorn.ts](client/jorn.ts). Checked against [tests/Reference.elm](tests/Reference.elm)'s semantics with randomized diffs in `client/test/`. |
 | Server components in a page (`Jorn.ServerComponent.element`, `<jorn-server-component>`) | done | Connects while it's in the document, and keeps the connection when it moves. |
 | Server runtime over a websocket (Node, Bun, Deno) | partial | Node, in [server/jorn.ts](server/jorn.ts), with `stream` in the page. Pages reconnect to their sessions and catch up, heartbeats and limits keep the server healthy, and elm/http works on the server. Bun and Deno come after 1.0, with #23. |
-| Components as custom elements (attributes, properties, slots, form association) | todo | |
+| Components as custom elements (attributes, properties, slots, form association) | done | `Jorn.component`, defined in the page with `register` from `jorn.js`. Attributes and properties become messages, the view goes in a shadow root that takes the page's stylesheets, and the element can take part in forms, have states for `:state()`, and name parts for `::part`. `Component.prerender` writes it as HTML with a declarative shadow root, which the element takes over. A component also runs on a server, in a `<jorn-server-component>`. |
 | Server-side rendering and hydration | done | `start` and `stream` adopt the HTML already in their element: nodes that fit the first view are kept and get their handlers, and only what differs is changed. Works with any HTML, from `jorn build`, a server, or elsewhere. `render` in [server/jorn.ts](server/jorn.ts) gives a program's first view as HTML. Apps pass their own flags into the page, since Jorn doesn't serialize the model. |
 | Server components over server-sent events or polling | todo | For hosts and proxies that don't allow websockets. |
 | URL routing | done | `Jorn.Navigation`, in the shape of `Browser.application` and `Browser.Navigation`: `init` gets the URL, link clicks become `onUrlRequest`, `onUrlChange` follows every change of address, and the view sets the title. Works in server mode: the page reports where it is and which links were clicked. |

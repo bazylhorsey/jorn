@@ -9,6 +9,9 @@
 //     patcher through ports. Pass `raw: true` and handlers get the live event
 //     object, so `include` isn't needed.
 //
+// A component made with Jorn.component runs in client mode in every element
+// `register` defines, with its view in the element's shadow root.
+//
 //   import { connect } from "./jorn.js";
 //
 //   const jorn = connect(document.getElementById("app"), {
@@ -20,7 +23,8 @@
 // For an app built with Jorn.simple or Jorn.application, `start` does all of
 // that for you when the program runs in the page, and `stream` does it when
 // the program runs on a server (server/jorn.ts). `defineServerComponent`
-// does it for every <jorn-server-component> in the page.
+// does it for every <jorn-server-component> in the page, and `register` for
+// every element of a component.
 //
 // This file is TypeScript that only adds types, so a browser can load it
 // with the types taken out, as `jorn build` does, and Node can run it as it
@@ -93,7 +97,28 @@ export type Instruction =
   | { effect: "scroll-into-view"; id: string }
   | { effect: "event"; name: string; detail: unknown }
   | { effect: "client"; name: string; payload: unknown }
-  | { effect: "call"; id: number; name: string; payload: unknown };
+  | { effect: "call"; id: number; name: string; payload: unknown }
+  | { effect: "provide"; key: string; value: unknown }
+  | { effect: "subscribe"; key: string }
+  | { effect: "unsubscribe"; key: string }
+  | { effect: "form-value"; value: string | null }
+  | { effect: "state"; name: string; on: boolean };
+
+/**
+ * What a component made with `Jorn.component` listens for, and how its
+ * element is made. Elm's `Component.describe`.
+ */
+export type Description = {
+  attributes: string[];
+  properties: string[];
+  formAssociated: boolean;
+  openShadowRoot: boolean;
+  delegatesFocus: boolean;
+  adoptStyles: boolean;
+};
+
+/** Every context a program provides, and every key it subscribes to. */
+export type Contexts = { provide: Record<string, unknown>; subscribe: string[] };
 
 /**
  * What became of an `Effect.call`, numbered like the call: what the function
@@ -111,8 +136,12 @@ export type Incoming = { path: Path; name: string; event: Record<string, unknown
 /** What an advanced handler decided for one event. */
 export type Decision = { preventDefault?: boolean; stopPropagation?: boolean };
 
-/** The first view, or the whole view again. */
-export type Mount = { seq: number; mount: Node; painted?: boolean; routing?: boolean; title?: string };
+/**
+ * The first view, or the whole view again. A component's says what its
+ * element passes on, and `contexts` is all of the program's, left out when
+ * there are none.
+ */
+export type Mount = { seq: number; mount: Node; painted?: boolean; routing?: boolean; title?: string; component?: Description; contexts?: Contexts };
 
 /** What changed since the last view, and the effects that go with it. */
 export type Patches = { seq: number; patches: Patch[]; instructions?: Instruction[]; painted?: boolean; title?: string };
@@ -131,7 +160,21 @@ export type FromProgram =
   | { frame: true }
   | { html: string; title?: string }
   | { resumed: Resumed }
+  | { component: Description | null }
   | { error: string };
+
+/** What a component's element reports about itself. */
+export type FromElement =
+  | { attribute: { name: string; value: string | null } }
+  | { property: { name: string; value: unknown } }
+  | { lifecycle: "connect" | "disconnect" | "adopt" }
+  | { formReset: true }
+  | { formRestore: string }
+  | { formAutofill: string }
+  | { formDisabled: boolean };
+
+/** The value of a context the program subscribed to. */
+export type ContextValue = { context: { key: string; value: unknown } };
 
 /** A message to the program, on its `fromJorn` port. */
 export type ToProgram =
@@ -143,6 +186,9 @@ export type ToProgram =
   | { painted: true }
   | { remount: true; seen?: number }
   | Answer
+  | ContextValue
+  | FromElement
+  | { describe: true }
   | { html: true }
   | { keep: number }
   | { resume: number }
@@ -158,6 +204,9 @@ export type FromPage =
   | { painted: true }
   | { remount: true; seen: number }
   | Answer
+  | ContextValue
+  | { attribute: { name: string; value: string | null } }
+  | { property: { name: string; value: unknown } }
   | { url: string }
   | { link: string }
   | { ping: true };
@@ -188,6 +237,7 @@ export type Program = { init(options?: { flags?: unknown }): { ports?: Ports } }
  * A function the program can call by name with `Effect.client` or
  * `Effect.call`. `payload` is the JSON value the program sent. What it
  * returns, or what its promise resolves to, is the answer to `Effect.call`.
+ * `container` is the element the app is in: for a component, its element.
  */
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 export type ClientEffect = (payload: any, context: { container: Element }) => unknown;
@@ -197,6 +247,8 @@ export type Patcher = {
   mount(node: Node): void;
   patch(patches: Patch[]): void;
   run(instructions: Instruction[]): void;
+  contexts(contexts: Contexts): void;
+  connected(yes: boolean): void;
   nodeAt(path: Path): ChildNode | null;
   unmount(): void;
 };
@@ -229,12 +281,17 @@ const properties = (el: Element) => el as unknown as Properties;
  * Take over `container` and return the patcher for it. The container's
  * contents belong to Jorn from here on: its only child is the root node.
  * Whatever it holds before the first mount, like server-rendered HTML, is
- * adopted: kept where it fits the view and replaced where it doesn't.
+ * adopted: kept where it fits the view and replaced where it doesn't. The
+ * container can be a shadow root, whose host is then the element the app is
+ * in: events come from it, and contexts are asked for from it.
  *
  * `effects` holds the functions Elm can call by name with `Effect.client`
  * and `Effect.call`. `answer` takes the answers to `Effect.call`, for the
  * program: without it, those functions still run, and their answers are
- * dropped.
+ * dropped. `context` takes the values of the contexts the program subscribes
+ * to. `internals` are the host's, for a component's form value and states,
+ * and `forms` is false for a host that takes no part in forms, like a
+ * `<jorn-server-component>`, which ignores form values.
  *
  * `decide` is for hosts whose program runs in the same page. A handler made
  * with `Event.advanced` decides `preventDefault` and `stopPropagation` for
@@ -243,29 +300,36 @@ const properties = (el: Element) => el as unknown as Properties;
  * `decide`, as in server mode, only the handler's options apply.
  */
 export function connect(
-  container: Element,
+  container: Element | ShadowRoot,
   {
     send,
     decide,
     raw = false,
     effects = {},
     answer = () => {},
+    context = () => {},
+    internals,
+    forms = true,
   }: {
     send: (event: Incoming) => void;
     decide?: (event: Incoming) => Decision | null | undefined;
     raw?: boolean;
     effects?: Record<string, ClientEffect>;
     answer?: (answer: Answer) => void;
+    context?: (value: ContextValue) => void;
+    internals?: ElementInternals;
+    forms?: boolean;
   },
 ): Patcher {
-  if (!container || container.nodeType !== 1) {
-    throw new TypeError("Jorn: connect needs a container element");
+  if (!container || (container.nodeType !== 1 && !isShadowRoot(container))) {
+    throw new TypeError("Jorn: connect needs a container element or shadow root");
   }
   if (typeof send !== "function") {
     throw new TypeError("Jorn: connect needs a send function");
   }
 
-  const doc = container.ownerDocument;
+  const host: Element = isShadowRoot(container) ? container.host : container;
+  const doc = host.ownerDocument;
   const handlers = new WeakMap<Element, Map<string, EventOptions>>();
   const pristine = new Map<string, Element>(); // "namespace tag" -> untouched element, for property defaults
   const reported = new WeakMap<Element, Reported>(); // what the user sent, not yet echoed
@@ -404,7 +468,7 @@ export function connect(
   // the result is always exactly what `create` would have built.
 
   // Make the children of `parent` into `children`.
-  function adoptChildren(parent: Element, children: Node[]) {
+  function adoptChildren(parent: Element | ShadowRoot, children: Node[]) {
     let at = parent.firstChild;
     for (let i = 0; i < children.length; i++) {
       const node = children[i];
@@ -804,12 +868,12 @@ export function connect(
         break;
       case "event": {
         const CustomEventOf = doc.defaultView?.CustomEvent ?? CustomEvent;
-        container.dispatchEvent(new CustomEventOf(instruction.name, { detail: instruction.detail, bubbles: true, composed: true }));
+        host.dispatchEvent(new CustomEventOf(instruction.name, { detail: instruction.detail, bubbles: true, composed: true }));
         break;
       }
       case "client": {
         const effect = Object.hasOwn(effects, instruction.name) ? effects[instruction.name] : undefined;
-        if (typeof effect === "function") effect(instruction.payload, { container });
+        if (typeof effect === "function") effect(instruction.payload, { container: host });
         else console.warn(`Jorn: no client effect called ${JSON.stringify(instruction.name)}`);
         break;
       }
@@ -820,7 +884,7 @@ export function connect(
         const { id, name, payload } = instruction;
         const effect = Object.hasOwn(effects, name) ? effects[name] : undefined;
         if (typeof effect === "function") {
-          new Promise((resolve) => resolve(effect(payload, { container }))).then(
+          new Promise((resolve) => resolve(effect(payload, { container: host }))).then(
             (value) => answer(returned(id, name, value)),
             (error) => answer({ call: id, error: messageOf(error) }),
           );
@@ -829,9 +893,145 @@ export function connect(
         }
         break;
       }
+      case "provide":
+        provide(instruction.key, instruction.value);
+        break;
+      case "subscribe":
+        request(instruction.key);
+        break;
+      case "unsubscribe":
+        forget(instruction.key);
+        break;
+      case "form-value":
+        if (forms) withInternals("a form value", (given) => given.setFormValue(instruction.value));
+        break;
+      case "state":
+        withInternals("a state", (given) => {
+          if (instruction.on) given.states.add(instruction.name);
+          else given.states.delete(instruction.name);
+        });
+        break;
       default:
         throw new Error(`Jorn: unknown effect ${JSON.stringify((instruction as { effect: unknown }).effect)}`);
     }
+  }
+
+  // Form values and states belong to a component's element. A
+  // `<jorn-server-component>` has states, and no part in forms.
+  function withInternals(what: string, use: (given: ElementInternals) => void) {
+    if (!internals) {
+      console.warn(`Jorn: only a component's element can have ${what}`);
+      return;
+    }
+    try {
+      use(internals);
+    } catch (error) {
+      console.warn(`Jorn: couldn't set ${what}: ${messageOf(error)}`);
+    }
+  }
+
+  // ---- Contexts ------------------------------------------------------------
+  //
+  // The context protocol: an element that wants a value dispatches a
+  // `context-request` event, which bubbles up through shadow roots and slots
+  // until something that provides its key answers by calling its callback.
+  // A request that subscribes is called again every time the value changes,
+  // until it calls the function it was given to unsubscribe.
+  //
+  // Elements start in any order, so a provider can come after the request.
+  // A provider announces each key it starts providing with a
+  // `context-provider` event, and a request nobody answered asks again then.
+
+  type Callback = (value: unknown, unsubscribe?: () => void) => void;
+  type Request = Event & { context?: unknown; contextTarget?: Element; callback?: Callback; subscribe?: boolean };
+
+  const provided = new Map<string, { value: unknown; subscribers: Map<Callback, () => void> }>();
+  // What the program subscribes to, and how to let go of the provider that
+  // answered, if one has. Only answers to the latest request for a key count.
+  const subscribed = new Map<string, (() => void) | null>();
+  const asking = new Map<string, Event>();
+  const unanswered = new Set<string>();
+  // Where the program listens for providers that come late: the document
+  // the host was in when it asked, which changes when it's adopted.
+  let listening: Document | null = null;
+
+  container.addEventListener("context-request", (event) => {
+    const { context: key, callback, subscribe } = event as Request;
+    if (typeof key !== "string" || typeof callback !== "function") return;
+    // The app's own requests are for whoever is above it.
+    if (event.composedPath()[0] === host) return;
+    const given = provided.get(key);
+    if (!given) return;
+    event.stopImmediatePropagation();
+    if (subscribe) {
+      const unsubscribe = () => {
+        given.subscribers.delete(callback);
+      };
+      given.subscribers.set(callback, unsubscribe);
+      callback(given.value, unsubscribe);
+    } else {
+      callback(given.value);
+    }
+  });
+
+  function provide(key: string, value: unknown) {
+    const given = provided.get(key);
+    if (!given) {
+      provided.set(key, { value, subscribers: new Map() });
+      const EventOf = doc.defaultView?.Event ?? Event;
+      host.dispatchEvent(Object.assign(new EventOf("context-provider", { bubbles: true, composed: true }), { context: key, contextTarget: host }));
+      return;
+    }
+    given.value = value;
+    for (const [callback, unsubscribe] of [...given.subscribers]) callback(value, unsubscribe);
+  }
+
+  // Ask whoever is above for the value of `key`, and keep listening.
+  function request(key: string) {
+    subscribed.get(key)?.();
+    subscribed.set(key, null);
+    const EventOf = doc.defaultView?.Event ?? Event;
+    const event: Request = new EventOf("context-request", { bubbles: true, composed: true });
+    const callback: Callback = (value, unsubscribe) => {
+      const current = subscribed.get(key);
+      // Stopped listening, or asked again since.
+      if (current === undefined || event !== asking.get(key)) {
+        unsubscribe?.();
+        return;
+      }
+      answered(key);
+      if (current && unsubscribe !== current) current();
+      subscribed.set(key, unsubscribe ?? null);
+      context({ context: { key, value: value === undefined ? null : value } });
+    };
+    asking.set(key, event);
+    unanswered.add(key);
+    Object.assign(event, { context: key, contextTarget: host, callback, subscribe: true });
+    host.dispatchEvent(event);
+    if (unanswered.has(key) && !listening) {
+      listening = host.ownerDocument;
+      listening.addEventListener("context-provider", providerCame);
+    }
+  }
+
+  function providerCame(event: Event) {
+    const key = (event as Request).context;
+    if (typeof key === "string" && unanswered.has(key) && event.composedPath()[0] !== host) request(key);
+  }
+
+  function answered(key: string) {
+    unanswered.delete(key);
+    if (!unanswered.size) {
+      listening?.removeEventListener("context-provider", providerCame);
+      listening = null;
+    }
+  }
+
+  function forget(key: string) {
+    subscribed.get(key)?.();
+    subscribed.delete(key);
+    asking.delete(key);
+    answered(key);
   }
 
   return {
@@ -864,6 +1064,33 @@ export function connect(
     /** Run patcher instructions from Jorn.Effect, in order, after patching. */
     run(instructions) {
       for (const instruction of instructions) runInstruction(instruction);
+    },
+
+    /**
+     * Provide and subscribe to exactly these contexts, as a whole view says:
+     * stop providing and subscribing to the rest.
+     */
+    contexts({ provide: values, subscribe: keys }) {
+      for (const key of [...provided.keys()]) if (!Object.hasOwn(values, key)) provided.delete(key);
+      for (const [key, value] of Object.entries(values)) provide(key, value);
+      const wanted = new Set(keys);
+      for (const key of [...subscribed.keys()]) if (!wanted.has(key)) forget(key);
+      for (const key of wanted) if (!subscribed.has(key)) request(key);
+    },
+
+    /**
+     * The host was added to the page, maybe somewhere else, or taken out.
+     * Subscriptions ask again from where it is, or let go of their providers
+     * until it's back.
+     */
+    connected(yes) {
+      for (const [key, unsubscribe] of [...subscribed]) {
+        unsubscribe?.();
+        subscribed.set(key, null);
+        asking.delete(key);
+        answered(key);
+        if (yes) request(key);
+      }
     },
 
     /** The DOM node at a path, or `null`. Handy in tests. */
@@ -914,13 +1141,30 @@ export function connect(
 export function start(
   program: Program,
   container: Element,
+  options: { flags?: unknown; effects?: Record<string, ClientEffect>; ports?: { toJorn?: string; fromJorn?: string }; strict?: boolean } = {},
+): { ports: Ports; shutdown: () => void } {
+  const { ports, shutdown } = launch(program, container, options);
+  return { ports, shutdown };
+}
+
+type PortNames = { toJorn?: string; fromJorn?: string };
+
+// What `start` does, in a container element or in a component's shadow root,
+// giving back what a component's element needs too: a way to tell the
+// program what happens to it, and the patcher. `early` is what a component's
+// element reported before its program started, which its first view shows.
+function launch(
+  program: Program,
+  container: Element | ShadowRoot,
   {
     flags,
     effects = {},
     ports = {},
     strict = false,
-  }: { flags?: unknown; effects?: Record<string, ClientEffect>; ports?: { toJorn?: string; fromJorn?: string }; strict?: boolean } = {},
-): { ports: Ports; shutdown: () => void } {
+  }: { flags?: unknown; effects?: Record<string, ClientEffect>; ports?: PortNames; strict?: boolean },
+  internals?: ElementInternals,
+  early: ToProgram[] = [],
+): { ports: Ports; shutdown: () => void; tell: (message: ToProgram) => void; jorn: Patcher } {
   const { toJorn = "toJorn", fromJorn = "fromJorn" } = ports;
   const app = program.init(flags === undefined ? {} : { flags });
   const out = app.ports?.[toJorn];
@@ -958,8 +1202,10 @@ export function start(
     raw: !strict,
     effects,
     answer: (answer) => running && tell(answer),
+    context: (value) => running && tell(value),
+    internals,
   });
-  const view = container.ownerDocument.defaultView;
+  const view = (isShadowRoot(container) ? container.host : container).ownerDocument.defaultView;
   const routes = router(container, (message) => running && tell(message));
   // One render per animation frame, however many messages arrive before it.
   const nextFrame =
@@ -977,7 +1223,9 @@ export function start(
     if ("error" in message && message.error) console.warn(`Jorn: ${message.error}`);
   }
   out.subscribe(receive);
-  // An app with URL routing starts once it knows where the page is.
+  for (const message of early) tell(message);
+  // An app with URL routing starts once it knows where the page is, and so
+  // does a component.
   if (view) tell({ url: view.location.href });
 
   return {
@@ -994,9 +1242,13 @@ export function start(
       running = false;
       routes.follow(false);
       out.unsubscribe(receive);
+      jorn.connected(false);
       tell({ shutdown: true });
       jorn.unmount();
     },
+
+    tell: (message) => running && tell(message),
+    jorn,
   };
 }
 
@@ -1029,13 +1281,32 @@ export function start(
 export function stream(
   container: Element,
   url: string | URL,
+  options: { flags?: unknown; csrfToken?: string; effects?: Record<string, ClientEffect>; heartbeat?: number } = {},
+): { close: () => void } {
+  const { close } = streaming(container, url, options, {});
+  return { close };
+}
+
+// What a `<jorn-server-component>` needs from `stream` to pass on what
+// happens to it: its internals, for states, and word of each whole view, with
+// what the component listens for, and of each session it picks up again.
+type Hooks = {
+  internals?: ElementInternals;
+  mounted?: (description: Description | undefined) => void;
+  resumed?: () => void;
+};
+
+function streaming(
+  container: Element,
+  url: string | URL,
   {
     flags,
     csrfToken,
     effects = {},
     heartbeat = 30_000,
-  }: { flags?: unknown; csrfToken?: string; effects?: Record<string, ClientEffect>; heartbeat?: number } = {},
-): { close: () => void } {
+  }: { flags?: unknown; csrfToken?: string; effects?: Record<string, ClientEffect>; heartbeat?: number },
+  hooks: Hooks,
+): { close: () => void; post: (message: FromPage) => void } {
   const view = container?.ownerDocument?.defaultView;
   const Socket = view?.WebSocket ?? globalThis.WebSocket;
   if (typeof Socket !== "function") {
@@ -1069,7 +1340,17 @@ export function stream(
   const post = (message: FromPage) => {
     if (running && socket?.readyState === socket?.OPEN) socket?.send(JSON.stringify(message));
   };
-  const jorn = connect(container, { send: (event) => post({ event, seen }), effects, answer });
+  const jorn = connect(container, {
+    send: (event) => post({ event, seen }),
+    effects,
+    answer,
+    // A value that comes while the page is away is sent again with the
+    // whole view's contexts.
+    context: (value) => joined && post(value),
+    // A `<jorn-server-component>`'s states are its own, and it isn't in forms.
+    internals: hooks.internals,
+    forms: !hooks.internals,
+  });
   function answer(reply: Answer) {
     const call = asked.get(reply.call);
     asked.delete(reply.call);
@@ -1157,13 +1438,15 @@ export function stream(
     if ("session" in message) {
       // A new session: whatever came before is someone else's. The same one
       // again: the answers that waited can go.
-      if (message.session !== session) {
+      const fresh = message.session !== session;
+      if (fresh) {
         seen = 0;
         held = [];
       }
       session = message.session;
       joined = true;
       for (const waiting of held.splice(0)) post(waiting);
+      if (!fresh) hooks.resumed?.();
       return;
     }
     if ("seq" in message && Number.isInteger(message.seq)) {
@@ -1175,6 +1458,7 @@ export function stream(
     const numbers = "patches" in message ? numberCalls(message.instructions ?? []) : [];
     try {
       draw(jorn, routes, message, () => post({ painted: true }));
+      if ("mount" in message) hooks.mounted?.(message.component);
     } catch (error) {
       // The page and the server disagree about what's on screen. The program
       // sends the whole view, and the calls from this message on again.
@@ -1221,9 +1505,251 @@ export function stream(
       const last = socket;
       stop("closed");
       last?.close(1000);
+      jorn.connected(false);
       jorn.unmount();
     },
+
+    post: (message) => joined && post(message),
   };
+}
+
+// ---- Components --------------------------------------------------------------
+
+/**
+ * Define a custom element for a component made with `Jorn.component`:
+ *
+ *   import { register } from "./jorn.js";
+ *
+ *   await register(Elm.Counter, "my-counter", {
+ *     effects: { copy: (text) => ... },        // for Effect.client and Effect.call
+ *   });
+ *
+ *   // <my-counter count="5"></my-counter>
+ *
+ * Every element with that name runs its own copy of the program, from when
+ * it's first added to the page, with its view in the element's shadow root.
+ * Its attributes, properties, lifecycle and form become messages for the
+ * component's handlers. `effects`, `ports` and `strict` are as for `start`,
+ * for every element.
+ *
+ * The program describes itself first, without starting, since some of that
+ * has to be fixed before there's an element. So the element is defined a
+ * moment later, when the promise resolves. Elements already in the page
+ * start then, and one with a declarative shadow root, as
+ * `Component.prerender` writes it, takes over the view in it.
+ *
+ * Throws if the name isn't a custom element name, like `my-counter`, or is
+ * defined already. Rejects if the program isn't a component.
+ */
+export function register(
+  program: Program,
+  name: string,
+  options: { effects?: Record<string, ClientEffect>; ports?: PortNames; strict?: boolean; window?: Window & typeof globalThis } = {},
+): Promise<void> {
+  const view = options.window ?? (globalThis as unknown as Window & typeof globalThis);
+  const registry = view.customElements;
+  if (!registry) throw new TypeError("Jorn: register needs a browser with custom elements");
+  if (!/^[a-z][^A-Z]*-/.test(name) || RESERVED_NAMES.has(name)) {
+    throw new SyntaxError(`Jorn: ${JSON.stringify(name)} isn't a custom element name, which is lowercase, starts with a letter and has a dash`);
+  }
+  let pending = registering.get(registry);
+  if (!pending) registering.set(registry, (pending = new Set()));
+  if (registry.get(name) || pending.has(name)) throw new Error(`Jorn: ${name} is already defined`);
+  pending.add(name);
+  return describe(program, options.ports ?? {})
+    .then((description) => registry.define(name, componentElement(view, program, description, options)))
+    .finally(() => pending.delete(name));
+}
+
+// Names the HTML standard keeps for itself.
+const RESERVED_NAMES = new Set(["annotation-xml", "color-profile", "font-face", "font-face-src", "font-face-uri", "font-face-format", "font-face-name", "missing-glyph"]);
+
+// Names `register` is defining, waiting for their programs to describe
+// themselves.
+const registering = new WeakMap<CustomElementRegistry, Set<string>>();
+
+// Ask a component's program what its element passes on, without starting it.
+function describe(program: Program, { toJorn = "toJorn", fromJorn = "fromJorn" }: PortNames): Promise<Description> {
+  return new Promise((resolve, reject) => {
+    const app = program.init();
+    const out = app.ports?.[toJorn];
+    const into = app.ports?.[fromJorn];
+    if (!out?.subscribe || !into?.send) {
+      throw new TypeError(`Jorn: register needs a program with ports called ${toJorn} and ${fromJorn}`);
+    }
+    function listen(message: FromProgram) {
+      if (!("component" in message)) return;
+      out?.unsubscribe(listen);
+      into?.send({ shutdown: true } satisfies ToProgram);
+      if (message.component) resolve(message.component);
+      else reject(new TypeError("Jorn: register needs a program made with Jorn.component"));
+    }
+    out.subscribe(listen);
+    into.send({ describe: true } satisfies ToProgram);
+  });
+}
+
+// The class of a component's elements.
+function componentElement(
+  view: Window & typeof globalThis,
+  program: Program,
+  { attributes, properties, formAssociated, openShadowRoot, delegatesFocus, adoptStyles }: Description,
+  options: { effects?: Record<string, ClientEffect>; ports?: PortNames; strict?: boolean },
+) {
+  const component = class extends view.HTMLElement {
+    static observedAttributes = attributes;
+    static formAssociated = formAssociated;
+
+    #internals: ElementInternals;
+    #root: ShadowRoot;
+    #app: ReturnType<typeof launch> | null = null;
+    #early: ToProgram[] = []; // What happened before the program started.
+    #values = new Map<string, unknown>(); // The properties' values.
+
+    constructor() {
+      super();
+      this.#internals = this.attachInternals();
+      // A declarative shadow root, from HTML, holds the first view already.
+      this.#root = this.#internals.shadowRoot ?? this.attachShadow({ mode: openShadowRoot ? "open" : "closed", delegatesFocus });
+      // A property set before the element was defined is the element's own,
+      // and hides the setter. Set it again.
+      const own = this as unknown as Properties;
+      for (const name of properties) {
+        if (!Object.hasOwn(this, name)) continue;
+        const value = own[name];
+        delete own[name];
+        own[name] = value;
+      }
+    }
+
+    connectedCallback() {
+      if (this.#app) {
+        this.#app.jorn.connected(true);
+      } else {
+        if (adoptStyles) void adoptStylesheets(this.#root);
+        this.#app = launch(program, this.#root, options, this.#internals, this.#early.splice(0));
+      }
+      this.#tell({ lifecycle: "connect" });
+    }
+
+    disconnectedCallback() {
+      this.#app?.jorn.connected(false);
+      this.#tell({ lifecycle: "disconnect" });
+    }
+
+    // Moved with moveBefore: still in the page, and nothing changes for it.
+    connectedMoveCallback() {}
+
+    adoptedCallback() {
+      if (adoptStyles) void adoptStylesheets(this.#root);
+      this.#tell({ lifecycle: "adopt" });
+    }
+
+    attributeChangedCallback(name: string, _before: string | null, after: string | null) {
+      this.#tell({ attribute: { name, value: after } });
+    }
+
+    formResetCallback() {
+      this.#tell({ formReset: true });
+    }
+
+    formStateRestoreCallback(state: unknown, mode: string) {
+      if (typeof state !== "string") return;
+      this.#tell(mode === "autocomplete" ? { formAutofill: state } : { formRestore: state });
+    }
+
+    formDisabledCallback(disabled: boolean) {
+      this.#tell({ formDisabled: disabled });
+    }
+
+    [GET_PROPERTY](name: string) {
+      return this.#values.get(name);
+    }
+
+    [SET_PROPERTY](name: string, value: unknown) {
+      this.#values.set(name, value);
+      this.#tell({ property: { name, value: value === undefined ? null : value } });
+    }
+
+    #tell(message: ToProgram) {
+      // Only what the element starts with matters before the program runs.
+      if (this.#app) this.#app.tell(message);
+      else if ("attribute" in message || "property" in message) this.#early.push(message);
+    }
+  };
+  for (const name of properties) {
+    // Its own callbacks can't be properties too. What it inherits, like
+    // `title`, can, as on any custom element.
+    if (Object.hasOwn(component.prototype, name) || isPrototypeKey(name)) {
+      console.warn(`Jorn: a component's element can't have a property called ${JSON.stringify(name)}`);
+      continue;
+    }
+    Object.defineProperty(component.prototype, name, {
+      get(this: InstanceType<typeof component>) {
+        return this[GET_PROPERTY](name);
+      },
+      set(this: InstanceType<typeof component>, value: unknown) {
+        this[SET_PROPERTY](name, value);
+      },
+      configurable: true,
+      enumerable: true,
+    });
+  }
+  return component;
+}
+
+const GET_PROPERTY = Symbol("get a component's property");
+const SET_PROPERTY = Symbol("set a component's property");
+
+// Give a component's shadow root the page's stylesheets, as copies, since a
+// stylesheet from the page can't be shared. One from another site can only be
+// read with CORS. Stylesheets still loading are waited for.
+const copies = new WeakMap<CSSStyleSheet, CSSStyleSheet>();
+
+async function adoptStylesheets(root: ShadowRoot) {
+  const doc = root.host.ownerDocument;
+  const Sheet = doc.defaultView?.CSSStyleSheet;
+  if (!Sheet || !("adoptedStyleSheets" in root)) return;
+  const loading = [...doc.querySelectorAll<HTMLLinkElement>("link[rel~=stylesheet]")]
+    .filter((link) => !link.sheet)
+    .map((link) => new Promise((done) => {
+      link.addEventListener("load", done, { once: true });
+      link.addEventListener("error", done, { once: true });
+    }));
+  await Promise.all(loading);
+  const sheets: CSSStyleSheet[] = [...doc.adoptedStyleSheets];
+  for (const sheet of doc.styleSheets) {
+    let copy = copies.get(sheet);
+    if (!copy) {
+      copy = new Sheet({ baseURL: sheet.href ?? undefined, media: sheet.media.mediaText });
+      try {
+        copyRules(sheet, copy);
+      } catch {
+        console.warn(`Jorn: a component can't adopt ${sheet.href ?? "a stylesheet"} from another site without CORS: give its <link> a crossorigin attribute`);
+        continue;
+      }
+      copies.set(sheet, copy);
+    }
+    sheets.push(copy);
+  }
+  root.adoptedStyleSheets = sheets;
+}
+
+// A copy can't have `@import` rules, so it gets the rules they import.
+// Reading the rules of a stylesheet from another site throws without CORS.
+function copyRules(from: CSSStyleSheet, into: CSSStyleSheet) {
+  for (const rule of from.cssRules) {
+    const imported = (rule as CSSImportRule).styleSheet;
+    if (imported) {
+      copyRules(imported, into);
+      continue;
+    }
+    try {
+      into.insertRule(rule.cssText, into.cssRules.length);
+    } catch {
+      // One a constructed stylesheet can't hold, like `@namespace`.
+    }
+  }
 }
 
 /**
@@ -1240,6 +1766,10 @@ export function stream(
  * Changing `route`, `flags` or `csrf-token` reconnects, which starts a new
  * session. Only the first call defines the element, so call it before
  * anything else does if you have effects to give it.
+ *
+ * A component made with `Jorn.component` gets the element's other
+ * attributes and properties that it listens for: their values whenever it
+ * shows a whole view, and every change after. Its states are the element's.
  */
 export function defineServerComponent({
   effects = {},
@@ -1253,7 +1783,11 @@ export function defineServerComponent({
     "jorn-server-component",
     class extends window.HTMLElement {
       static observedAttributes = ["route", "flags", "csrf-token"];
-      #app: { close: () => void } | null = null;
+      #app: ReturnType<typeof streaming> | null = null;
+      #internals = this.attachInternals();
+      #watched = new Set<string>(); // The component's attributes.
+      #values = new Map<string, unknown>(); // Its properties.
+      #observer: MutationObserver | null = null;
 
       connectedCallback() {
         if (!this.#app) this.#open();
@@ -1289,12 +1823,63 @@ export function defineServerComponent({
             console.warn("Jorn: a <jorn-server-component>'s flags aren't JSON");
           }
         }
-        this.#app = stream(this, route, { flags, csrfToken: this.getAttribute("csrf-token") ?? undefined, effects });
+        this.#app = streaming(
+          this,
+          route,
+          { flags, csrfToken: this.getAttribute("csrf-token") ?? undefined, effects },
+          {
+            internals: this.#internals,
+            mounted: (description) => this.#listen(description),
+            resumed: () => this.#sendAll(),
+          },
+        );
       }
 
       #close() {
         this.#app?.close();
         this.#app = null;
+      }
+
+      // A whole view says what the component listens for. Watch those, and
+      // send what they are now, which is news to a new session and catches
+      // up one that missed changes.
+      #listen(description: Description | undefined) {
+        this.#watched = new Set(description?.attributes ?? []);
+        if (this.#watched.size && !this.#observer) {
+          const Observer = window.MutationObserver;
+          this.#observer = new Observer((records) => {
+            for (const { attributeName: name } of records) {
+              if (name && this.#watched.has(name)) this.#app?.post({ attribute: { name, value: this.getAttribute(name) } });
+            }
+          });
+          this.#observer.observe(this, { attributes: true });
+        }
+        const own = this as unknown as Properties;
+        for (const name of description?.properties ?? []) {
+          if (this.#values.has(name) || isPrototypeKey(name)) continue;
+          // Set before the description came, as the element's own.
+          this.#values.set(name, own[name]);
+          delete own[name];
+          Object.defineProperty(this, name, {
+            get: () => this.#values.get(name),
+            set: (value: unknown) => {
+              this.#values.set(name, value);
+              this.#app?.post({ property: { name, value: value === undefined ? null : value } });
+            },
+            configurable: true,
+            enumerable: true,
+          });
+        }
+        this.#sendAll();
+      }
+
+      #sendAll() {
+        for (const name of this.#watched) {
+          if (this.hasAttribute(name)) this.#app?.post({ attribute: { name, value: this.getAttribute(name) } });
+        }
+        for (const [name, value] of this.#values) {
+          if (value !== undefined) this.#app?.post({ property: { name, value } });
+        }
       }
     },
   );
@@ -1308,6 +1893,7 @@ type Router = ReturnType<typeof router>;
 function draw(jorn: Patcher, routes: Router, message: FromProgram | ToPage, painted: () => void) {
   if ("mount" in message) {
     jorn.mount(message.mount);
+    jorn.contexts(message.contexts ?? { provide: {}, subscribe: [] });
     routes.follow(message.routing === true);
   }
   if ("patches" in message) {
@@ -1325,8 +1911,8 @@ function draw(jorn: Patcher, routes: Router, message: FromProgram | ToPage, pain
 // messages, and the program's navigation changes the address. The page
 // reports every change of address, so the URL the program sees is always the
 // browser's.
-function router(container: Element, send: (message: { url: string } | { link: string }) => void) {
-  const doc = container.ownerDocument;
+function router(container: Element | ShadowRoot, send: (message: { url: string } | { link: string }) => void) {
+  const doc = (isShadowRoot(container) ? container.host : container).ownerDocument;
   const view = doc.defaultView;
   let following = false;
 
@@ -1444,6 +2030,10 @@ function formFields(event: Event): [string, string][] {
   const fields: [string, string][] = [];
   for (const [name, value] of data) if (typeof value === "string") fields.push([name, value]);
   return fields;
+}
+
+function isShadowRoot(node: unknown): node is ShadowRoot {
+  return typeof node === "object" && node !== null && (node as { nodeType?: number }).nodeType === 11 && (node as ShadowRoot).host?.nodeType === 1;
 }
 
 function isElement(node: ChildNode | ParentNode): node is Element {

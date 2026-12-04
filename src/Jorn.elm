@@ -1,6 +1,7 @@
 module Jorn exposing
     ( Program, Ports
     , simple, application
+    , component
     , State, Message
     )
 
@@ -48,7 +49,8 @@ running app from outside it.
 
 For an app that owns the page's address, with links and the back button
 handled in Elm, see `Jorn.Navigation`. To build one as a static site, with a
-page of HTML for each of its routes, see `Jorn.Static`.
+page of HTML for each of its routes, see `Jorn.Static`. To package one as a
+custom element that any page or framework can use, see `component`.
 
 
 # Programs
@@ -61,14 +63,21 @@ page of HTML for each of its routes, see `Jorn.Static`.
 @docs simple, application
 
 
+# Components
+
+@docs component
+
+
 # Internals
 
 @docs State, Message
 
 -}
 
+import Jorn.Component as Component
 import Jorn.Effect exposing (Effect)
 import Jorn.Element exposing (Element)
+import Jorn.Internal.Component
 import Jorn.Internal.Runtime as Runtime
 import Json.Encode exposing (Value)
 
@@ -150,4 +159,66 @@ application config =
         , subscriptions = config.subscriptions
         , ports = config.ports
         , routing = Nothing
+        , component = Nothing
+        }
+
+
+{-| An app packaged as a custom element, which any page or framework can use
+like a built-in one:
+
+    main : Jorn.Program () Model Msg
+    main =
+        Jorn.component
+            { init = ( { count = 0 }, Effect.none )
+            , update = update
+            , view = view
+            , subscriptions = \_ -> Sub.none
+            , options =
+                [ Component.onAttributeChange "count"
+                    (Decode.string |> Decode.andThen countFrom)
+                ]
+            , ports = { toJorn = toJorn, fromJorn = fromJorn }
+            }
+
+`register` from `jorn.js` defines the element under a name of your choice,
+and every element with that name runs its own copy of the program, with its
+view in the element's shadow root:
+
+    import { register } from "./jorn.js";
+
+    register(Elm.Counter, "my-counter");
+
+    // <my-counter count="5"></my-counter>
+
+The page talks to a component through its attributes and properties, which
+`options` turn into messages (see `Jorn.Component`), and the component talks
+back with DOM events from `Effect.event`. Each element starts its program
+when it's first added to the page, and keeps it while it's moved or taken
+out, so a component that's taken out for good should stop its own
+subscriptions, for example on `Component.onDisconnect`.
+
+A component also runs on a server with `attach` from `jorn/server`, and shows
+in a `<jorn-server-component>` (see `Jorn.ServerComponent`), which passes on
+the attributes and properties it's given. There it renders without a shadow
+root, and has no part in forms.
+
+-}
+component :
+    { init : ( model, Effect msg )
+    , update : msg -> model -> ( model, Effect msg )
+    , view : model -> Element msg
+    , subscriptions : model -> Sub msg
+    , options : List (Component.Option msg)
+    , ports : Ports msg
+    }
+    -> Program () model msg
+component config =
+    Runtime.program
+        { init = \() -> Runtime.AtUrl (\_ -> Just config.init)
+        , update = config.update
+        , view = \model -> { title = Nothing, body = config.view model }
+        , subscriptions = config.subscriptions
+        , ports = config.ports
+        , routing = Nothing
+        , component = Just (Jorn.Internal.Component.configure config.options)
         }
