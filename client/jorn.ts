@@ -209,7 +209,8 @@ export type FromPage =
   | { property: { name: string; value: unknown } }
   | { url: string }
   | { link: string }
-  | { ping: true };
+  | { ping: true }
+  | { bye: true }; // Over HTTP, where closing a connection says nothing.
 
 /** A message from the server to the page. */
 export type ToPage = Mount | Patches | Navigation | { session: string } | { pong: true };
@@ -1255,7 +1256,7 @@ function launch(
 /**
  * Show a Jorn program that runs on a server in `container`, in server mode:
  * the program runs in `server/jorn.ts`, and this page applies its patches and
- * sends back events over a websocket.
+ * sends back events.
  *
  *   import { stream } from "./jorn.js";
  *
@@ -1265,12 +1266,18 @@ function launch(
  *   });
  *   app.close();                               // disconnect and empty the container
  *
- * A relative `url` is resolved against the page's address, and `http` and
- * `https` become `ws` and `wss`. `csrfToken` goes to the server with
- * `flags`, for its `authorize` check. `flags` can be a function, called each
- * time the page connects, so a fresh session after a reconnect starts from
- * what's current. The page's own address goes to the server too, for apps
- * with URL routing.
+ * A relative `url` is resolved against the page's address. `csrfToken` goes
+ * to the server with `flags`, for its `authorize` check. `flags` can be a
+ * function, called each time the page connects, so a fresh session after a
+ * reconnect starts from what's current. The page's own address goes to the
+ * server too, for apps with URL routing.
+ *
+ * `transport` is how the page reaches the server. `websocket`, the default,
+ * makes `http` and `https` addresses `ws` and `wss`. Where a host or proxy
+ * doesn't allow websockets, `sse` brings the server's messages down an event
+ * stream and sends the page's in POSTs, and `polling` asks for news in
+ * requests the server holds until there is some, which works wherever HTTP
+ * does.
  *
  * If the connection drops, the page reconnects, backing off up to five
  * seconds between tries, and picks up its session where it left off.
@@ -1281,11 +1288,24 @@ function launch(
 export function stream(
   container: Element,
   url: string | URL,
-  options: { flags?: unknown; csrfToken?: string; effects?: Record<string, ClientEffect>; heartbeat?: number } = {},
+  options: StreamOptions = {},
 ): { close: () => void } {
   const { close } = streaming(container, url, options, {});
   return { close };
 }
+
+/** What `stream` is given. See `stream`. */
+export type StreamOptions = {
+  flags?: unknown;
+  csrfToken?: string;
+  effects?: Record<string, ClientEffect>;
+  heartbeat?: number;
+  transport?: Transport;
+};
+
+/** How a page reaches its server component. See `stream`. */
+export type Transport = "websocket" | "sse" | "polling";
+const TRANSPORTS: readonly string[] = ["websocket", "sse", "polling"] satisfies Transport[];
 
 // What a `<jorn-server-component>` needs from `stream` to pass on what
 // happens to it: its internals, for states, and word of each whole view, with
@@ -1299,25 +1319,22 @@ type Hooks = {
 function streaming(
   container: Element,
   url: string | URL,
-  {
-    flags,
-    csrfToken,
-    effects = {},
-    heartbeat = 30_000,
-  }: { flags?: unknown; csrfToken?: string; effects?: Record<string, ClientEffect>; heartbeat?: number },
+  { flags, csrfToken, effects = {}, heartbeat = 30_000, transport = "websocket" }: StreamOptions,
   hooks: Hooks,
 ): { close: () => void; post: (message: FromPage) => void } {
   const view = container?.ownerDocument?.defaultView;
+  if (!TRANSPORTS.includes(transport)) {
+    throw new TypeError(`Jorn: a transport is websocket, sse or polling, not ${transport}`);
+  }
   const Socket = view?.WebSocket ?? globalThis.WebSocket;
-  if (typeof Socket !== "function") {
-    throw new TypeError("Jorn: stream needs a browser with WebSocket");
+  const fetch = view?.fetch?.bind(view) ?? globalThis.fetch;
+  if (transport === "websocket" ? typeof Socket !== "function" : typeof fetch !== "function") {
+    throw new TypeError(`Jorn: stream needs a browser with ${transport === "websocket" ? "WebSocket" : "fetch"}`);
   }
   const address = new URL(url, view?.location?.href);
-  if (address.protocol === "http:") address.protocol = "ws:";
-  if (address.protocol === "https:") address.protocol = "wss:";
 
   let running = true;
-  let socket: WebSocket | null = null;
+  let socket: Link | null = null;
   let session: string | null = null; // The server's name for this page's session, to resume it.
   let seen = 0; // The last message applied, so the server knows what was missed.
   let lost = false; // A patch didn't fit, so ignore patches until a new mount.
@@ -1338,7 +1355,7 @@ function streaming(
   let held: Answer[] = [];
 
   const post = (message: FromPage) => {
-    if (running && socket?.readyState === socket?.OPEN) socket?.send(JSON.stringify(message));
+    if (running && socket?.open) socket.send(JSON.stringify(message));
   };
   const jorn = connect(container, {
     send: (event) => post({ event, seen }),
@@ -1356,7 +1373,7 @@ function streaming(
     asked.delete(reply.call);
     if (!running || !call || call.session !== session) return;
     const back = { ...reply, call: call.call } as Answer;
-    if (joined && socket?.readyState === socket?.OPEN) post(back);
+    if (joined && socket?.open) post(back);
     else held.push(back);
   }
 
@@ -1379,59 +1396,56 @@ function streaming(
   function open() {
     status(attempt ? "reconnecting" : "connecting");
     joined = false;
-    const current = (socket = new Socket(address.href));
-    current.addEventListener("open", () => {
-      post({
-        join: {
-          protocol: PROTOCOL,
-          flags: typeof flags === "function" ? flags() : flags,
-          csrfToken,
-          session: session ?? undefined,
-          seen,
-          url: view?.location?.href,
-        },
-      });
-      status("open");
-      attempt = 0;
-      heard = true;
-      pinged = false;
-      clearInterval(pulse);
-      // The server can die without closing the socket. A page that has heard
-      // nothing for a while asks, and one that gets no answer starts over.
-      pulse = setInterval(() => {
-        if (heard) {
-          heard = false;
-        } else if (!pinged) {
-          pinged = true;
-          post({ ping: true });
-        } else {
-          drop(current, "the server stopped answering");
+    const hello = JSON.stringify({
+      join: {
+        protocol: PROTOCOL,
+        flags: typeof flags === "function" ? flags() : flags,
+        csrfToken,
+        session: session ?? undefined,
+        seen,
+        url: view?.location?.href,
+      },
+    } satisfies FromPage);
+    const on: LinkEvents = {
+      open() {
+        if (!running || current !== socket) return;
+        status("open");
+        attempt = 0;
+        heard = true;
+        pinged = false;
+        clearInterval(pulse);
+        // The server can die without closing the connection. A page that has
+        // heard nothing for a while asks, and one that gets no answer starts over.
+        pulse = setInterval(() => {
+          if (heard) {
+            heard = false;
+          } else if (!pinged) {
+            pinged = true;
+            post({ ping: true });
+          } else {
+            drop(current, "the server stopped answering");
+          }
+        }, heartbeat);
+      },
+      message(message) {
+        if (!running || current !== socket) return;
+        heard = true;
+        pinged = false;
+        receive(message);
+      },
+      close(code, reason) {
+        if (current !== socket) return;
+        // Refusals won't go differently next time.
+        if (code === 1002 || code === 1007 || code === 1008) {
+          console.warn(`Jorn: the server turned this page away (${code}${reason ? `: ${reason}` : ""})`);
+          stop("closed");
+          return;
         }
-      }, heartbeat);
-    });
-    current.addEventListener("message", ({ data }) => {
-      if (!running || current !== socket) return;
-      heard = true;
-      pinged = false;
-      let message: ToPage;
-      try {
-        message = JSON.parse(data);
-      } catch {
-        console.warn("Jorn: the server sent something that isn't JSON");
-        return;
-      }
-      receive(message);
-    });
-    current.addEventListener("close", ({ code, reason }) => {
-      if (current !== socket) return;
-      // Refusals won't go differently next time.
-      if (code === 1002 || code === 1007 || code === 1008) {
-        console.warn(`Jorn: the server turned this page away (${code}${reason ? `: ${reason}` : ""})`);
-        stop("closed");
-        return;
-      }
-      drop(current, `the connection closed (${code})`);
-    });
+        drop(current, `the connection closed (${code})`);
+      },
+    };
+    const current = (socket =
+      transport === "websocket" ? overWebsocket(Socket, address, hello, on) : overHttp(fetch, address, transport, hello, on));
   }
 
   function receive(message: ToPage) {
@@ -1471,16 +1485,12 @@ function streaming(
 
   // Reconnect, sooner at first and then backing off, with some jitter so a
   // restarted server isn't hit by every page at once.
-  function drop(dead: WebSocket, why: string) {
+  function drop(dead: Link, why: string) {
     if (!running || dead !== socket) return;
     socket = null;
     joined = false;
     clearInterval(pulse);
-    try {
-      dead.close();
-    } catch {
-      // Already gone.
-    }
+    dead.close();
     const delay = Math.min(5000, 100 * 2 ** attempt) * (0.5 + Math.random() / 2);
     attempt++;
     status("reconnecting");
@@ -1511,6 +1521,205 @@ function streaming(
 
     post: (message) => joined && post(message),
   };
+}
+
+// ---- Transports ----------------------------------------------------------------
+//
+// A page's connection to its session: a websocket, or HTTP requests for
+// server-sent events or long polling. Either way it opens once the page's
+// first message, its join, is on its way, carries messages as JSON, and
+// closes with a websocket close code that says why.
+
+type Link = {
+  /** Whether a message can be sent. */
+  readonly open: boolean;
+  send(text: string): void;
+  /** Close it. 1000 means on purpose, so the server can end the session now. */
+  close(code?: number): void;
+};
+
+type LinkEvents = {
+  open(): void;
+  message(message: ToPage): void;
+  close(code: number, reason: string): void;
+};
+
+function overWebsocket(Socket: typeof WebSocket, address: URL, hello: string, on: LinkEvents): Link {
+  const url = new URL(address);
+  if (url.protocol === "http:") url.protocol = "ws:";
+  if (url.protocol === "https:") url.protocol = "wss:";
+  const socket = new Socket(url.href);
+  socket.addEventListener("open", () => {
+    socket.send(hello);
+    on.open();
+  });
+  socket.addEventListener("message", ({ data }) => {
+    const message = parse(data);
+    if (message) on.message(message);
+  });
+  socket.addEventListener("close", ({ code, reason }) => on.close(code, reason));
+  return {
+    get open() {
+      return socket.readyState === socket.OPEN;
+    },
+    send: (text) => socket.send(text),
+    close(code) {
+      try {
+        if (code === undefined) socket.close();
+        else socket.close(code);
+      } catch {
+        // Already gone.
+      }
+    },
+  };
+}
+
+// Server-sent events or long polling. The page joins with a POST and gets a
+// link, the server's name for this connection. The server's messages come
+// down an event stream, or in answer to polls, and the page's go up in POSTs,
+// one at a time so they arrive in order. PROTOCOL.md has the requests.
+function overHttp(fetch: typeof globalThis.fetch, address: URL, transport: "sse" | "polling", hello: string, on: LinkEvents): Link {
+  const base = new URL(address);
+  if (base.protocol === "ws:") base.protocol = "http:";
+  if (base.protocol === "wss:") base.protocol = "https:";
+  let link: string | null = null; // Known once the server has the join.
+  let closed = false;
+  let leaving = false; // Closed on purpose, so the session can end now.
+  let sending = false;
+  const outbox: string[] = [];
+  const stop = new AbortController();
+
+  function request(kind: string, init: RequestInit) {
+    const url = new URL(base);
+    url.searchParams.set("jorn", kind);
+    if (link) url.searchParams.set("link", link);
+    else url.searchParams.set("transport", transport);
+    // A page on another site that the server lets in sends its cookies, as
+    // it would with a websocket.
+    return fetch(url.href, { credentials: "include", cache: "no-store", ...init });
+  }
+
+  function end(code: number, reason: string) {
+    if (closed) return;
+    closed = true;
+    stop.abort();
+    on.close(code, reason);
+  }
+
+  function goodbye() {
+    return request("send", { method: "POST", body: JSON.stringify([{ bye: true }] satisfies FromPage[]), keepalive: true }).catch(() => {});
+  }
+
+  // A message for the page, or the server's word that this link is closed.
+  function receive(message: unknown) {
+    if (closed || typeof message !== "object" || message === null) return;
+    const ending = (message as { closed?: { code?: unknown; reason?: unknown } }).closed;
+    if (ending) end(typeof ending.code === "number" ? ending.code : 1006, typeof ending.reason === "string" ? ending.reason : "");
+    else on.message(message as ToPage);
+  }
+
+  async function run() {
+    // Not aborted by close, so that a page that leaves while it joins can
+    // still say goodbye.
+    const joining = await request("join", { method: "POST", body: hello });
+    const answer = await joining.json().catch(() => null);
+    if (!joining.ok || typeof answer?.link !== "string") {
+      receive(answer?.closed ? answer : { closed: { code: 1006, reason: `the server answered ${joining.status}` } });
+      return;
+    }
+    link = answer.link as string;
+    if (closed) {
+      if (leaving) goodbye();
+      return;
+    }
+    on.open();
+    flush();
+    if (transport === "sse") await listen();
+    else while (!closed) await poll();
+  }
+
+  async function listen() {
+    const response = await request("events", { signal: stop.signal });
+    if (!response.ok || !response.body) return end(1006, `the server answered ${response.status}`);
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      // An event ends with a blank line. Its data lines hold a message, and
+      // lines that start with a colon are comments, to keep it open.
+      for (let at = buffer.indexOf("\n\n"); at >= 0; at = buffer.indexOf("\n\n")) {
+        const data = buffer
+          .slice(0, at)
+          .split("\n")
+          .filter((line) => line.startsWith("data:"))
+          .map((line) => line.slice(line.startsWith("data: ") ? 6 : 5))
+          .join("\n");
+        buffer = buffer.slice(at + 2);
+        if (data) receive(parse(data));
+      }
+    }
+    end(1006, "the event stream ended");
+  }
+
+  async function poll() {
+    const response = await request("poll", { signal: stop.signal });
+    if (!response.ok) return end(1006, `the server answered ${response.status}`);
+    const messages = await response.json();
+    if (Array.isArray(messages)) for (const message of messages) receive(message);
+  }
+
+  async function flush() {
+    if (sending || closed || !link || outbox.length === 0) return;
+    sending = true;
+    // Up to 16 KiB of messages at a time, or one bigger one, so that the
+    // server's limit on a message's size doesn't turn away a batch of small ones.
+    let count = 1;
+    for (let size = outbox[0].length; count < outbox.length && size + outbox[count].length <= 16_384; count++) size += outbox[count].length;
+    const body = `[${outbox.splice(0, count).join(",")}]`;
+    const response = await request("send", { method: "POST", body, signal: stop.signal }).catch(() => null);
+    // Gone: the server is done with this link, and its event stream or poll
+    // says why.
+    if (response?.status === 410) return;
+    if (!response?.ok) return end(1006, response ? `the server answered ${response.status}` : "a message couldn't be sent");
+    sending = false;
+    flush();
+  }
+
+  run().catch(() => end(1006, "the connection failed"));
+
+  return {
+    get open() {
+      return link !== null && !closed;
+    },
+    send(text) {
+      if (closed) return;
+      outbox.push(text);
+      flush();
+    },
+    close(code) {
+      if (closed) return;
+      closed = true;
+      leaving = code === 1000;
+      // The goodbye goes first. A server that saw the event stream or poll
+      // end before it would wait for the page to come back.
+      if (link && leaving) goodbye().finally(() => stop.abort());
+      else stop.abort();
+    },
+  };
+}
+
+// A message from the server. One that isn't JSON is a bug somewhere, so say so
+// and skip it.
+function parse(text: string): ToPage | null {
+  try {
+    return JSON.parse(text);
+  } catch {
+    console.warn("Jorn: the server sent something that isn't JSON");
+    return null;
+  }
 }
 
 // ---- Components --------------------------------------------------------------
@@ -1760,12 +1969,14 @@ function copyRules(from: CSSStyleSheet, into: CSSStyleSheet) {
  *
  * Each one streams the component at its `route` into itself while it's in
  * the document, sending its `flags` attribute (JSON) and `csrf-token`
- * attribute when it connects. Moving it keeps the connection. `effects` are
- * the functions every component's `Effect.client` and `Effect.call` can call.
+ * attribute when it connects. Its `transport` attribute is `websocket`, the
+ * default, `sse` or `polling`, as for `stream`. Moving it keeps the
+ * connection. `effects` are the functions every component's `Effect.client`
+ * and `Effect.call` can call.
  *
- * Changing `route`, `flags` or `csrf-token` reconnects, which starts a new
- * session. Only the first call defines the element, so call it before
- * anything else does if you have effects to give it.
+ * Changing `route`, `flags`, `csrf-token` or `transport` reconnects, which
+ * starts a new session. Only the first call defines the element, so call it
+ * before anything else does if you have effects to give it.
  *
  * A component made with `Jorn.component` gets the element's other
  * attributes and properties that it listens for: their values whenever it
@@ -1782,7 +1993,7 @@ export function defineServerComponent({
   registry.define(
     "jorn-server-component",
     class extends window.HTMLElement {
-      static observedAttributes = ["route", "flags", "csrf-token"];
+      static observedAttributes = ["route", "flags", "csrf-token", "transport"];
       #app: ReturnType<typeof streaming> | null = null;
       #internals = this.attachInternals();
       #watched = new Set<string>(); // The component's attributes.
@@ -1823,10 +2034,15 @@ export function defineServerComponent({
             console.warn("Jorn: a <jorn-server-component>'s flags aren't JSON");
           }
         }
+        let transport = (this.getAttribute("transport") ?? "websocket") as Transport;
+        if (!TRANSPORTS.includes(transport)) {
+          console.warn(`Jorn: a <jorn-server-component>'s transport is websocket, sse or polling, not ${transport}`);
+          transport = "websocket";
+        }
         this.#app = streaming(
           this,
           route,
-          { flags, csrfToken: this.getAttribute("csrf-token") ?? undefined, effects },
+          { flags, csrfToken: this.getAttribute("csrf-token") ?? undefined, effects, transport },
           {
             internals: this.#internals,
             mounted: (description) => this.#listen(description),

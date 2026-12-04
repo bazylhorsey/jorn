@@ -223,8 +223,14 @@ function forward(request: IncomingMessage, response: ServerResponse, target: URL
     answer.pipe(response);
   });
   upstream.on("error", (error) => {
+    if (response.destroyed) return;
     if (!response.headersSent) response.writeHead(502, { "content-type": "text/plain; charset=utf-8" });
     response.end(`jorn dev couldn't reach ${target.origin}: ${error.message}\n`);
+  });
+  // A page that lets go of an answer before it ends, like an event stream,
+  // lets go of the other server's too, so that server knows the page left.
+  response.on("close", () => {
+    if (!response.writableFinished) upstream.destroy();
   });
   request.pipe(upstream);
 }

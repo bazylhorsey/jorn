@@ -1,11 +1,13 @@
-// Tests for components in a real browser, for what jsdom can't do: the
-// declarative shadow root Component.prerender writes, which the component
-// takes over without building its view again, forms, custom states, focus
-// that the shadow root delegates, the page's stylesheets in the shadow root,
-// and moving an element without disconnecting it.
+// Tests in a real browser, for what jsdom can't do: the declarative shadow
+// root Component.prerender writes, which the component takes over without
+// building its view again, forms, custom states, focus that the shadow root
+// delegates, the page's stylesheets in the shadow root, and moving an element
+// without disconnecting it. And server components over server-sent events and
+// polling, with the browser's own fetch.
 //
 // Usage: node client/test/browser.ts
 // Build first: cd client/test/elm && elm make src/ComponentSpec.elm src/ThemeSpec.elm src/PlainSpec.elm src/PrerenderSpec.elm --output=build/components.js
+// and elm make src/RuntimeSpec.elm --output=build/runtime.js
 // Needs Playwright with Chromium: npm install --no-save playwright, then
 // npx playwright install chromium.
 
@@ -14,7 +16,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { patcher } from "../../cli/build.ts";
-import { render } from "../../server/jorn.ts";
+import { attach, render } from "../../server/jorn.ts";
 
 const require = createRequire(import.meta.url);
 let playwright;
@@ -25,6 +27,7 @@ try {
   process.exit(1);
 }
 const { Elm } = require("./elm/build/components.js");
+const { Elm: Runtime } = require("./elm/build/runtime.js");
 
 let failed = 0;
 function check(condition, what, detail = {}) {
@@ -49,12 +52,24 @@ const files = {
   "/jorn.js": { type: "text/javascript", body: await patcher() },
   "/components.js": { type: "text/javascript", body: await readFile(new URL("./elm/build/components.js", import.meta.url), "utf8") },
   "/style.css": { type: "text/css", body: "button { color: rgb(1, 2, 3); }" },
+  "/stream": {
+    type: "text/html",
+    body: `<!doctype html><html><body><div id="sse"></div><div id="polling"></div>
+      <script type="module">
+        import { stream } from "/jorn.js";
+        window.apps = Object.fromEntries(
+          ["sse", "polling"].map((transport) => [transport, stream(document.getElementById(transport), "/app", { flags: 3, transport })]),
+        );
+      </script></body></html>`,
+  },
 };
 const server = createServer((request, response) => {
   const file = files[new URL(request.url ?? "/", "http://localhost").pathname];
   if (!file) return response.writeHead(404).end();
   response.writeHead(200, { "content-type": file.type }).end(file.body);
 });
+const quiet = { info: () => {}, warn: (line) => console.log(line), error: (line) => console.log(line) };
+const app = attach(server, { program: Runtime.RuntimeSpec, path: "/app", flags: ({ page }) => page, log: quiet });
 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 
 const browser = await playwright.chromium.launch();
@@ -123,7 +138,37 @@ check(moved === null || moved.was === moved.now, "moving the element with moveBe
 
 check(problems.length === 0, "no errors or warnings in the page", { problems });
 
+// Server components over server-sent events and polling.
+const streamed = await browser.newPage();
+const streamProblems = [];
+streamed.on("pageerror", (error) => streamProblems.push(error.message));
+streamed.on("console", (message) => {
+  if (["warning", "error"].includes(message.type())) streamProblems.push(message.text());
+});
+await streamed.goto(`http://127.0.0.1:${(server.address() as AddressInfo).port}/stream`);
+const count = (transport) => streamed.evaluate((id) => document.querySelector(`#${id} #increment`)?.textContent, transport);
+for (const transport of ["sse", "polling"]) {
+  await streamed
+    .waitForFunction((id) => document.querySelector(`#${id} #increment`)?.textContent === "3", transport, { timeout: 5000 })
+    .catch(() => check(false, `${transport}: shows the server's view`));
+  await streamed.click(`#${transport} #increment`);
+  await streamed
+    .waitForFunction((id) => document.querySelector(`#${id} #increment`)?.textContent === "4", transport, { timeout: 5000 })
+    .catch(async () => check(false, `${transport}: sends the click and gets the patch`, { count: await count(transport) }));
+}
+check(app.sessions === 2, "one session for each", { sessions: app.sessions });
+await streamed.evaluate(() => {
+  const { apps } = window as unknown as { apps: Record<string, { close: () => void }> };
+  for (const each of Object.values(apps)) each.close();
+});
+const ended = Date.now() + 2000;
+while (app.sessions > 0 && Date.now() < ended) await new Promise((resolve) => setTimeout(resolve, 10));
+check(app.sessions === 0, "closing ends their sessions straight away", { sessions: app.sessions });
+check(streamProblems.length === 0, "no errors or warnings in the streamed page", { problems: streamProblems });
+
 await browser.close();
+await app.close();
+server.closeAllConnections();
 await new Promise((resolve) => server.close(resolve));
 
 if (failed) {
@@ -131,5 +176,5 @@ if (failed) {
   process.exit(1);
 }
 console.log(
-  "PASSED: in a browser, a prerendered component shows before it's registered and is taken over as it is, takes part in its form, matches its states, delegates focus, adopts the page's styles, and can be moved.",
+  "PASSED: in a browser, a prerendered component shows before it's registered and is taken over as it is, takes part in its form, matches its states, delegates focus, adopts the page's styles, and can be moved, and server components work over server-sent events and polling.",
 );

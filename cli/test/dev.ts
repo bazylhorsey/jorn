@@ -43,8 +43,16 @@ elmJson["source-directories"] = ["src", join(jorn, "src")];
 await writeFile(join(project, "elm.json"), JSON.stringify(elmJson, null, 4));
 
 // A server for the proxy to send to, like an app's API: it says what it got,
-// and echoes what comes over a websocket at /api/socket.
+// keeps /api/events open, like server-sent events, and echoes what comes over
+// a websocket at /api/socket.
+let eventsClosed = false;
 const backend = createServer((request, response) => {
+  if (request.url === "/api/events") {
+    response.writeHead(200, { "content-type": "text/event-stream" });
+    response.write(": open\n\n");
+    response.on("close", () => (eventsClosed = true));
+    return;
+  }
   let body = "";
   request.setEncoding("utf8");
   request.on("data", (chunk) => (body += chunk));
@@ -128,6 +136,18 @@ check(JSON.parse((await get("/api")).body || "{}").url === "/api", "the proxy's 
 check((await get("/apiary")).status === 404, "a path that only starts with the same letters doesn't");
 const down = await get("/down/x");
 check(down.status === 502 && down.body.includes("couldn't reach http://127.0.0.1:1"), "a server that isn't there is a 502 that says so", { down });
+
+const events = await new Promise<{ first: string; leave: () => void }>((resolve) => {
+  const open = request({ host: base.hostname, port: base.port, path: "/api/events" }, (response) => {
+    response.setEncoding("utf8");
+    response.once("data", (first) => resolve({ first, leave: () => open.destroy() }));
+  });
+  open.end();
+});
+check(events.first === ": open\n\n", "an answer that stays open comes through as it's written, like server-sent events", { first: events.first });
+events.leave();
+for (let tries = 0; tries < 200 && !eventsClosed; tries++) await new Promise((resolve) => setTimeout(resolve, 10));
+check(eventsClosed, "and when the page lets go of it, the other server hears so");
 
 function socketTo(path: string): Promise<string> {
   return new Promise((resolve) => {
@@ -236,5 +256,5 @@ if (failed > 0) {
   process.exit(1);
 }
 console.log(
-  "jorn dev serves the site like a static host, stays inside it, sends a proxy's paths to their server, websockets too, and rebuilds and reloads on every change, keeping the last good build. Its settings can go in package.json.",
+  "jorn dev serves the site like a static host, stays inside it, sends a proxy's paths to their server, event streams and websockets too, and rebuilds and reloads on every change, keeping the last good build. Its settings can go in package.json.",
 );

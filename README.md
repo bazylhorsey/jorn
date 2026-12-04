@@ -52,7 +52,7 @@ start(Elm.Main, document.getElementById("app"));
 
 Each click runs `update`, diffs the new view against the old one in Elm, and sends the page one patch: set the button's text.
 
-The same program runs on a Node server without changes. `attach` from [Jorn's server runtime](server) runs one instance of it for each page, and `stream` shows it in the page over a websocket:
+The same program runs on a Node server without changes. `attach` from [Jorn's server runtime](server) runs one instance of it for each page, and `stream` shows it in the page over a websocket, or server-sent events or polling where websockets can't go:
 
 ```js
 attach(server, { path: "/app", program: Elm.Main });
@@ -74,7 +74,7 @@ stream(document.getElementById("app"), "/app");
 | `Jorn.Static` | Describe a static site in Elm: pages from your views, and the files that go with them. |
 | `Jorn.Dev.Query`, `Jorn.Dev.Simulate` | Test views and apps with `elm-test`: find elements, then click, type and submit, without a browser. |
 | [`jorn.js`](client) | The browser side: apply patches to the DOM and report events back. No dependencies. |
-| [`jorn/server`](server) | The server side: run a program on Node, one session per page, over a websocket. |
+| [`jorn/server`](server) | The server side: run a program on Node, one session per page, over a websocket, server-sent events or polling. |
 | [`jorn`](cli) | `jorn build`: write a `Jorn.Static` site to a folder that any static host serves. `jorn dev`: serve it while you work, rebuilt and reloaded on every change. |
 
 [examples/todos](examples/todos) is a complete app, written the way Jorn apps are meant to be. Underneath, the page and the program only exchange JSON: events go in, and only what changed comes back out. A click and a keystroke look like this:
