@@ -12,6 +12,7 @@ import type { AddressInfo } from "node:net";
 import { WebSocket } from "ws";
 import { defineServerComponent, stream } from "../../client/jorn.ts";
 import { attach, session } from "../jorn.ts";
+import { wire } from "./wire.ts";
 
 const require = createRequire(import.meta.url);
 const { Elm } = require("../../client/test/elm/build/runtime.js");
@@ -24,6 +25,14 @@ function check(condition, what, detail = {}) {
   }
 }
 
+// What this JavaScript engine says when JSON.stringify meets a BigInt.
+const bigIntProblem = (() => {
+  try {
+    JSON.stringify(10n);
+  } catch (error) {
+    return (error as Error).message;
+  }
+})();
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // Waits for something that happens over a socket, without guessing how long.
@@ -517,7 +526,7 @@ const broken = attach(server, {
         "later: waited 2",
         "measure: new",
         "nobody: not registered",
-        "notJson: failed: what notJson gave back can't be sent as JSON: Do not know how to serialize a BigInt",
+        `notJson: failed: what notJson gave back can't be sent as JSON: ${bigIntProblem}`,
         "nothing: null",
         "throws: failed: broken",
         "wrong: bad value",
@@ -719,23 +728,20 @@ for (const transport of ["websocket", "polling"] as const) {
     maxBuffered: 256 * 1024,
     log: { info: (line) => lines.push(line), warn: (line) => lines.push(line), error: (line) => lines.push(line) },
   });
-  const reader = connectRaw("/tight", { origin });
-  await new Promise((resolve) => reader.on("open", resolve));
-  const frames = [];
-  reader.on("message", (data) => frames.push(JSON.parse(data.toString())));
-  reader.on("error", () => {});
+  const reader = await wire(port, "/tight", { Origin: origin });
+  const { frames } = reader;
   reader.send(JSON.stringify({ join: { protocol: 2 } }));
   await until(() => frames.some((frame) => "mount" in frame), "it joins");
   reader.send(JSON.stringify({ event: { path: [1], name: "click", event: {} } }));
   await until(() => frames.some((frame) => "patches" in frame), "it opens the field");
   // From here on it reads nothing, and each name is a 200 KB patch.
-  (reader as unknown as { _socket: { pause(): void } })._socket.pause();
+  reader.socket.pause();
   for (let i = 0; i < 100 && !lines.some((line) => line.includes("it stopped reading")); i++) {
     reader.send(JSON.stringify({ event: { path: [2], name: "input", event: { target: { value: String(i % 10).repeat(200_000) } } } }));
     await wait(20);
   }
   check(lines.some((line) => line.includes("lost its page (it stopped reading)")), "the server lets go of a page that doesn't read, and waits for it to come back", { lines });
-  reader.terminate();
+  reader.socket.destroy();
   await tight.close();
 }
 

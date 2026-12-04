@@ -9,16 +9,14 @@ import { session } from "../jorn.ts";
 
 const require = createRequire(import.meta.url);
 const { Elm } = require("../../client/test/elm/build/runtime.js");
-const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 const sent = [];
 const s = session(Elm.RuntimeSpec, { flags: 1, send: (message) => sent.push(message), log: { warn: (line) => console.log(line) } });
 const event = (path, name, event = {}) => s.receive({ event: { path, name, event }, seen: sent.at(-1)?.seq });
-await wait(1);
-event([1], "click");
-await wait(40);
-event([2], "input", { target: { value: "throw in a task" } });
-await wait(40);
-event([1], "click");
-await wait(5000);
-console.log("still running");
+// Timers rather than awaits, so this module has finished loading when the
+// program throws, as a server's usually has: Bun holds back an uncaught
+// exception while the main module is still waiting on an await.
+setTimeout(() => event([1], "click"), 1);
+setTimeout(() => event([2], "input", { target: { value: "throw in a task" } }), 41);
+setTimeout(() => event([1], "click"), 81);
+setTimeout(() => console.log("still running"), 5081);

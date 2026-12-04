@@ -12,6 +12,7 @@ import net, { type AddressInfo } from "node:net";
 import { WebSocket } from "ws";
 import { stream } from "../../client/jorn.ts";
 import { attach } from "../jorn.ts";
+import { wire } from "./wire.ts";
 
 const require = createRequire(import.meta.url);
 const { Elm } = require("../../client/test/elm/build/runtime.js");
@@ -306,20 +307,15 @@ function deferred() {
   first.ws.terminate();
   await until(() => lines.some((line) => line.includes("lost its page")), "the server notices the page is gone");
 
-  const back = socket();
-  await back.opened;
-  const tcp = (back.ws as unknown as { _socket: { cork(): void; uncork(): void } })._socket;
-  tcp.cork();
-  back.ws.send(JSON.stringify({ join: { protocol: 2, session, seen } }));
-  back.ws.send(JSON.stringify({ event: { path, name: "click", event: {} }, seen }));
-  tcp.uncork();
+  const back = await wire(port, "/app");
+  back.send(JSON.stringify({ join: { protocol: 2, session, seen } }), JSON.stringify({ event: { path, name: "click", event: {} }, seen }));
   await until(
     () => back.frames.some((frame) => JSON.stringify(frame.patches ?? []).includes('"4"')),
     "a click in the same packet as the join reaches the session",
     () => ({ frames: back.frames }),
   );
   check(back.frames[0]?.session === session, "the same session", { frames: back.frames.slice(0, 2) });
-  back.ws.close(1000);
+  back.close();
 }
 
 // ---- A page that loses track asks for the whole view -------------------------------

@@ -86,6 +86,12 @@ export async function serve() {
     get hangUps() {
       return hangUps;
     },
-    close: () => new Promise((resolve) => server.close(resolve)),
+    // Deno's server waits for idle keep-alive connections to close, so they're
+    // closed first.
+    close: () =>
+      new Promise((resolve) => {
+        server.close(resolve);
+        server.closeAllConnections();
+      }),
   };
 }

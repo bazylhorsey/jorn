@@ -24,6 +24,14 @@ function check(condition, what, detail = {}) {
   }
 }
 
+// What this JavaScript engine says when JSON.stringify meets a BigInt.
+const bigIntProblem = (() => {
+  try {
+    JSON.stringify(10n);
+  } catch (error) {
+    return (error as Error).message;
+  }
+})();
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
 async function flushFrames() {
   await tick();
@@ -143,7 +151,7 @@ check(
       "later: waited 2",
       "measure: new",
       "nobody: not registered",
-      "notJson: failed: what notJson gave back can't be sent as JSON: Do not know how to serialize a BigInt",
+      `notJson: failed: what notJson gave back can't be sent as JSON: ${bigIntProblem}`,
       "nothing: null",
       "throws: failed: broken",
       "wrong: bad value",
