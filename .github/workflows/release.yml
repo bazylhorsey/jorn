@@ -1,7 +1,8 @@
 name: Release
-# Pushing a version's tag, like 1.2.0, releases that version. Releases here
-# are immutable, so once one is published it takes no more files: the
-# workflow makes the release with its files already on it.
+# Pushing a version's tag, like 1.2.0, releases that version: the GitHub
+# release, then the Elm package. Releases here are immutable, so once one is
+# published it takes no more files: the workflow makes the release with its
+# files already on it.
 on:
   push:
     tags: ["[0-9]+.[0-9]+.[0-9]+"]
@@ -33,3 +34,16 @@ jobs:
         run: gh release create "$TAG" jorn-*.tgz dist/client/jorn.js dist/client/jorn.d.ts --verify-tag --title "$TAG" --notes-file notes.md
         env:
           GH_TOKEN: ${{ github.token }}
+  elm:
+    needs: release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: npm ci
+      - name: Publish the Elm package from the tag
+        run: npx elm publish
