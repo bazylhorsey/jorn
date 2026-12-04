@@ -28,16 +28,22 @@ jorn build [site] [--out folder] [--elm command] [--minify]
 - `site` is the site's Elm file: `src/Site.elm` if you leave it out.
 - `--out` is where the site goes: `build` if you leave it out. It has to be a folder inside this one, since each build replaces it.
 - `--elm` is the `elm` to compile with. By default it's the one npm installed here or in a folder above, or else the one on your PATH.
-- `--minify` minifies the scripts Jorn writes, each compiled Elm program and `jorn.js`, with [terser](https://terser.org), using the settings the [Elm guide recommends](https://elm-lang.org/0.19.1/optimize). That usually takes a compiled program to around a quarter of its size. It uses the `terser` npm installed here or in a folder above, or else the one on your PATH, so `npm install --save-dev terser` first. Stylesheets and pages are left as they are. It's off by default.
+- `--minify` minifies the scripts Jorn writes, each compiled Elm program and `jorn.js`, with [terser](https://terser.org), using the settings the [Elm guide recommends](https://elm-lang.org/0.19.1/optimize). That usually takes a compiled program to around a quarter of its size, and `jorn.js` keeps only what the site imports from it, as [Minified jorn.js](#minified-jornjs) explains. It uses the `terser` npm installed here or in a folder above, or else the one on your PATH, so `npm install --save-dev terser` first. Stylesheets and pages are left as they are. It's off by default.
 
 It compiles the site with `elm make --optimize` and runs it in the same process. The site sends every page, already rendered to HTML, and its assets. Then `jorn build`:
 
 1. Checks every path before it writes anything. Two things can't go in one place, even when only the case of their names differs, since some file systems don't tell those apart. Nothing can go outside the site, and nothing it reads can be inside the folder it replaces.
-2. Copies and compiles the assets, writes each `Static.file`, and writes Jorn's script for the page to `/jorn.js`, from the same copy of Jorn as the command, so the page and your Elm code always match. From a clone, that's [client/jorn.ts](../client/jorn.ts) with its types taken out. With `--minify`, it minifies the compiled programs and `jorn.js` as it goes.
+2. Copies and compiles the assets, writes each `Static.file`, and writes Jorn's script for the page to `/jorn.js`, from the same copy of Jorn as the command, so the page and your Elm code always match. From a clone, that's [client/jorn.ts](../client/jorn.ts) with its types taken out. With `--minify`, it minifies the compiled programs and `jorn.js` as it goes, and leaves out the parts of `jorn.js` the site doesn't import.
 3. Writes each page: `"/"` to `index.html`, `"/about/"` or `"/about"` to `about/index.html`, and `"/404.html"` to `404.html`.
 4. Adds `?v=` and a hash of the file's contents to every URL in a page that refers to one of the site's scripts or stylesheets (`.js`, `.mjs` or `.css`) from the root. That covers `src` and `href` attributes, and strings in inline scripts and styles, like the `"/jorn.js"` in `import { start } from "/jorn.js"`. A returning visitor never gets new HTML with an old script. Fonts and images keep their URLs, so a preload and the stylesheet that uses the font still agree. A page that refers to a script or stylesheet the site doesn't have gets a warning.
 
 The site is put together next to the output folder, and replaces it only once it's whole, so a build that fails leaves the last one as it was.
+
+## Minified jorn.js
+
+With `--minify`, `jorn.js` keeps only the functions the site imports from it by name, like `start` in `import { start } from "/jorn.js"`, and what they use. A site whose pages only start apps leaves out the code for components and server components, which takes `jorn.js` from about 11 KB to about 7 KB gzipped. `jorn build` reads the scripts in your pages and every `.js`, `.mjs` and HTML file the site copies or writes, and says what it kept.
+
+`jorn.js` stays whole when something in the site loads it without naming what it uses, like `import * as Jorn from "/jorn.js"`, `import("/jorn.js")` or a script whose `src` is `jorn.js`, since that could use any of it. Any other mention of `jorn.js` in a script or in a tag's attributes counts the same. It also stays whole when nothing in the site imports from it, since then something else must. A page's text can mention `jorn.js`, and a `<link>` can refer to it, like a `modulepreload`, without changing what it keeps.
 
 ## Tailwind CSS
 
