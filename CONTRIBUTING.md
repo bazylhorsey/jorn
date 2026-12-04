@@ -62,16 +62,39 @@ If you touch `server/` or `stream`, build `RuntimeSpec.elm`, `RouterSpec.elm` an
 (cd client/test && node example.ts server && node routing.ts server)
 ```
 
-If you touch `package.json`, or what `client/`, `server/` or `cli/` import, build the package a release attaches and install it the way a project would:
+If you touch `package.json`, `elm.json`, what `client/`, `server/` or `cli/` import, or what `src/` exposes, build the package a release attaches and install it the way a project would. The same test checks that `elm.json` has `package.json`'s version, and that everything the Elm package exposes has docs:
 
 ```
 npm run package
 (cd cli/test && node package.ts)
 ```
 
+## Releasing
+
+A release is a tag on `main` named for its version, like `1.2.0`, with no `v`, since `elm publish` looks for the tag by the version. The Elm package and the JavaScript package have the same version, because `jorn.js` and the Elm runtime speak one protocol.
+
+1. Merge everything the release has into `main`, and pull it.
+2. See what changed in the Elm API since the last release, and let `elm bump` set the version in `elm.json`: a major version for a change that breaks code, a minor one for additions, and a patch otherwise.
+
+   ```
+   npx elm diff
+   npx elm bump
+   ```
+
+3. Give `package.json` the same version, with `npm version 1.2.0 --no-git-tag-version`, and add the release to `CHANGELOG.md`, under a heading with its version and date. Commit, and push.
+4. Tag that commit, and push the tag:
+
+   ```
+   git tag 1.2.0
+   git push origin 1.2.0
+   ```
+
+5. Publish a GitHub release for the tag, with its part of the changelog as the notes. The release workflow attaches the JavaScript package, and `jorn.js` with its types.
+6. From the tagged commit, with nothing changed, publish the Elm package: `npx elm publish`.
+
 ## How the code is laid out
 
-- `src/Jorn/*.elm` is the public API. Every exposed function needs a doc comment.
+- `src/Jorn/*.elm` is the public API. Every exposed value needs a doc comment that says what it is, and every module an example, as does any function whose use isn't plain from its type. `cli/test/package.ts` checks the doc comments, and the modules' examples.
 - `src/Jorn/Internal/` is everything else. `Vdom` is the tree and its normalized form, `Patch` is the diff and the encoder, and `Runtime` is the loop every program runs, with or without URL routing.
 - `tests/DiffTest.elm` has golden tests that pin the wire format byte for byte. If you change what goes over the wire, update [PROTOCOL.md](PROTOCOL.md) in the same pull request.
 - `tests/Reference.elm` is an executable spec of the browser patcher: it applies patches to a tree in Elm, and the fuzz tests check that applying `diff a b` to `a` always gives `b`.

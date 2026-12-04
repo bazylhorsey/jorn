@@ -210,8 +210,12 @@ type alias Attr kind msg =
     Vdom.Attribute kind msg
 
 
-{-| Any HTML attribute. Within one element the last attribute with a name
-wins, except `class` and `style`, which accumulate: several `class` attributes
+{-| Any HTML attribute, for the ones this module doesn't have, or values its
+functions don't take:
+
+    Attribute.attribute "hidden" "until-found"
+
+Within one element the last attribute with a name wins, except `class` and `style`, which accumulate: several `class` attributes
 are joined with spaces and several `style` attributes with semicolons.
 
 An attribute whose name starts with `on`, in any case, is left out, since the
@@ -227,7 +231,9 @@ attribute =
     Vdom.Attr
 
 
-{-| Any DOM property, as JSON. Useful for custom elements that take objects.
+{-| Any DOM property, as JSON. Useful for custom elements that take objects:
+
+    Attribute.property "items" (Encode.list Encode.string [ "red", "green" ])
 
 `innerHTML` and `outerHTML` are left out, since they put HTML on the page
 unchecked; `Element.unsafeRawHtml` is the way to do that. A property that
@@ -259,13 +265,18 @@ none =
     Vdom.NoAttribute
 
 
-{-| -}
+{-| The element's classes, separated by spaces. Several on one element are
+joined, so a view can add classes to ones it was given.
+-}
 class : String -> Attribute msg
 class =
     attribute "class"
 
 
-{-| Include each class whose flag is `True`.
+{-| Include each class whose flag is `True`:
+
+    Attribute.classes [ ( "todo", True ), ( "done", todo.done ) ]
+
 -}
 classes : List ( String, Bool ) -> Attribute msg
 classes classList =
@@ -276,7 +287,9 @@ classes classList =
         |> class
 
 
-{-| -}
+{-| The element's id, which is unique in the page. `Effect.focus` and the
+other effects that take an id find elements by it.
+-}
 id : String -> Attribute msg
 id =
     attribute "id"
@@ -295,6 +308,9 @@ style property_ value_ =
 
 {-| Several CSS declarations at once. They join any other `style` on the
 element.
+
+    Attribute.styles [ ( "color", "teal" ), ( "font-weight", "bold" ) ]
+
 -}
 styles : List ( String, String ) -> Attribute msg
 styles declarations =
@@ -304,7 +320,8 @@ styles declarations =
         |> attribute "style"
 
 
-{-| -}
+{-| Advice about the element, which browsers show as a tooltip.
+-}
 title : String -> Attribute msg
 title =
     attribute "title"
@@ -331,7 +348,10 @@ data key =
     attribute ("data-" ++ key)
 
 
-{-| -}
+{-| Whether the element can be focused, and where it comes as the Tab key
+moves through the page: `0` puts it in the usual order, and `-1` lets only
+code focus it.
+-}
 tabindex : Int -> Attribute msg
 tabindex index =
     attribute "tabindex" (String.fromInt index)
@@ -351,7 +371,9 @@ inert =
     booleanAttribute "inert"
 
 
-{-| -}
+{-| A key that focuses or activates the element, pressed with a modifier that
+depends on the browser.
+-}
 accesskey : String -> Attribute msg
 accesskey =
     attribute "accesskey"
@@ -365,7 +387,9 @@ autocapitalize =
     attribute "autocapitalize"
 
 
-{-| -}
+{-| Whether the browser may correct spelling as the user types. Sent as `"on"`
+or `"off"`.
+-}
 autocorrect : Bool -> Attribute msg
 autocorrect on =
     attribute "autocorrect" (onOff on)
@@ -385,7 +409,8 @@ contenteditable =
     attribute "contenteditable"
 
 
-{-| -}
+{-| Whether the user can drag the element. Sent as `"true"` or `"false"`.
+-}
 draggable : Bool -> Attribute msg
 draggable on =
     attribute "draggable" (trueFalse on)
@@ -407,7 +432,9 @@ inputmode =
     attribute "inputmode"
 
 
-{-| -}
+{-| Whether the browser checks the spelling in an editable element. Sent as
+`"true"` or `"false"`.
+-}
 spellcheck : Bool -> Attribute msg
 spellcheck on =
     attribute "spellcheck" (trueFalse on)
@@ -427,7 +454,9 @@ translate on =
         )
 
 
-{-| -}
+{-| Whether the browser may suggest how to finish what the user is typing.
+Sent as `"true"` or `"false"`.
+-}
 writingsuggestions : Bool -> Attribute msg
 writingsuggestions on =
     attribute "writingsuggestions" (trueFalse on)
@@ -462,13 +491,15 @@ commandfor =
     attribute "commandfor"
 
 
-{-| -}
+{-| The global identifier of a microdata item, like a URL.
+-}
 itemid : String -> Attribute msg
 itemid =
     attribute "itemid"
 
 
-{-| -}
+{-| The name of a microdata property, whose value is the element's content.
+-}
 itemprop : String -> Attribute msg
 itemprop =
     attribute "itemprop"
@@ -481,7 +512,8 @@ itemscope =
     booleanAttribute "itemscope"
 
 
-{-| -}
+{-| The vocabulary of a microdata item, like `"https://schema.org/Person"`.
+-}
 itemtype : String -> Attribute msg
 itemtype =
     attribute "itemtype"
@@ -495,37 +527,49 @@ is =
     attribute "is"
 
 
-{-| -}
+{-| A number used once, which a Content Security Policy can ask of scripts and
+stylesheets.
+-}
 nonce : String -> Attribute msg
 nonce =
     attribute "nonce"
 
 
-{-| -}
+{-| Where a link goes, or where a `link` or `base` points. A `javascript:` URL
+becomes `""` (see `attribute`).
+-}
 href : String -> Attribute msg
 href =
     attribute "href"
 
 
-{-| -}
+{-| The kind of `input`, `button`, `script` or `source`, and some other
+elements, like `"checkbox"` or `"submit"`. The underscore keeps it apart from
+Elm's `type` keyword.
+-}
 type_ : String -> Attribute msg
 type_ =
     attribute "type"
 
 
-{-| -}
+{-| The name a form control sends its value under. Also names an `iframe`, a
+`form`, or what a `meta` is about.
+-}
 name : String -> Attribute msg
 name =
     attribute "name"
 
 
-{-| -}
+{-| A hint shown in an empty text field.
+-}
 placeholder : String -> Attribute msg
 placeholder =
     attribute "placeholder"
 
 
-{-| -}
+{-| The id of the control a `label` is for, or of the elements an `output` is
+worked out from.
+-}
 for : String -> Attribute msg
 for =
     attribute "for"
@@ -534,6 +578,9 @@ for =
 {-| The value of a form control. Sent as the `value` attribute, so it shows up
 in server-rendered HTML. The client runtime keeps the live `value` property in
 sync with it.
+
+    Html.input [ Attribute.value model.name, Event.onInput Rename ]
+
 -}
 value : String -> Attribute msg
 value v =
@@ -542,6 +589,9 @@ value v =
 
 {-| Present as an attribute when `True`. When `False`, sets the `checked`
 property to `false`, so a box the user ticked is reset too.
+
+    Html.input [ Attribute.type_ "checkbox", Attribute.checked todo.done, Event.onCheck (SetDone todo.id) ]
+
 -}
 checked : Bool -> Attribute msg
 checked =
@@ -586,19 +636,24 @@ ping =
     attribute "ping"
 
 
-{-| -}
+{-| How what a link points to relates to the page, like `"stylesheet"`,
+`"noopener"` or `"canonical"`.
+-}
 rel : String -> Attribute msg
 rel =
     attribute "rel"
 
 
-{-| -}
+{-| The language of the page a link goes to.
+-}
 hreflang : String -> Attribute msg
 hreflang =
     attribute "hreflang"
 
 
-{-| -}
+{-| How much of the page's address goes with the request, like `"no-referrer"`
+or `"origin"`.
+-}
 referrerpolicy : String -> Attribute msg
 referrerpolicy =
     attribute "referrerpolicy"
@@ -611,37 +666,48 @@ as_ =
     attribute "as"
 
 
-{-| -}
+{-| What a script or stylesheet holds up until it has loaded, like `"render"`.
+-}
 blocking : String -> Attribute msg
 blocking =
     attribute "blocking"
 
 
-{-| -}
+{-| A hash that a script or stylesheet must match to be used, like
+`"sha384-..."`.
+-}
 integrity : String -> Attribute msg
 integrity =
     attribute "integrity"
 
 
-{-| -}
+{-| Text that stands in for an image for people who can't see it. `""` for an
+image that's only decoration.
+-}
 alt : String -> Attribute msg
 alt =
     attribute "alt"
 
 
-{-| -}
+{-| The address of an image, script, media file or frame. A `javascript:` URL
+becomes `""` (see `attribute`).
+-}
 src : String -> Attribute msg
 src =
     attribute "src"
 
 
-{-| -}
+{-| Image files for different screen densities or widths, like `"photo.jpg 1x,
+photo-2x.jpg 2x"`.
+-}
 srcset : String -> Attribute msg
 srcset =
     attribute "srcset"
 
 
-{-| -}
+{-| How wide an image is shown at different screen sizes, for choosing a file
+from its `srcset`, like `"(max-width: 600px) 100vw, 50vw"`.
+-}
 sizes : String -> Attribute msg
 sizes =
     attribute "sizes"
@@ -654,7 +720,8 @@ crossorigin =
     attribute "crossorigin"
 
 
-{-| -}
+{-| The image `map` an `img` uses, as `"#name"`.
+-}
 usemap : String -> Attribute msg
 usemap =
     attribute "usemap"
@@ -667,13 +734,15 @@ ismap =
     booleanAttributeWith "ismap" "isMap"
 
 
-{-| -}
+{-| The width of an image, video, canvas or frame, in pixels.
+-}
 width : Int -> Attribute msg
 width n =
     attribute "width" (String.fromInt n)
 
 
-{-| -}
+{-| The height of an image, video, canvas or frame, in pixels.
+-}
 height : Int -> Attribute msg
 height n =
     attribute "height" (String.fromInt n)
@@ -735,7 +804,8 @@ playsinline =
     booleanAttributeWith "playsinline" "playsInline"
 
 
-{-| -}
+{-| An image that a `video` shows until it plays.
+-}
 poster : String -> Attribute msg
 poster =
     attribute "poster"
@@ -748,7 +818,8 @@ preload =
     attribute "preload"
 
 
-{-| -}
+{-| The address a form is submitted to.
+-}
 action : String -> Attribute msg
 action =
     attribute "action"
@@ -761,7 +832,9 @@ method =
     attribute "method"
 
 
-{-| -}
+{-| How a form's data is encoded when it's posted, like
+`"multipart/form-data"`.
+-}
 enctype : String -> Attribute msg
 enctype =
     attribute "enctype"
@@ -837,37 +910,44 @@ step =
     attribute "step"
 
 
-{-| -}
+{-| The fewest characters a text field accepts.
+-}
 minlength : Int -> Attribute msg
 minlength n =
     attribute "minlength" (String.fromInt n)
 
 
-{-| -}
+{-| The most characters a text field accepts.
+-}
 maxlength : Int -> Attribute msg
 maxlength n =
     attribute "maxlength" (String.fromInt n)
 
 
-{-| -}
+{-| A regular expression that a text field's value must match.
+-}
 pattern : String -> Attribute msg
 pattern =
     attribute "pattern"
 
 
-{-| -}
+{-| How many characters wide a text field is, or how many options a `select`
+shows at once.
+-}
 size : Int -> Attribute msg
 size n =
     attribute "size" (String.fromInt n)
 
 
-{-| -}
+{-| How many characters wide a `textarea` is.
+-}
 cols : Int -> Attribute msg
 cols n =
     attribute "cols" (String.fromInt n)
 
 
-{-| -}
+{-| How many lines tall a `textarea` is.
+-}
 rows : Int -> Attribute msg
 rows n =
     attribute "rows" (String.fromInt n)
@@ -880,7 +960,9 @@ list =
     attribute "list"
 
 
-{-| -}
+{-| The name the form sends the direction of a field's text under, along with
+its value.
+-}
 dirname : String -> Attribute msg
 dirname =
     attribute "dirname"
@@ -893,19 +975,24 @@ form =
     attribute "form"
 
 
-{-| -}
+{-| Where a submit button submits its form to, instead of the form's `action`.
+-}
 formaction : String -> Attribute msg
 formaction =
     attribute "formaction"
 
 
-{-| -}
+{-| How a submit button's form data is encoded, instead of the form's
+`enctype`.
+-}
 formenctype : String -> Attribute msg
 formenctype =
     attribute "formenctype"
 
 
-{-| -}
+{-| How a submit button submits its form, `"get"`, `"post"` or `"dialog"`,
+instead of the form's `method`.
+-}
 formmethod : String -> Attribute msg
 formmethod =
     attribute "formmethod"
@@ -918,13 +1005,16 @@ formnovalidate =
     booleanAttributeWith "formnovalidate" "formNoValidate"
 
 
-{-| -}
+{-| Where the response to a submit button's form opens, instead of the form's
+`target`.
+-}
 formtarget : String -> Attribute msg
 formtarget =
     attribute "formtarget"
 
 
-{-| -}
+{-| The id of the popover a button shows, hides or toggles.
+-}
 popovertarget : String -> Attribute msg
 popovertarget =
     attribute "popovertarget"
@@ -993,13 +1083,15 @@ httpEquiv =
     attribute "http-equiv"
 
 
-{-| -}
+{-| The value of a `meta` element, like the text of a page's description.
+-}
 content : String -> Attribute msg
 content =
     attribute "content"
 
 
-{-| -}
+{-| The document's character encoding, on a `meta`: `"utf-8"`.
+-}
 charset : String -> Attribute msg
 charset =
     attribute "charset"
@@ -1040,13 +1132,15 @@ shadowrootserializable =
     booleanAttributeWith "shadowrootserializable" "shadowRootSerializable"
 
 
-{-| -}
+{-| How many columns a table cell spans.
+-}
 colspan : Int -> Attribute msg
 colspan n =
     attribute "colspan" (String.fromInt n)
 
 
-{-| -}
+{-| How many rows a table cell spans.
+-}
 rowspan : Int -> Attribute msg
 rowspan n =
     attribute "rowspan" (String.fromInt n)
@@ -1073,7 +1167,8 @@ scope =
     attribute "scope"
 
 
-{-| -}
+{-| A short form of a header cell's text, which screen readers can use.
+-}
 abbr : String -> Attribute msg
 abbr =
     attribute "abbr"
@@ -1087,7 +1182,9 @@ cite =
     attribute "cite"
 
 
-{-| -}
+{-| A machine-readable date or time for a `time`, `del` or `ins`, like
+`"2026-12-04"`.
+-}
 datetime : String -> Attribute msg
 datetime =
     attribute "datetime"

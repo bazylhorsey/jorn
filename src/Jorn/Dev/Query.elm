@@ -78,7 +78,10 @@ type Selector
 
 
 {-| Any element in the view that matches the selector, the view's root
-included.
+included:
+
+    Query.element (Query.tag "button")
+
 -}
 element : Selector -> Query
 element =
@@ -189,7 +192,7 @@ style =
     HasStyle
 
 
-{-| An element by its `id`.
+{-| An element by its `id`: `Query.id "search"`.
 -}
 id : String -> Selector
 id =
@@ -244,6 +247,9 @@ text =
 
 {-| The first element the query finds, in the order the elements appear on
 the page.
+
+    Query.find (Query.element (Query.testId "total")) (view model)
+
 -}
 find : Query -> Element msg -> Maybe (Element msg)
 find query view =
@@ -267,7 +273,13 @@ findPath query view =
     firstMatch query view |> Maybe.map Tuple.first
 
 
-{-| Every element the query finds, in the order they appear on the page.
+{-| Every element the query finds, in the order they appear on the page:
+
+    view model
+        |> Query.findAll (Query.element (Query.tag "li"))
+        |> List.length
+        |> Expect.equal 3
+
 -}
 findAll : Query -> Element msg -> List (Element msg)
 findAll query view =
@@ -276,7 +288,12 @@ findAll query view =
         |> List.map Tuple.second
 
 
-{-| Whether the element, or anything in it, matches the selector.
+{-| Whether the element, or anything in it, matches the selector:
+
+    view model
+        |> Query.has (Query.text "Saved")
+        |> Expect.equal True
+
 -}
 has : Selector -> Element msg -> Bool
 has selector view =
@@ -288,7 +305,10 @@ has selector view =
             False
 
 
-{-| Whether the element itself matches the selector.
+{-| Whether the element itself matches the selector:
+
+    Query.matches (Query.class "active") tab
+
 -}
 matches : Selector -> Element msg -> Bool
 matches selector view =

@@ -123,6 +123,13 @@ application config =
 
 {-| What an app's `view` gives: the page's title, and what goes in the
 app's element.
+
+    view : Model -> Navigation.Document Msg
+    view model =
+        { title = "Inbox (" ++ String.fromInt (List.length model.unread) ++ ")"
+        , body = [ viewHeader model, viewMessages model ]
+        }
+
 -}
 type alias Document msg =
     { title : String
@@ -154,7 +161,12 @@ request current href =
 
 
 {-| Only `application` gives you a `Key`, so only an app that hears about
-changes of address can make them.
+changes of address can make them. Keep it in the model:
+
+    init : () -> Url -> Navigation.Key -> ( Model, Effect Msg )
+    init () url key =
+        ( { key = key, route = Route.fromUrl url }, Effect.none )
+
 -}
 type alias Key =
     Internal.Key
@@ -163,6 +175,9 @@ type alias Key =
 {-| Add an entry to the browser's history and go to this address, without
 loading a page. `onUrlChange` follows with the new URL. The address can be
 relative, like `"/about"` or `"?page=2"`, and must be on the same site.
+
+    Navigation.pushUrl model.key ("/posts/" ++ String.fromInt post.id)
+
 -}
 pushUrl : Key -> String -> Effect msg
 pushUrl _ url =
@@ -171,7 +186,10 @@ pushUrl _ url =
 
 {-| Like `pushUrl`, but replace the current history entry instead of adding
 one. Good for addresses that track state, like search terms, where the back
-button shouldn't go through every keystroke.
+button shouldn't go through every keystroke:
+
+    Navigation.replaceUrl model.key ("?q=" ++ Url.percentEncode model.query)
+
 -}
 replaceUrl : Key -> String -> Effect msg
 replaceUrl _ url =
@@ -181,6 +199,9 @@ replaceUrl _ url =
 {-| Go back this many entries in the browser's history, as the back button
 does. `onUrlChange` follows if the address changes. `back key 0` does
 nothing.
+
+    Navigation.back model.key 1
+
 -}
 back : Key -> Int -> Effect msg
 back _ n =
@@ -189,6 +210,9 @@ back _ n =
 
 {-| Go forward this many entries in the browser's history. `onUrlChange`
 follows if the address changes.
+
+    Navigation.forward model.key 1
+
 -}
 forward : Key -> Int -> Effect msg
 forward _ n =
@@ -205,7 +229,10 @@ go n =
 
 
 {-| Load this address, leaving the app, as following an ordinary link
-does.
+does:
+
+    Navigation.load "https://example.com/sign-in"
+
 -}
 load : String -> Effect msg
 load url =
