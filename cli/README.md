@@ -67,7 +67,9 @@ jorn dev [site] [--out folder] [--elm command] [--host name] [--port number] [--
 
 It serves the folder the way a static host does: a folder's `index.html`, a redirect to add the slash a folder needs, and `404.html` for anything missing. Pages get a small script that listens for new builds. Scripts aren't minified, so errors in the browser point at readable code. `--host` and `--port` say where it listens.
 
-`--proxy` sends requests under a path to another server, like your app's API: `--proxy /api=http://localhost:3000/api` sends `/api/posts?page=2` to `http://localhost:3000/api/posts?page=2`. Give it once for each path. Websockets and event streams go through too, and the `Host` header stays `jorn dev`'s, so a server that checks where a page comes from, as `attach` does, lets it in. A server that isn't running gets a 502 that says so.
+`--proxy` sends requests under a path to another server, like your app's API: `--proxy /api=http://localhost:3000/api` sends `/api/posts?page=2` to `http://localhost:3000/api/posts?page=2`. Give it once for each path. Websockets and event streams go through too. The other server gets requests the way it will when the two are served together: with its own `Host`, `jorn dev`'s in `X-Forwarded-Host`, and a page of `jorn dev`'s coming from the other server's origin, so a server that checks where a page comes from, as `attach` does, lets it in, and one elsewhere, over HTTPS, finds its own name. A server that isn't running gets a 502 that says so.
+
+`jorn dev` answers only to `localhost`, names ending in `.localhost` and IP addresses, so a site you visit can't point a name of its own at your computer and read what `jorn dev` serves. To open it under another name, like your computer's on the local network, pass that name as `--host`.
 
 ## An app on a server
 

@@ -15,9 +15,9 @@
 
 import { watch } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
-import { createServer, request as httpRequest, type IncomingMessage, type ServerResponse } from "node:http";
+import { createServer, request as httpRequest, type IncomingHttpHeaders, type IncomingMessage, type ServerResponse } from "node:http";
 import { request as httpsRequest } from "node:https";
-import type { AddressInfo, Socket } from "node:net";
+import { isIP, type AddressInfo, type Socket } from "node:net";
 import { extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Duplex } from "node:stream";
 import { build, type Log } from "./build.ts";
@@ -73,9 +73,14 @@ export type DevOptions = {
  * `proxy` sends requests under each of its paths to the address it gives,
  * with the path swapped for the address's: `{ "/api": "http://localhost:3000/api" }`
  * sends `/api/posts?page=2` to `http://localhost:3000/api/posts?page=2`.
- * Websockets go through too, and the `Host` header stays this server's, so
- * a server that checks where a websocket comes from, as `attach` does, lets
- * the page in.
+ * Websockets go through too. The other server gets its own `Host`, with this
+ * server's in `X-Forwarded-Host`, and a page of this server's comes from its
+ * own origin, as when the two are served together, so a server that checks
+ * where a page comes from, as `attach` does, lets it in.
+ *
+ * It answers only to `localhost`, names ending in `.localhost`, IP addresses
+ * and `host`, so a site elsewhere can't reach it under a name of its own that
+ * points here.
  *
  * Throws if the first build fails, so a mistake is seen straight away.
  */
@@ -98,6 +103,12 @@ export async function dev({
   const listeners = new Set<ServerResponse>();
   const tunnels = new Set<Duplex>();
   const server = createServer((request, response) => {
+    const unknown = unknownHost(request, host);
+    if (unknown !== null) {
+      response.writeHead(403, { "content-type": "text/plain; charset=utf-8" });
+      response.end(`jorn dev answers only to localhost and IP addresses, so that a site elsewhere can't reach it under a name of its own. To open it as ${unknown}, start it with --host ${unknown}.\n`);
+      return;
+    }
     const target = proxied(proxies, request.url);
     if (target) {
       forward(request, response, target);
@@ -109,6 +120,10 @@ export async function dev({
     });
   });
   server.on("upgrade", (request: IncomingMessage, socket: Duplex, head: Buffer) => {
+    if (unknownHost(request, host) !== null) {
+      socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
+      return;
+    }
     const target = proxied(proxies, request.url);
     if (target) tunnel(request, socket, head, target, tunnels);
     else socket.destroy();
@@ -216,9 +231,40 @@ function proxied(proxies: Proxy[], url = "/"): URL | null {
   return null;
 }
 
+// The name a request was made to, if it's one this server doesn't answer to:
+// not localhost, a name ending in .localhost, an IP address or the host it
+// listens on. A site can point a name of its own at this computer, and then
+// its pages could read this server.
+function unknownHost(request: IncomingMessage, host: string): string | null {
+  const header = request.headers.host;
+  // Browsers always send one. A client that doesn't isn't a page.
+  if (header === undefined) return null;
+  let name: string;
+  try {
+    name = new URL(`http://${header}`).hostname.toLowerCase();
+  } catch {
+    return header;
+  }
+  const ip = name.startsWith("[") || isIP(name) !== 0;
+  return ip || name === "localhost" || name.endsWith(".localhost") || name === host.toLowerCase() ? null : name;
+}
+
+// What the other server gets: its own Host, with this server's in
+// X-Forwarded-Host, and a page of this server's coming from its own origin,
+// as it will when the two are served together.
+function forwardedHeaders(request: IncomingMessage, target: URL) {
+  const headers: IncomingHttpHeaders = { ...request.headers, host: target.host, "x-forwarded-proto": "http" };
+  const own = request.headers.host;
+  if (own !== undefined) {
+    headers["x-forwarded-host"] = own;
+    if (request.headers.origin === `http://${own}`) headers.origin = target.origin;
+  }
+  return headers;
+}
+
 function forward(request: IncomingMessage, response: ServerResponse, target: URL) {
   const send = target.protocol === "https:" ? httpsRequest : httpRequest;
-  const upstream = send(target, { method: request.method, headers: request.headers }, (answer) => {
+  const upstream = send(target, { method: request.method, headers: forwardedHeaders(request, target) }, (answer) => {
     response.writeHead(answer.statusCode ?? 502, answer.statusMessage, answer.rawHeaders);
     answer.pipe(response);
   });
@@ -239,7 +285,7 @@ function forward(request: IncomingMessage, response: ServerResponse, target: URL
 // it agrees, join the two connections.
 function tunnel(request: IncomingMessage, socket: Duplex, head: Buffer, target: URL, tunnels: Set<Duplex>) {
   const send = target.protocol === "https:" ? httpsRequest : httpRequest;
-  const upstream = send(target, { method: request.method, headers: request.headers });
+  const upstream = send(target, { method: request.method, headers: forwardedHeaders(request, target) });
   const statusAndHeaders = (status: number, message: string | undefined, raw: string[]) => {
     let lines = `HTTP/1.1 ${status} ${message ?? ""}\r\n`;
     for (let i = 0; i + 1 < raw.length; i += 2) lines += `${raw[i]}: ${raw[i + 1]}\r\n`;
