@@ -206,6 +206,113 @@ check(totals.length === 1 && container.childNodes.length === 0, "a stopped progr
   }
 }
 
+// What the page can't apply stays in the page. The program goes on, and so
+// does every other program compiled into the same file, which shares Elm's
+// scheduler: an exception thrown back into it would stop them all.
+{
+  const warnings = [];
+  const errors = [];
+  const reported = [];
+  const { warn, error } = console;
+  console.warn = (message) => warnings.push(String(message));
+  console.error = (message) => errors.push(String(message));
+  const onError = (event) => {
+    reported.push(event.error?.message ?? event.message);
+    event.preventDefault();
+  };
+  window.addEventListener("error", onError);
+  try {
+    const one = document.createElement("div");
+    const other = document.createElement("div");
+    document.body.append(one, other);
+    const notes = [];
+    const effects = {
+      record: () => {},
+      note: (text) => notes.push(text),
+      explode: () => {
+        throw new Error("boom");
+      },
+    };
+    const a = start(program, one, { flags: 0, effects });
+    const b = start(program, other, { flags: 100, effects });
+    await flushFrames();
+    const inA = (id) => one.querySelector(`#${id}`);
+    const inB = (id) => other.querySelector(`#${id}`);
+    const type = (text) => {
+      inA("field").value = text;
+      inA("field").dispatchEvent(new window.Event("input"));
+    };
+    const mounts = () => sent.filter((message) => "mount" in message).length;
+
+    inA("open").dispatchEvent(new window.Event("click"));
+    await flushFrames();
+    type("read only");
+    await flushFrames();
+    check(inA("name").textContent === "read only", "a property the element won't take leaves the rest of the patch", { html: one.innerHTML });
+    check(
+      warnings.some((line) => line.includes('wouldn\'t take "list"')),
+      "and the page says which",
+      { warnings },
+    );
+
+    type("client throws");
+    await flushFrames();
+    await tick();
+    check(JSON.stringify(notes) === '["after"]', "a client effect that throws doesn't stop the ones after it", { notes });
+    check(JSON.stringify(reported) === '["boom"]', "and what it threw is reported like any uncaught exception", { reported });
+
+    // Something else on the page took away a node the program made, so the
+    // next patch doesn't fit.
+    sent.length = 0;
+    inA("increment").remove();
+    a.ports.add.send(1);
+    await flushFrames();
+    check(inA("increment")?.textContent === "1", "a patch that doesn't fit brings the whole view back", { html: one.innerHTML });
+    check(mounts() === 1, "asked for once", { sent });
+    check(
+      warnings.some((line) => line.includes("Asking the program for the whole view")),
+      "and the page says so",
+      { warnings },
+    );
+    inB("increment").dispatchEvent(new window.Event("click"));
+    await flushFrames();
+    check(inB("increment").textContent === "101", "another program in the same file goes on", { html: other.innerHTML });
+
+    // If the whole view doesn't fit either, asking again would bring the
+    // same one back.
+    sent.length = 0;
+    document.createTextNode = () => {
+      throw new window.DOMException("refused", "NotSupportedError");
+    };
+    try {
+      inA("increment").firstChild.remove();
+      for (const n of [1, 1, 1]) {
+        a.ports.add.send(n);
+        await flushFrames();
+      }
+    } finally {
+      delete document.createTextNode;
+    }
+    check(mounts() === 1, "a whole view that doesn't fit isn't asked for again", { sent: sent.length, mounts: mounts() });
+    check(
+      errors.some((line) => line.includes("the page can't show this view")),
+      "and the page says it waits for the next one",
+      { errors },
+    );
+    inB("increment").dispatchEvent(new window.Event("click"));
+    await flushFrames();
+    check(inB("increment").textContent === "102", "the other program still goes on", { html: other.innerHTML });
+    a.shutdown();
+    b.shutdown();
+    one.remove();
+    other.remove();
+  } finally {
+    console.warn = warn;
+    console.error = error;
+    window.removeEventListener("error", onError);
+  }
+}
+
 let threw = false;
 try {
   start({ init: () => ({ ports: {} }) }, container);
@@ -218,4 +325,6 @@ if (failed) {
   console.log(`FAILED: ${failed} problems`);
   process.exit(1);
 }
-console.log("PASSED: the runtime batches messages into one render per frame, runs every kind of effect, and hands the page the program's own ports.");
+console.log(
+  "PASSED: the runtime batches messages into one render per frame, runs every kind of effect, hands the page the program's own ports, and keeps what the page can't apply from stopping any program.",
+);

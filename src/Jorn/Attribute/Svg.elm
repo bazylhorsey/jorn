@@ -162,6 +162,7 @@ child of `switch`.
 -}
 
 import Jorn.Attribute as Attribute exposing (Attribute)
+import Jorn.Internal.Vdom as Vdom
 
 
 {-| The x coordinate of the center of a `circle`, `ellipse` or
@@ -169,7 +170,7 @@ import Jorn.Attribute as Attribute exposing (Attribute)
 -}
 cx : String -> Attribute msg
 cx =
-    Attribute.attribute "cx"
+    Vdom.Attr "cx"
 
 
 {-| The y coordinate of the center of a `circle`, `ellipse` or
@@ -177,70 +178,70 @@ cx =
 -}
 cy : String -> Attribute msg
 cy =
-    Attribute.attribute "cy"
+    Vdom.Attr "cy"
 
 
 {-| The radius of a `circle` or `radialGradient`.
 -}
 r : String -> Attribute msg
 r =
-    Attribute.attribute "r"
+    Vdom.Attr "r"
 
 
 {-| The horizontal radius of an `ellipse`, or of a `rect`'s rounded corners.
 -}
 rx : String -> Attribute msg
 rx =
-    Attribute.attribute "rx"
+    Vdom.Attr "rx"
 
 
 {-| The vertical radius of an `ellipse`, or of a `rect`'s rounded corners.
 -}
 ry : String -> Attribute msg
 ry =
-    Attribute.attribute "ry"
+    Vdom.Attr "ry"
 
 
 {-| The x coordinate of where an element is, like a `rect` or a `text`.
 -}
 x : String -> Attribute msg
 x =
-    Attribute.attribute "x"
+    Vdom.Attr "x"
 
 
 {-| The y coordinate of where an element is, like a `rect` or a `text`.
 -}
 y : String -> Attribute msg
 y =
-    Attribute.attribute "y"
+    Vdom.Attr "y"
 
 
 {-| The x coordinate of where a `line` or `linearGradient` starts.
 -}
 x1 : String -> Attribute msg
 x1 =
-    Attribute.attribute "x1"
+    Vdom.Attr "x1"
 
 
 {-| The y coordinate of where a `line` or `linearGradient` starts.
 -}
 y1 : String -> Attribute msg
 y1 =
-    Attribute.attribute "y1"
+    Vdom.Attr "y1"
 
 
 {-| The x coordinate of where a `line` or `linearGradient` ends.
 -}
 x2 : String -> Attribute msg
 x2 =
-    Attribute.attribute "x2"
+    Vdom.Attr "x2"
 
 
 {-| The y coordinate of where a `line` or `linearGradient` ends.
 -}
 y2 : String -> Attribute msg
 y2 =
-    Attribute.attribute "y2"
+    Vdom.Attr "y2"
 
 
 {-| How far to move text across from where it would be, or how far `feOffset`
@@ -248,7 +249,7 @@ or `feDropShadow` moves its input.
 -}
 dx : String -> Attribute msg
 dx =
-    Attribute.attribute "dx"
+    Vdom.Attr "dx"
 
 
 {-| How far to move text down from where it would be, or how far `feOffset` or
@@ -256,21 +257,21 @@ dx =
 -}
 dy : String -> Attribute msg
 dy =
-    Attribute.attribute "dy"
+    Vdom.Attr "dy"
 
 
 {-| The commands that draw a `path`, like `"M 10 10 L 90 90"`.
 -}
 d : String -> Attribute msg
 d =
-    Attribute.attribute "d"
+    Vdom.Attr "d"
 
 
 {-| The points of a `polygon` or `polyline`, like `"0,0 10,0 5,8"`.
 -}
 points : String -> Attribute msg
 points =
-    Attribute.attribute "points"
+    Vdom.Attr "points"
 
 
 {-| The length a path is taken to have, which distances along it, like dashes,
@@ -278,7 +279,7 @@ are measured against.
 -}
 pathLength : String -> Attribute msg
 pathLength =
-    Attribute.attribute "pathLength"
+    Vdom.Attr "pathLength"
 
 
 {-| The coordinates an `svg`, `symbol`, `marker`, `pattern` or `view` draws
@@ -286,7 +287,7 @@ in, as `"minX minY width height"`.
 -}
 viewBox : String -> Attribute msg
 viewBox =
-    Attribute.attribute "viewBox"
+    Vdom.Attr "viewBox"
 
 
 {-| How a `viewBox` fits the space it's given when their shapes differ, like
@@ -294,7 +295,7 @@ viewBox =
 -}
 preserveAspectRatio : String -> Attribute msg
 preserveAspectRatio =
-    Attribute.attribute "preserveAspectRatio"
+    Vdom.Attr "preserveAspectRatio"
 
 
 {-| Moves, scales, rotates or skews the element, like `"translate(10 20)
@@ -302,14 +303,14 @@ rotate(45)"`.
 -}
 transform : String -> Attribute msg
 transform =
-    Attribute.attribute "transform"
+    Vdom.Attr "transform"
 
 
 {-| The point the element's transform happens around, like `"center"`.
 -}
 transformOrigin : String -> Attribute msg
 transformOrigin =
-    Attribute.attribute "transform-origin"
+    Vdom.Attr "transform-origin"
 
 
 {-| What a shape or text is filled with: a color, `"none"`, or a gradient or
@@ -318,14 +319,14 @@ it ends.
 -}
 fill : String -> Attribute msg
 fill =
-    Attribute.attribute "fill"
+    Vdom.Attr "fill"
 
 
 {-| How opaque the fill is, from `"0"` to `"1"`.
 -}
 fillOpacity : String -> Attribute msg
 fillOpacity =
-    Attribute.attribute "fill-opacity"
+    Vdom.Attr "fill-opacity"
 
 
 {-| Which parts of a shape that crosses itself are inside it: `"nonzero"` or
@@ -333,7 +334,7 @@ fillOpacity =
 -}
 fillRule : String -> Attribute msg
 fillRule =
-    Attribute.attribute "fill-rule"
+    Vdom.Attr "fill-rule"
 
 
 {-| What a shape's outline is drawn with: a color, `"none"`, or a gradient or
@@ -341,42 +342,42 @@ pattern as `"url(#id)"`.
 -}
 stroke : String -> Attribute msg
 stroke =
-    Attribute.attribute "stroke"
+    Vdom.Attr "stroke"
 
 
 {-| How wide the outline is.
 -}
 strokeWidth : String -> Attribute msg
 strokeWidth =
-    Attribute.attribute "stroke-width"
+    Vdom.Attr "stroke-width"
 
 
 {-| The lengths of the dashes and gaps in a dashed outline, like `"4 2"`.
 -}
 strokeDasharray : String -> Attribute msg
 strokeDasharray =
-    Attribute.attribute "stroke-dasharray"
+    Vdom.Attr "stroke-dasharray"
 
 
 {-| How far into its dashes the outline starts.
 -}
 strokeDashoffset : String -> Attribute msg
 strokeDashoffset =
-    Attribute.attribute "stroke-dashoffset"
+    Vdom.Attr "stroke-dashoffset"
 
 
 {-| The shape at the ends of open lines: `"butt"`, `"round"` or `"square"`.
 -}
 strokeLinecap : String -> Attribute msg
 strokeLinecap =
-    Attribute.attribute "stroke-linecap"
+    Vdom.Attr "stroke-linecap"
 
 
 {-| The shape where lines meet: `"miter"`, `"round"` or `"bevel"`.
 -}
 strokeLinejoin : String -> Attribute msg
 strokeLinejoin =
-    Attribute.attribute "stroke-linejoin"
+    Vdom.Attr "stroke-linejoin"
 
 
 {-| How far a pointed join can stick out, in multiples of `strokeWidth`,
@@ -384,28 +385,28 @@ before it's cut off.
 -}
 strokeMiterlimit : String -> Attribute msg
 strokeMiterlimit =
-    Attribute.attribute "stroke-miterlimit"
+    Vdom.Attr "stroke-miterlimit"
 
 
 {-| How opaque the outline is, from `"0"` to `"1"`.
 -}
 strokeOpacity : String -> Attribute msg
 strokeOpacity =
-    Attribute.attribute "stroke-opacity"
+    Vdom.Attr "stroke-opacity"
 
 
 {-| How opaque the element and everything in it are, from `"0"` to `"1"`.
 -}
 opacity : String -> Attribute msg
 opacity =
-    Attribute.attribute "opacity"
+    Vdom.Attr "opacity"
 
 
 {-| The color that `"currentColor"` stands for in the element's other colors.
 -}
 color : String -> Attribute msg
 color =
-    Attribute.attribute "color"
+    Vdom.Attr "color"
 
 
 {-| The order the fill, outline and markers are painted in. `"stroke"` puts
@@ -413,7 +414,7 @@ the outline behind the fill.
 -}
 paintOrder : String -> Attribute msg
 paintOrder =
-    Attribute.attribute "paint-order"
+    Vdom.Attr "paint-order"
 
 
 {-| `"non-scaling-stroke"` keeps the outline the same width however the
@@ -421,14 +422,14 @@ element is scaled.
 -}
 vectorEffect : String -> Attribute msg
 vectorEffect =
-    Attribute.attribute "vector-effect"
+    Vdom.Attr "vector-effect"
 
 
 {-| `"none"` leaves the element and its children out of the drawing.
 -}
 display : String -> Attribute msg
 display =
-    Attribute.attribute "display"
+    Vdom.Attr "display"
 
 
 {-| `"hidden"` hides the element and keeps its place, and a child can show
@@ -436,7 +437,7 @@ itself again with `"visible"`.
 -}
 visibility : String -> Attribute msg
 visibility =
-    Attribute.attribute "visibility"
+    Vdom.Attr "visibility"
 
 
 {-| Whether what's outside a viewport, like a nested `svg`'s or a `marker`'s,
@@ -444,14 +445,14 @@ shows: `"visible"`, or `"hidden"` to clip it.
 -}
 overflow : String -> Attribute msg
 overflow =
-    Attribute.attribute "overflow"
+    Vdom.Attr "overflow"
 
 
 {-| The mouse cursor over the element, like `"pointer"`.
 -}
 cursor : String -> Attribute msg
 cursor =
-    Attribute.attribute "cursor"
+    Vdom.Attr "cursor"
 
 
 {-| When the element gets pointer events, like `"none"`, `"visiblePainted"` or
@@ -459,7 +460,7 @@ cursor =
 -}
 pointerEvents : String -> Attribute msg
 pointerEvents =
-    Attribute.attribute "pointer-events"
+    Vdom.Attr "pointer-events"
 
 
 {-| What to favor when drawing shapes: `"auto"`, `"optimizeSpeed"`,
@@ -467,7 +468,7 @@ pointerEvents =
 -}
 shapeRendering : String -> Attribute msg
 shapeRendering =
-    Attribute.attribute "shape-rendering"
+    Vdom.Attr "shape-rendering"
 
 
 {-| What to favor when scaling images: `"auto"`, `"optimizeSpeed"` or
@@ -475,7 +476,7 @@ shapeRendering =
 -}
 imageRendering : String -> Attribute msg
 imageRendering =
-    Attribute.attribute "image-rendering"
+    Vdom.Attr "image-rendering"
 
 
 {-| What to favor when drawing text: `"auto"`, `"optimizeSpeed"`,
@@ -483,7 +484,7 @@ imageRendering =
 -}
 textRendering : String -> Attribute msg
 textRendering =
-    Attribute.attribute "text-rendering"
+    Vdom.Attr "text-rendering"
 
 
 {-| The color space that gradients and compositing work in: `"sRGB"` or
@@ -491,7 +492,7 @@ textRendering =
 -}
 colorInterpolation : String -> Attribute msg
 colorInterpolation =
-    Attribute.attribute "color-interpolation"
+    Vdom.Attr "color-interpolation"
 
 
 {-| The color space that filters work in: `"linearRGB"`, the default, or
@@ -499,21 +500,21 @@ colorInterpolation =
 -}
 colorInterpolationFilters : String -> Attribute msg
 colorInterpolationFilters =
-    Attribute.attribute "color-interpolation-filters"
+    Vdom.Attr "color-interpolation-filters"
 
 
 {-| The font, like `"Georgia, serif"`.
 -}
 fontFamily : String -> Attribute msg
 fontFamily =
-    Attribute.attribute "font-family"
+    Vdom.Attr "font-family"
 
 
 {-| The size of the font.
 -}
 fontSize : String -> Attribute msg
 fontSize =
-    Attribute.attribute "font-size"
+    Vdom.Attr "font-size"
 
 
 {-| Scales the font so that its lowercase letters are this fraction of
@@ -521,7 +522,7 @@ fontSize =
 -}
 fontSizeAdjust : String -> Attribute msg
 fontSizeAdjust =
-    Attribute.attribute "font-size-adjust"
+    Vdom.Attr "font-size-adjust"
 
 
 {-| How condensed or expanded the font is, like `"condensed"` or `"125%"`. Its
@@ -529,28 +530,28 @@ newer name is `fontWidth`.
 -}
 fontStretch : String -> Attribute msg
 fontStretch =
-    Attribute.attribute "font-stretch"
+    Vdom.Attr "font-stretch"
 
 
 {-| `"normal"`, `"italic"` or `"oblique"`.
 -}
 fontStyle : String -> Attribute msg
 fontStyle =
-    Attribute.attribute "font-style"
+    Vdom.Attr "font-style"
 
 
 {-| Other forms of the font's glyphs, like `"small-caps"`.
 -}
 fontVariant : String -> Attribute msg
 fontVariant =
-    Attribute.attribute "font-variant"
+    Vdom.Attr "font-variant"
 
 
 {-| How bold the font is, like `"bold"` or `"300"`.
 -}
 fontWeight : String -> Attribute msg
 fontWeight =
-    Attribute.attribute "font-weight"
+    Vdom.Attr "font-weight"
 
 
 {-| How condensed or expanded the font is, like `"condensed"` or `"125%"`. The
@@ -558,7 +559,7 @@ newer name for `fontStretch`.
 -}
 fontWidth : String -> Attribute msg
 fontWidth =
-    Attribute.attribute "font-width"
+    Vdom.Attr "font-width"
 
 
 {-| Which part of the text is at its position: `"start"`, `"middle"` or
@@ -566,21 +567,21 @@ fontWidth =
 -}
 textAnchor : String -> Attribute msg
 textAnchor =
-    Attribute.attribute "text-anchor"
+    Vdom.Attr "text-anchor"
 
 
 {-| Lines on the text, like `"underline"` or `"line-through"`.
 -}
 textDecoration : String -> Attribute msg
 textDecoration =
-    Attribute.attribute "text-decoration"
+    Vdom.Attr "text-decoration"
 
 
 {-| How text that doesn't fit is shown, like `"ellipsis"`.
 -}
 textOverflow : String -> Attribute msg
 textOverflow =
-    Attribute.attribute "text-overflow"
+    Vdom.Attr "text-overflow"
 
 
 {-| The length the text should take up, which the browser fits it to as
@@ -588,7 +589,7 @@ textOverflow =
 -}
 textLength : String -> Attribute msg
 textLength =
-    Attribute.attribute "textLength"
+    Vdom.Attr "textLength"
 
 
 {-| How text is fitted to its `textLength`: `"spacing"` or
@@ -596,28 +597,28 @@ textLength =
 -}
 lengthAdjust : String -> Attribute msg
 lengthAdjust =
-    Attribute.attribute "lengthAdjust"
+    Vdom.Attr "lengthAdjust"
 
 
 {-| Extra space between letters.
 -}
 letterSpacing : String -> Attribute msg
 letterSpacing =
-    Attribute.attribute "letter-spacing"
+    Vdom.Attr "letter-spacing"
 
 
 {-| Extra space between words.
 -}
 wordSpacing : String -> Attribute msg
 wordSpacing =
-    Attribute.attribute "word-spacing"
+    Vdom.Attr "word-spacing"
 
 
 {-| How spaces and line breaks in the text are handled, like `"pre"`.
 -}
 whiteSpace : String -> Attribute msg
 whiteSpace =
-    Attribute.attribute "white-space"
+    Vdom.Attr "white-space"
 
 
 {-| Whether text runs across or down, like `"horizontal-tb"` or
@@ -625,14 +626,14 @@ whiteSpace =
 -}
 writingMode : String -> Attribute msg
 writingMode =
-    Attribute.attribute "writing-mode"
+    Vdom.Attr "writing-mode"
 
 
 {-| The direction of the text: `"ltr"` or `"rtl"`.
 -}
 direction : String -> Attribute msg
 direction =
-    Attribute.attribute "direction"
+    Vdom.Attr "direction"
 
 
 {-| How text in both directions is ordered, with `direction`, like `"embed"`
@@ -640,7 +641,7 @@ or `"bidi-override"`.
 -}
 unicodeBidi : String -> Attribute msg
 unicodeBidi =
-    Attribute.attribute "unicode-bidi"
+    Vdom.Attr "unicode-bidi"
 
 
 {-| Which baseline of the text is at its position, like `"middle"` or
@@ -648,7 +649,7 @@ unicodeBidi =
 -}
 dominantBaseline : String -> Attribute msg
 dominantBaseline =
-    Attribute.attribute "dominant-baseline"
+    Vdom.Attr "dominant-baseline"
 
 
 {-| Which baseline of a `tspan` or `textPath` lines up with its parent's, like
@@ -656,7 +657,7 @@ dominantBaseline =
 -}
 alignmentBaseline : String -> Attribute msg
 alignmentBaseline =
-    Attribute.attribute "alignment-baseline"
+    Vdom.Attr "alignment-baseline"
 
 
 {-| Moves text up or down from its baseline, like `"super"`, `"sub"` or a
@@ -664,7 +665,7 @@ length.
 -}
 baselineShift : String -> Attribute msg
 baselineShift =
-    Attribute.attribute "baseline-shift"
+    Vdom.Attr "baseline-shift"
 
 
 {-| How glyphs are turned in text that runs across. Deprecated, and browsers
@@ -672,7 +673,7 @@ ignore it.
 -}
 glyphOrientationHorizontal : String -> Attribute msg
 glyphOrientationHorizontal =
-    Attribute.attribute "glyph-orientation-horizontal"
+    Vdom.Attr "glyph-orientation-horizontal"
 
 
 {-| How glyphs are turned in text that runs down. Deprecated: CSS's
@@ -680,7 +681,7 @@ glyphOrientationHorizontal =
 -}
 glyphOrientationVertical : String -> Attribute msg
 glyphOrientationVertical =
-    Attribute.attribute "glyph-orientation-vertical"
+    Vdom.Attr "glyph-orientation-vertical"
 
 
 {-| How much to turn each glyph of a `text` or `tspan`, or, on `animateMotion`, how
@@ -688,35 +689,35 @@ to turn the element along its path.
 -}
 rotate : String -> Attribute msg
 rotate =
-    Attribute.attribute "rotate"
+    Vdom.Attr "rotate"
 
 
 {-| How far along its path a `textPath` starts.
 -}
 startOffset : String -> Attribute msg
 startOffset =
-    Attribute.attribute "startOffset"
+    Vdom.Attr "startOffset"
 
 
 {-| Which side of its path a `textPath` is on: `"left"` or `"right"`.
 -}
 side : String -> Attribute msg
 side =
-    Attribute.attribute "side"
+    Vdom.Attr "side"
 
 
 {-| How a `textPath` places glyphs along its path: `"exact"` or `"auto"`.
 -}
 spacing : String -> Attribute msg
 spacing =
-    Attribute.attribute "spacing"
+    Vdom.Attr "spacing"
 
 
 {-| A transform for a gradient, like `"rotate(45)"`.
 -}
 gradientTransform : String -> Attribute msg
 gradientTransform =
-    Attribute.attribute "gradientTransform"
+    Vdom.Attr "gradientTransform"
 
 
 {-| What a gradient's coordinates are relative to: `"objectBoundingBox"`, the
@@ -724,14 +725,14 @@ default, or `"userSpaceOnUse"`.
 -}
 gradientUnits : String -> Attribute msg
 gradientUnits =
-    Attribute.attribute "gradientUnits"
+    Vdom.Attr "gradientUnits"
 
 
 {-| What a gradient does past its ends: `"pad"`, `"reflect"` or `"repeat"`.
 -}
 spreadMethod : String -> Attribute msg
 spreadMethod =
-    Attribute.attribute "spreadMethod"
+    Vdom.Attr "spreadMethod"
 
 
 {-| Where a `stop` is along its gradient, from `"0"` to `"1"` or as a
@@ -739,42 +740,42 @@ percentage. On an `feFunc` element, the offset of its function.
 -}
 offset : String -> Attribute msg
 offset =
-    Attribute.attribute "offset"
+    Vdom.Attr "offset"
 
 
 {-| The color of a gradient's `stop`.
 -}
 stopColor : String -> Attribute msg
 stopColor =
-    Attribute.attribute "stop-color"
+    Vdom.Attr "stop-color"
 
 
 {-| How opaque a gradient's `stop` is, from `"0"` to `"1"`.
 -}
 stopOpacity : String -> Attribute msg
 stopOpacity =
-    Attribute.attribute "stop-opacity"
+    Vdom.Attr "stop-opacity"
 
 
 {-| The radius of a `radialGradient`'s focal circle.
 -}
 fr : String -> Attribute msg
 fr =
-    Attribute.attribute "fr"
+    Vdom.Attr "fr"
 
 
 {-| The x coordinate of a `radialGradient`'s focal point.
 -}
 fx : String -> Attribute msg
 fx =
-    Attribute.attribute "fx"
+    Vdom.Attr "fx"
 
 
 {-| The y coordinate of a `radialGradient`'s focal point.
 -}
 fy : String -> Attribute msg
 fy =
-    Attribute.attribute "fy"
+    Vdom.Attr "fy"
 
 
 {-| What a `pattern`'s contents are measured in: `"userSpaceOnUse"`, the
@@ -782,14 +783,14 @@ default, or `"objectBoundingBox"`.
 -}
 patternContentUnits : String -> Attribute msg
 patternContentUnits =
-    Attribute.attribute "patternContentUnits"
+    Vdom.Attr "patternContentUnits"
 
 
 {-| A transform for a `pattern`, like `"rotate(45)"`.
 -}
 patternTransform : String -> Attribute msg
 patternTransform =
-    Attribute.attribute "patternTransform"
+    Vdom.Attr "patternTransform"
 
 
 {-| What a `pattern`'s `x`, `y`, `width` and `height` are relative to:
@@ -797,7 +798,7 @@ patternTransform =
 -}
 patternUnits : String -> Attribute msg
 patternUnits =
-    Attribute.attribute "patternUnits"
+    Vdom.Attr "patternUnits"
 
 
 {-| The `marker` at the first vertex of a line, path, polyline or polygon, as
@@ -805,35 +806,35 @@ patternUnits =
 -}
 markerStart : String -> Attribute msg
 markerStart =
-    Attribute.attribute "marker-start"
+    Vdom.Attr "marker-start"
 
 
 {-| The `marker` at every vertex but the first and the last, as `"url(#id)"`.
 -}
 markerMid : String -> Attribute msg
 markerMid =
-    Attribute.attribute "marker-mid"
+    Vdom.Attr "marker-mid"
 
 
 {-| The `marker` at the last vertex, as `"url(#id)"`.
 -}
 markerEnd : String -> Attribute msg
 markerEnd =
-    Attribute.attribute "marker-end"
+    Vdom.Attr "marker-end"
 
 
 {-| The height of a `marker`'s viewport.
 -}
 markerHeight : String -> Attribute msg
 markerHeight =
-    Attribute.attribute "markerHeight"
+    Vdom.Attr "markerHeight"
 
 
 {-| The width of a `marker`'s viewport.
 -}
 markerWidth : String -> Attribute msg
 markerWidth =
-    Attribute.attribute "markerWidth"
+    Vdom.Attr "markerWidth"
 
 
 {-| What a `marker`'s size is relative to: `"strokeWidth"`, the default, or
@@ -841,7 +842,7 @@ markerWidth =
 -}
 markerUnits : String -> Attribute msg
 markerUnits =
-    Attribute.attribute "markerUnits"
+    Vdom.Attr "markerUnits"
 
 
 {-| How a `marker` is turned: an angle, `"auto"` to follow the path, or
@@ -849,7 +850,7 @@ markerUnits =
 -}
 orient : String -> Attribute msg
 orient =
-    Attribute.attribute "orient"
+    Vdom.Attr "orient"
 
 
 {-| The x coordinate of the point in a `marker` or `symbol` that goes where
@@ -857,7 +858,7 @@ it's placed.
 -}
 refX : String -> Attribute msg
 refX =
-    Attribute.attribute "refX"
+    Vdom.Attr "refX"
 
 
 {-| The y coordinate of the point in a `marker` or `symbol` that goes where
@@ -865,7 +866,7 @@ it's placed.
 -}
 refY : String -> Attribute msg
 refY =
-    Attribute.attribute "refY"
+    Vdom.Attr "refY"
 
 
 {-| The rectangle that an element with its own viewport is clipped to.
@@ -873,14 +874,14 @@ Deprecated: use `clipPath`.
 -}
 clip : String -> Attribute msg
 clip =
-    Attribute.attribute "clip"
+    Vdom.Attr "clip"
 
 
 {-| The `clipPath` element that clips this one, as `"url(#id)"`.
 -}
 clipPath : String -> Attribute msg
 clipPath =
-    Attribute.attribute "clip-path"
+    Vdom.Attr "clip-path"
 
 
 {-| Which parts of a shape in a `clipPath` are inside it: `"nonzero"` or
@@ -888,7 +889,7 @@ clipPath =
 -}
 clipRule : String -> Attribute msg
 clipRule =
-    Attribute.attribute "clip-rule"
+    Vdom.Attr "clip-rule"
 
 
 {-| What a `clipPath`'s contents are measured in: `"userSpaceOnUse"`, the
@@ -896,14 +897,14 @@ default, or `"objectBoundingBox"`.
 -}
 clipPathUnits : String -> Attribute msg
 clipPathUnits =
-    Attribute.attribute "clipPathUnits"
+    Vdom.Attr "clipPathUnits"
 
 
 {-| The `mask` element this one is drawn through, as `"url(#id)"`.
 -}
 mask : String -> Attribute msg
 mask =
-    Attribute.attribute "mask"
+    Vdom.Attr "mask"
 
 
 {-| What a `mask`'s contents are measured in: `"userSpaceOnUse"`, the default,
@@ -911,7 +912,7 @@ or `"objectBoundingBox"`.
 -}
 maskContentUnits : String -> Attribute msg
 maskContentUnits =
-    Attribute.attribute "maskContentUnits"
+    Vdom.Attr "maskContentUnits"
 
 
 {-| What a `mask`'s `x`, `y`, `width` and `height` are relative to:
@@ -919,14 +920,14 @@ maskContentUnits =
 -}
 maskUnits : String -> Attribute msg
 maskUnits =
-    Attribute.attribute "maskUnits"
+    Vdom.Attr "maskUnits"
 
 
 {-| The `filter` element this one is drawn through, as `"url(#id)"`.
 -}
 filter : String -> Attribute msg
 filter =
-    Attribute.attribute "filter"
+    Vdom.Attr "filter"
 
 
 {-| What a `filter`'s `x`, `y`, `width` and `height` are relative to:
@@ -934,7 +935,7 @@ filter =
 -}
 filterUnits : String -> Attribute msg
 filterUnits =
-    Attribute.attribute "filterUnits"
+    Vdom.Attr "filterUnits"
 
 
 {-| What the coordinates of a `filter`'s primitives are measured in:
@@ -942,7 +943,7 @@ filterUnits =
 -}
 primitiveUnits : String -> Attribute msg
 primitiveUnits =
-    Attribute.attribute "primitiveUnits"
+    Vdom.Attr "primitiveUnits"
 
 
 {-| The input of a filter primitive: `"SourceGraphic"`, `"SourceAlpha"`, or another
@@ -950,7 +951,7 @@ primitive's `result`. `in` is a keyword in Elm.
 -}
 in_ : String -> Attribute msg
 in_ =
-    Attribute.attribute "in"
+    Vdom.Attr "in"
 
 
 {-| The second input of a filter primitive that takes two, like `feBlend` or
@@ -958,7 +959,7 @@ in_ =
 -}
 in2 : String -> Attribute msg
 in2 =
-    Attribute.attribute "in2"
+    Vdom.Attr "in2"
 
 
 {-| A name for a filter primitive's output, which later primitives can take
@@ -966,14 +967,14 @@ with `in_` or `in2`.
 -}
 result : String -> Attribute msg
 result =
-    Attribute.attribute "result"
+    Vdom.Attr "result"
 
 
 {-| How `feBlend` blends its inputs, like `"multiply"` or `"screen"`.
 -}
 mode : String -> Attribute msg
 mode =
-    Attribute.attribute "mode"
+    Vdom.Attr "mode"
 
 
 {-| How `feComposite` combines its inputs, like `"over"`, `"in"` or
@@ -982,7 +983,7 @@ with `"erode"`.
 -}
 operator : String -> Attribute msg
 operator =
-    Attribute.attribute "operator"
+    Vdom.Attr "operator"
 
 
 {-| For `feComposite`'s `"arithmetic"` operator, which works out `k1 * in *
@@ -990,63 +991,63 @@ in2 + k2 * in + k3 * in2 + k4`.
 -}
 k1 : String -> Attribute msg
 k1 =
-    Attribute.attribute "k1"
+    Vdom.Attr "k1"
 
 
 {-| For `feComposite`'s `"arithmetic"` operator. See `k1`.
 -}
 k2 : String -> Attribute msg
 k2 =
-    Attribute.attribute "k2"
+    Vdom.Attr "k2"
 
 
 {-| For `feComposite`'s `"arithmetic"` operator. See `k1`.
 -}
 k3 : String -> Attribute msg
 k3 =
-    Attribute.attribute "k3"
+    Vdom.Attr "k3"
 
 
 {-| For `feComposite`'s `"arithmetic"` operator. See `k1`.
 -}
 k4 : String -> Attribute msg
 k4 =
-    Attribute.attribute "k4"
+    Vdom.Attr "k4"
 
 
 {-| The values of an `feFunc` element's `"table"` or `"discrete"` function.
 -}
 tableValues : String -> Attribute msg
 tableValues =
-    Attribute.attribute "tableValues"
+    Vdom.Attr "tableValues"
 
 
 {-| The amplitude of an `feFunc` element's `"gamma"` function.
 -}
 amplitude : String -> Attribute msg
 amplitude =
-    Attribute.attribute "amplitude"
+    Vdom.Attr "amplitude"
 
 
 {-| The exponent of an `feFunc` element's `"gamma"` function.
 -}
 exponent : String -> Attribute msg
 exponent =
-    Attribute.attribute "exponent"
+    Vdom.Attr "exponent"
 
 
 {-| Where an `feFunc` element's `"linear"` function starts.
 -}
 intercept : String -> Attribute msg
 intercept =
-    Attribute.attribute "intercept"
+    Vdom.Attr "intercept"
 
 
 {-| The slope of an `feFunc` element's `"linear"` function.
 -}
 slope : String -> Attribute msg
 slope =
-    Attribute.attribute "slope"
+    Vdom.Attr "slope"
 
 
 {-| How fine `feTurbulence`'s noise is: one number, or one for x and one for
@@ -1054,21 +1055,21 @@ y.
 -}
 baseFrequency : String -> Attribute msg
 baseFrequency =
-    Attribute.attribute "baseFrequency"
+    Vdom.Attr "baseFrequency"
 
 
 {-| How many layers of noise `feTurbulence` adds together.
 -}
 numOctaves : String -> Attribute msg
 numOctaves =
-    Attribute.attribute "numOctaves"
+    Vdom.Attr "numOctaves"
 
 
 {-| The number `feTurbulence`'s random noise starts from.
 -}
 seed : String -> Attribute msg
 seed =
-    Attribute.attribute "seed"
+    Vdom.Attr "seed"
 
 
 {-| Whether `feTurbulence` makes its noise tile seamlessly: `"stitch"` or
@@ -1076,7 +1077,7 @@ seed =
 -}
 stitchTiles : String -> Attribute msg
 stitchTiles =
-    Attribute.attribute "stitchTiles"
+    Vdom.Attr "stitchTiles"
 
 
 {-| How much `feGaussianBlur` or `feDropShadow` blurs: one number, or one for
@@ -1084,7 +1085,7 @@ x and one for y.
 -}
 stdDeviation : String -> Attribute msg
 stdDeviation =
-    Attribute.attribute "stdDeviation"
+    Vdom.Attr "stdDeviation"
 
 
 {-| What `feConvolveMatrix` or `feGaussianBlur` takes to be past the edges of
@@ -1092,14 +1093,14 @@ its input: `"duplicate"`, `"wrap"` or `"none"`.
 -}
 edgeMode : String -> Attribute msg
 edgeMode =
-    Attribute.attribute "edgeMode"
+    Vdom.Attr "edgeMode"
 
 
 {-| The numbers in `feConvolveMatrix`'s matrix, row by row.
 -}
 kernelMatrix : String -> Attribute msg
 kernelMatrix =
-    Attribute.attribute "kernelMatrix"
+    Vdom.Attr "kernelMatrix"
 
 
 {-| How big a pixel is for `feConvolveMatrix` and the lighting primitives, in
@@ -1107,28 +1108,28 @@ the filter's units.
 -}
 kernelUnitLength : String -> Attribute msg
 kernelUnitLength =
-    Attribute.attribute "kernelUnitLength"
+    Vdom.Attr "kernelUnitLength"
 
 
 {-| The size of `feConvolveMatrix`'s matrix, like `"3"` for 3 by 3.
 -}
 order : String -> Attribute msg
 order =
-    Attribute.attribute "order"
+    Vdom.Attr "order"
 
 
 {-| What `feConvolveMatrix` divides each result by.
 -}
 divisor : String -> Attribute msg
 divisor =
-    Attribute.attribute "divisor"
+    Vdom.Attr "divisor"
 
 
 {-| What `feConvolveMatrix` adds to each result.
 -}
 bias : String -> Attribute msg
 bias =
-    Attribute.attribute "bias"
+    Vdom.Attr "bias"
 
 
 {-| The column of `feConvolveMatrix`'s matrix that's over the pixel being
@@ -1136,7 +1137,7 @@ worked out.
 -}
 targetX : String -> Attribute msg
 targetX =
-    Attribute.attribute "targetX"
+    Vdom.Attr "targetX"
 
 
 {-| The row of `feConvolveMatrix`'s matrix that's over the pixel being worked
@@ -1144,7 +1145,7 @@ out.
 -}
 targetY : String -> Attribute msg
 targetY =
-    Attribute.attribute "targetY"
+    Vdom.Attr "targetY"
 
 
 {-| Whether `feConvolveMatrix` leaves the alpha channel as it is: `"true"` or
@@ -1152,14 +1153,14 @@ targetY =
 -}
 preserveAlpha : String -> Attribute msg
 preserveAlpha =
-    Attribute.attribute "preserveAlpha"
+    Vdom.Attr "preserveAlpha"
 
 
 {-| How far `feDisplacementMap` moves pixels.
 -}
 scale : String -> Attribute msg
 scale =
-    Attribute.attribute "scale"
+    Vdom.Attr "scale"
 
 
 {-| Which channel of `in2` moves pixels across in `feDisplacementMap`: `"R"`,
@@ -1167,7 +1168,7 @@ scale =
 -}
 xChannelSelector : String -> Attribute msg
 xChannelSelector =
-    Attribute.attribute "xChannelSelector"
+    Vdom.Attr "xChannelSelector"
 
 
 {-| Which channel of `in2` moves pixels down in `feDisplacementMap`: `"R"`,
@@ -1175,7 +1176,7 @@ xChannelSelector =
 -}
 yChannelSelector : String -> Attribute msg
 yChannelSelector =
-    Attribute.attribute "yChannelSelector"
+    Vdom.Attr "yChannelSelector"
 
 
 {-| How far `feMorphology` thickens or thins: one number, or one for x and one
@@ -1183,14 +1184,14 @@ for y.
 -}
 radius : String -> Attribute msg
 radius =
-    Attribute.attribute "radius"
+    Vdom.Attr "radius"
 
 
 {-| The color `feFlood` fills with, and of `feDropShadow`'s shadow.
 -}
 floodColor : String -> Attribute msg
 floodColor =
-    Attribute.attribute "flood-color"
+    Vdom.Attr "flood-color"
 
 
 {-| How opaque `feFlood`'s fill and `feDropShadow`'s shadow are, from `"0"` to
@@ -1198,28 +1199,28 @@ floodColor =
 -}
 floodOpacity : String -> Attribute msg
 floodOpacity =
-    Attribute.attribute "flood-opacity"
+    Vdom.Attr "flood-opacity"
 
 
 {-| The color of the light for `feDiffuseLighting` and `feSpecularLighting`.
 -}
 lightingColor : String -> Attribute msg
 lightingColor =
-    Attribute.attribute "lighting-color"
+    Vdom.Attr "lighting-color"
 
 
 {-| How much light `feDiffuseLighting`'s surface reflects.
 -}
 diffuseConstant : String -> Attribute msg
 diffuseConstant =
-    Attribute.attribute "diffuseConstant"
+    Vdom.Attr "diffuseConstant"
 
 
 {-| How much light `feSpecularLighting`'s surface reflects.
 -}
 specularConstant : String -> Attribute msg
 specularConstant =
-    Attribute.attribute "specularConstant"
+    Vdom.Attr "specularConstant"
 
 
 {-| How shiny `feSpecularLighting`'s surface is: the bigger, the sharper the
@@ -1227,7 +1228,7 @@ highlights.
 -}
 specularExponent : String -> Attribute msg
 specularExponent =
-    Attribute.attribute "specularExponent"
+    Vdom.Attr "specularExponent"
 
 
 {-| How high the lighting primitives take the surface to be where the input is
@@ -1235,7 +1236,7 @@ opaque.
 -}
 surfaceScale : String -> Attribute msg
 surfaceScale =
-    Attribute.attribute "surfaceScale"
+    Vdom.Attr "surfaceScale"
 
 
 {-| The direction an `feDistantLight` comes from, in degrees, around from the
@@ -1243,14 +1244,14 @@ x axis.
 -}
 azimuth : String -> Attribute msg
 azimuth =
-    Attribute.attribute "azimuth"
+    Vdom.Attr "azimuth"
 
 
 {-| How high an `feDistantLight` is above the drawing, in degrees.
 -}
 elevation : String -> Attribute msg
 elevation =
-    Attribute.attribute "elevation"
+    Vdom.Attr "elevation"
 
 
 {-| How wide an `feSpotLight`'s beam is, in degrees. No light falls outside
@@ -1258,35 +1259,35 @@ it.
 -}
 limitingConeAngle : String -> Attribute msg
 limitingConeAngle =
-    Attribute.attribute "limitingConeAngle"
+    Vdom.Attr "limitingConeAngle"
 
 
 {-| The x coordinate of the point an `feSpotLight` points at.
 -}
 pointsAtX : String -> Attribute msg
 pointsAtX =
-    Attribute.attribute "pointsAtX"
+    Vdom.Attr "pointsAtX"
 
 
 {-| The y coordinate of the point an `feSpotLight` points at.
 -}
 pointsAtY : String -> Attribute msg
 pointsAtY =
-    Attribute.attribute "pointsAtY"
+    Vdom.Attr "pointsAtY"
 
 
 {-| The z coordinate of the point an `feSpotLight` points at.
 -}
 pointsAtZ : String -> Attribute msg
 pointsAtZ =
-    Attribute.attribute "pointsAtZ"
+    Vdom.Attr "pointsAtZ"
 
 
 {-| The z coordinate of an `fePointLight` or `feSpotLight`.
 -}
 z : String -> Attribute msg
 z =
-    Attribute.attribute "z"
+    Vdom.Attr "z"
 
 
 {-| The attribute an animation changes. One that names an `on...` attribute
@@ -1294,7 +1295,7 @@ becomes `""`.
 -}
 attributeName : String -> Attribute msg
 attributeName =
-    Attribute.attribute "attributeName"
+    Vdom.Attr "attributeName"
 
 
 {-| Whether `attributeName` is an attribute or a CSS property: `"XML"`,
@@ -1302,42 +1303,42 @@ attributeName =
 -}
 attributeType : String -> Attribute msg
 attributeType =
-    Attribute.attribute "attributeType"
+    Vdom.Attr "attributeType"
 
 
 {-| When an animation starts, like `"2s"` or `"click"`.
 -}
 begin : String -> Attribute msg
 begin =
-    Attribute.attribute "begin"
+    Vdom.Attr "begin"
 
 
 {-| How long one run of an animation takes, like `"3s"`.
 -}
 dur : String -> Attribute msg
 dur =
-    Attribute.attribute "dur"
+    Vdom.Attr "dur"
 
 
 {-| When an animation ends, like `"10s"` or `"click"`.
 -}
 end : String -> Attribute msg
 end =
-    Attribute.attribute "end"
+    Vdom.Attr "end"
 
 
 {-| How many times an animation runs, or `"indefinite"`.
 -}
 repeatCount : String -> Attribute msg
 repeatCount =
-    Attribute.attribute "repeatCount"
+    Vdom.Attr "repeatCount"
 
 
 {-| How long an animation keeps repeating, or `"indefinite"`.
 -}
 repeatDur : String -> Attribute msg
 repeatDur =
-    Attribute.attribute "repeatDur"
+    Vdom.Attr "repeatDur"
 
 
 {-| Whether an animation can start again: `"always"`, `"whenNotActive"` or
@@ -1345,7 +1346,7 @@ repeatDur =
 -}
 restart : String -> Attribute msg
 restart =
-    Attribute.attribute "restart"
+    Vdom.Attr "restart"
 
 
 {-| The value an animation starts at. A value that would run script becomes
@@ -1353,7 +1354,7 @@ restart =
 -}
 from : String -> Attribute msg
 from =
-    Attribute.attribute "from"
+    Vdom.Attr "from"
 
 
 {-| The value an animation ends at. A value that would run script becomes
@@ -1361,7 +1362,7 @@ from =
 -}
 to : String -> Attribute msg
 to =
-    Attribute.attribute "to"
+    Vdom.Attr "to"
 
 
 {-| How much an animation changes its attribute by. A value that would run
@@ -1369,7 +1370,7 @@ script becomes `""`.
 -}
 by : String -> Attribute msg
 by =
-    Attribute.attribute "by"
+    Vdom.Attr "by"
 
 
 {-| The values an animation goes through, separated by `;`, or, on `feColorMatrix`,
@@ -1377,7 +1378,7 @@ its matrix.
 -}
 values : String -> Attribute msg
 values =
-    Attribute.attribute "values"
+    Vdom.Attr "values"
 
 
 {-| When an animation reaches each of its `values`, as fractions of `dur` from
@@ -1385,7 +1386,7 @@ values =
 -}
 keyTimes : String -> Attribute msg
 keyTimes =
-    Attribute.attribute "keyTimes"
+    Vdom.Attr "keyTimes"
 
 
 {-| The curves that ease an animation between its `values`, with `calcMode
@@ -1393,7 +1394,7 @@ keyTimes =
 -}
 keySplines : String -> Attribute msg
 keySplines =
-    Attribute.attribute "keySplines"
+    Vdom.Attr "keySplines"
 
 
 {-| How far along its path an `animateMotion` is at each of its `keyTimes`,
@@ -1401,7 +1402,7 @@ from `"0"` to `"1"`.
 -}
 keyPoints : String -> Attribute msg
 keyPoints =
-    Attribute.attribute "keyPoints"
+    Vdom.Attr "keyPoints"
 
 
 {-| How an animation goes from one value to the next: `"linear"`,
@@ -1409,7 +1410,7 @@ keyPoints =
 -}
 calcMode : String -> Attribute msg
 calcMode =
-    Attribute.attribute "calcMode"
+    Vdom.Attr "calcMode"
 
 
 {-| Whether an animation adds to its attribute's value or replaces it: `"sum"`
@@ -1417,7 +1418,7 @@ or `"replace"`.
 -}
 additive : String -> Attribute msg
 additive =
-    Attribute.attribute "additive"
+    Vdom.Attr "additive"
 
 
 {-| Whether each run of a repeating animation carries on from where the last
@@ -1425,7 +1426,7 @@ one ended: `"sum"` or `"none"`.
 -}
 accumulate : String -> Attribute msg
 accumulate =
-    Attribute.attribute "accumulate"
+    Vdom.Attr "accumulate"
 
 
 {-| Where an `animateMotion`'s motion starts from. Only `"default"` is
@@ -1433,7 +1434,7 @@ defined.
 -}
 origin : String -> Attribute msg
 origin =
-    Attribute.attribute "origin"
+    Vdom.Attr "origin"
 
 
 {-| The path an `animateMotion` follows, or, on `textPath`, the path its text
@@ -1441,7 +1442,7 @@ follows, written like `d`.
 -}
 path : String -> Attribute msg
 path =
-    Attribute.attribute "path"
+    Vdom.Attr "path"
 
 
 {-| The extensions the browser must support for the element to show, as URLs
@@ -1449,7 +1450,7 @@ separated by spaces.
 -}
 requiredExtensions : String -> Attribute msg
 requiredExtensions =
-    Attribute.attribute "requiredExtensions"
+    Vdom.Attr "requiredExtensions"
 
 
 {-| The features the browser must support for the element to show. Removed
@@ -1457,7 +1458,7 @@ from SVG 2, and browsers no longer check it.
 -}
 requiredFeatures : String -> Attribute msg
 requiredFeatures =
-    Attribute.attribute "requiredFeatures"
+    Vdom.Attr "requiredFeatures"
 
 
 {-| The languages the user must prefer one of for the element to show, like
@@ -1465,11 +1466,11 @@ requiredFeatures =
 -}
 systemLanguage : String -> Attribute msg
 systemLanguage =
-    Attribute.attribute "systemLanguage"
+    Vdom.Attr "systemLanguage"
 
 
 {-| The version of SVG the drawing uses. Browsers ignore it.
 -}
 version : String -> Attribute msg
 version =
-    Attribute.attribute "version"
+    Vdom.Attr "version"

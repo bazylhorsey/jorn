@@ -759,6 +759,14 @@ wire =
                     |> Encode.encode 0
                     |> Expect.equal
                         """{"tag":"svg","namespace":"http://www.w3.org/2000/svg","attrs":{"viewBox":"0 0 1 1"}}"""
+        , test "names a browser would refuse never reach the page" <|
+            \_ ->
+                Html.div [ Attr.attribute "@click" "x", Attr.attribute "x y" "z", Attr.id "ok" ]
+                    [ Element.element "1a" [] [], Element.namespaced "http://www.w3.org/2000/svg" "a:b" [] [], Html.b [] [] ]
+                    |> Jorn.Patch.encodeElement
+                    |> Encode.encode 0
+                    |> Expect.equal
+                        """{"tag":"div","attrs":{"id":"ok"},"children":[{"tag":"b"}]}"""
         , test "golden raw HTML encoding" <|
             \_ ->
                 Jorn.Patch.diff

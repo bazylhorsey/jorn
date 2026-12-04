@@ -406,7 +406,7 @@ export function connect(
       }
       pending.length = 0;
     }
-    if (properties(el)[name] !== want) properties(el)[name] = want; // Leaves the caret alone when unchanged.
+    if (properties(el)[name] !== want) assign(el, name, want); // Leaves the caret alone when unchanged.
   }
 
   function remember(el: Element) {
@@ -428,7 +428,18 @@ export function connect(
     if (!names) assigned.set(el, (names = new Set()));
     names.add(name);
     if (isLive(el, name)) writeLive(el, name, value);
-    else properties(el)[name] = value;
+    else assign(el, name, value);
+  }
+
+  // A property the element won't take, like a read-only one, a file input's
+  // value, or one whose setter throws, stays as it was, and the rest of the
+  // view still goes on the page.
+  function assign(el: Element, name: string, value: unknown) {
+    try {
+      properties(el)[name] = value;
+    } catch (error) {
+      console.warn(`Jorn: a ${el.localName} element wouldn't take ${JSON.stringify(name)}: ${messageOf(error)}`);
+    }
   }
 
   // A removed property goes back to what a fresh element would have, unless
@@ -446,8 +457,12 @@ export function connect(
       setProperty(el, name, value);
       assigned.get(el)?.delete(name);
     } else {
-      delete properties(el)[name];
-      if (name in el) properties(el)[name] = undefined; // A setter on a custom element's prototype.
+      try {
+        delete properties(el)[name];
+      } catch {
+        // One the element defines itself, which it keeps.
+      }
+      if (name in el) assign(el, name, undefined); // A setter on a custom element's prototype.
     }
   }
 
@@ -876,8 +891,15 @@ export function connect(
       }
       case "client": {
         const effect = Object.hasOwn(effects, instruction.name) ? effects[instruction.name] : undefined;
-        if (typeof effect === "function") effect(instruction.payload, { container: host });
-        else console.warn(`Jorn: no client effect called ${JSON.stringify(instruction.name)}`);
+        if (typeof effect !== "function") {
+          console.warn(`Jorn: no client effect called ${JSON.stringify(instruction.name)}`);
+          break;
+        }
+        try {
+          effect(instruction.payload, { container: host });
+        } catch (error) {
+          reportError(doc, error);
+        }
         break;
       }
       case "call": {
@@ -915,7 +937,7 @@ export function connect(
         });
         break;
       default:
-        throw new Error(`Jorn: unknown effect ${JSON.stringify((instruction as { effect: unknown }).effect)}`);
+        console.warn(`Jorn: no effect called ${JSON.stringify((instruction as { effect: unknown }).effect)}`);
     }
   }
 
@@ -986,12 +1008,18 @@ export function connect(
       return;
     }
     given.value = value;
-    for (const [callback, unsubscribe] of [...given.subscribers]) callback(value, unsubscribe);
+    for (const [callback, unsubscribe] of [...given.subscribers]) {
+      try {
+        callback(value, unsubscribe);
+      } catch (error) {
+        reportError(doc, error);
+      }
+    }
   }
 
   // Ask whoever is above for the value of `key`, and keep listening.
   function request(key: string) {
-    subscribed.get(key)?.();
+    letGo(subscribed.get(key));
     subscribed.set(key, null);
     const EventOf = doc.defaultView?.Event ?? Event;
     const event: Request = new EventOf("context-request", { bubbles: true, composed: true });
@@ -999,11 +1027,11 @@ export function connect(
       const current = subscribed.get(key);
       // Stopped listening, or asked again since.
       if (current === undefined || event !== asking.get(key)) {
-        unsubscribe?.();
+        letGo(unsubscribe);
         return;
       }
       answered(key);
-      if (current && unsubscribe !== current) current();
+      if (current && unsubscribe !== current) letGo(current);
       subscribed.set(key, unsubscribe ?? null);
       context({ context: { key, value: value === undefined ? null : value } });
     };
@@ -1030,8 +1058,17 @@ export function connect(
     }
   }
 
+  // Unsubscribe from a provider, which may be anyone's code.
+  function letGo(unsubscribe: (() => void) | null | undefined) {
+    try {
+      unsubscribe?.();
+    } catch (error) {
+      reportError(doc, error);
+    }
+  }
+
   function forget(key: string) {
-    subscribed.get(key)?.();
+    letGo(subscribed.get(key));
     subscribed.delete(key);
     asking.delete(key);
     answered(key);
@@ -1066,7 +1103,13 @@ export function connect(
 
     /** Run patcher instructions from Jorn.Effect, in order, after patching. */
     run(instructions) {
-      for (const instruction of instructions) runInstruction(instruction);
+      for (const instruction of instructions) {
+        try {
+          runInstruction(instruction);
+        } catch (error) {
+          reportError(doc, error);
+        }
+      }
     },
 
     /**
@@ -1088,7 +1131,7 @@ export function connect(
      */
     connected(yes) {
       for (const [key, unsubscribe] of [...subscribed]) {
-        unsubscribe?.();
+        letGo(unsubscribe);
         subscribed.set(key, null);
         asking.delete(key);
         answered(key);
@@ -1176,6 +1219,17 @@ function launch(
     throw new TypeError(`Jorn: start needs a program with ports called ${toJorn} and ${fromJorn}`);
   }
   const tell = (message: ToProgram) => into.send(message);
+  // What the page tells the program while it applies a message from it. An
+  // exception from the program's update mustn't get back into Elm's
+  // scheduler from there, where it would stop every program compiled into
+  // the same file, so it's reported on its own.
+  const tellSafely = (message: ToProgram) => {
+    try {
+      tell(message);
+    } catch (error) {
+      reportError(doc, error);
+    }
+  };
 
   // An advanced handler's answer has to be back before its listener
   // returns. A command from the program can't promise that: after each batch
@@ -1192,6 +1246,7 @@ function launch(
         return (answer.stopPropagation = true);
       },
     };
+    if (lost) return answer;
     tell({ decide: event, reply, seen });
     return answer;
   }
@@ -1199,8 +1254,12 @@ function launch(
   // The last message from the program that's on the page. Events say which
   // view they came from, so they reach the handlers the page showed.
   let seen = 0;
+  // A patch didn't fit what's on the page, so patches wait for the whole
+  // view, and events, which can't say which view they came from, are dropped.
+  let lost = false;
+  const doc = (isShadowRoot(container) ? container.host : container).ownerDocument;
   const jorn = connect(container, {
-    send: (event) => tell({ event, seen }),
+    send: (event) => lost || tell({ event, seen }),
     decide,
     raw: !strict,
     effects,
@@ -1208,8 +1267,8 @@ function launch(
     context: (value) => running && tell(value),
     internals,
   });
-  const view = (isShadowRoot(container) ? container.host : container).ownerDocument.defaultView;
-  const routes = router(container, (message) => running && tell(message));
+  const view = doc.defaultView;
+  const routes = router(container, (message) => running && tellSafely(message));
   // One render per animation frame, however many messages arrive before it.
   const nextFrame =
     typeof view?.requestAnimationFrame === "function"
@@ -1221,7 +1280,23 @@ function launch(
     if (!running) return;
     // Instructions can cause events, which belong to the view they run on.
     if ("seq" in message && Number.isInteger(message.seq)) seen = message.seq;
-    draw(jorn, routes, message, () => tell({ painted: true }));
+    if ("mount" in message) lost = false;
+    else if (lost && "patches" in message) return;
+    try {
+      draw(jorn, routes, message, () => tellSafely({ painted: true }));
+    } catch (error) {
+      // The page and the program disagree about what's on screen, maybe
+      // because another script changed it. The program sends the whole view,
+      // and the calls from this message on, again. If the whole view is what
+      // didn't fit, asking again would only bring the same one back.
+      lost = true;
+      if ("mount" in message) {
+        console.error(`Jorn: the page can't show this view: ${unprefixed(error)}. It waits for the next whole view.`);
+      } else {
+        console.warn(`Jorn: ${unprefixed(error)}. Asking the program for the whole view.`);
+        tellSafely({ remount: true, seen });
+      }
+    }
     if ("frame" in message) nextFrame(() => running && tell({ frame: true }));
     if ("error" in message && message.error) console.warn(`Jorn: ${message.error}`);
   }
@@ -1339,7 +1414,9 @@ function streaming(
   let socket: Link | null = null;
   let session: string | null = null; // The server's name for this page's session, to resume it.
   let seen = 0; // The last message applied, so the server knows what was missed.
-  let lost = false; // A patch didn't fit, so ignore patches until a new mount.
+  // A patch didn't fit, so patches wait for the whole view, and events, which
+  // can't say which view they came from, are dropped.
+  let lost = false;
   let attempt = 0;
   let retry: ReturnType<typeof setTimeout> | undefined;
   let pulse: ReturnType<typeof setInterval> | undefined;
@@ -1360,7 +1437,7 @@ function streaming(
     if (running && socket?.open) socket.send(JSON.stringify(message));
   };
   const jorn = connect(container, {
-    send: (event) => post({ event, seen }),
+    send: (event) => lost || post({ event, seen }),
     effects,
     answer,
     // A value that comes while the page is away is sent again with the
@@ -1463,6 +1540,9 @@ function streaming(
       joined = true;
       for (const waiting of held.splice(0)) post(waiting);
       if (!fresh) hooks.resumed?.();
+      // A page still waiting for the whole view asks once more on each new
+      // connection.
+      if (lost && !fresh) post({ remount: true, seen });
       return;
     }
     if ("seq" in message && Number.isInteger(message.seq)) {
@@ -1477,11 +1557,17 @@ function streaming(
       if ("mount" in message) hooks.mounted?.(message.component);
     } catch (error) {
       // The page and the server disagree about what's on screen. The program
-      // sends the whole view, and the calls from this message on again.
-      console.warn(`Jorn: ${(error as Error).message}. Asking the server for the whole view.`);
+      // sends the whole view, and the calls from this message on again. If
+      // the whole view is what didn't fit, asking again would only bring the
+      // same one back.
       for (const skipped of numbers) asked.delete(skipped);
       lost = true;
-      post({ remount: true, seen });
+      if ("mount" in message) {
+        console.error(`Jorn: the page can't show this view: ${unprefixed(error)}. It waits for the next whole view.`);
+      } else {
+        console.warn(`Jorn: ${unprefixed(error)}. Asking the server for the whole view.`);
+        post({ remount: true, seen });
+      }
     }
   }
 
@@ -2279,6 +2365,24 @@ function returned(id: number, name: string, value: unknown): Answer {
   } catch (error) {
     return { call: id, error: `what ${name} gave back can't be sent as JSON: ${messageOf(error)}` };
   }
+}
+
+// An exception from the page's own code, or from a program's update, that
+// mustn't stop what Jorn is doing: thrown into Elm's scheduler, it would stop
+// every program compiled into the same file. So it's reported the way the
+// browser reports one nobody caught.
+function reportError(doc: Document, error: unknown) {
+  const view = doc.defaultView as (Window & { reportError?: (error: unknown) => void }) | null;
+  if (typeof view?.reportError === "function") view.reportError(error);
+  else
+    (view ?? globalThis).setTimeout(() => {
+      throw error;
+    }, 0);
+}
+
+// The message of an error that may be the patcher's own, without its "Jorn: ".
+function unprefixed(error: unknown) {
+  return messageOf(error).replace(/^Jorn: /, "");
 }
 
 // An error's message, from any realm, or whatever was thrown, as text.

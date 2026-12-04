@@ -99,7 +99,8 @@ Anything missing here works through `Jorn.Element.namespaced` with
 -}
 
 import Jorn.Attribute exposing (Attribute)
-import Jorn.Element exposing (Element, namespaced)
+import Jorn.Element exposing (Element)
+import Jorn.Internal.Vdom as Vdom
 
 
 {-| The SVG namespace, `http://www.w3.org/2000/svg`.
@@ -107,6 +108,11 @@ import Jorn.Element exposing (Element, namespaced)
 namespace : String
 namespace =
     "http://www.w3.org/2000/svg"
+
+
+namespaced : String -> String -> List (Attribute msg) -> List (Element msg) -> Element msg
+namespaced ns tag =
+    Vdom.Element ns tag Vdom.Normal
 
 
 {-| `<svg>`, the root of a drawing, or a drawing in another. The same as

@@ -68,7 +68,8 @@ and the ones before it.
 -}
 
 import Jorn.Attribute exposing (Attribute)
-import Jorn.Element exposing (Element, namespaced)
+import Jorn.Element exposing (Element)
+import Jorn.Internal.Vdom as Vdom
 
 
 {-| The MathML namespace, `http://www.w3.org/1998/Math/MathML`.
@@ -76,6 +77,11 @@ import Jorn.Element exposing (Element, namespaced)
 namespace : String
 namespace =
     "http://www.w3.org/1998/Math/MathML"
+
+
+namespaced : String -> String -> List (Attribute msg) -> List (Element msg) -> Element msg
+namespaced ns tag =
+    Vdom.Element ns tag Vdom.Normal
 
 
 {-| The `<math>` element that starts an expression. Same as `Jorn.Element.Html.math`.

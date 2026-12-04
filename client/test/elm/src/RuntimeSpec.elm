@@ -25,7 +25,10 @@ port fromJorn : (Value -> msg) -> Sub msg
 and `total` reports the count after each `add`. Adding a negative number
 throws, as does typing "throw" in the field. Typing "throw in view" makes the
 view throw, and "throw in a task" makes the next Open's task throw, so tests
-can check what an exception stops.
+can check what an exception stops. Typing "read only" gives the field a
+property it won't take, and "client throws" runs a client effect called
+`explode` and then one called `note`, so tests can check what the page does
+with what goes wrong there.
 -}
 port add : (Int -> msg) -> Sub msg
 
@@ -90,6 +93,11 @@ update msg model =
         Typed name ->
             if name == "throw" then
                 ( { model | count = modBy 0 model.count }, Effect.none )
+
+            else if name == "client throws" then
+                ( { model | name = name }
+                , Effect.batch [ Effect.client "explode" Encode.null, Effect.client "note" (Encode.string "after") ]
+                )
 
             else
                 ( { model | name = name }, Effect.none )
@@ -163,7 +171,16 @@ view model =
         [ Html.button [ Attr.id "increment", Event.onClick Increment ] [ Element.text (String.fromInt model.count) ]
         , Html.button [ Attr.id "open", Event.onClick Open ] []
         , if model.open then
-            Html.input [ Attr.id "field", Event.onInput Typed ]
+            Html.input
+                (Attr.id "field"
+                    :: Event.onInput Typed
+                    :: (if model.name == "read only" then
+                            [ Attr.property "list" (Encode.string "nope") ]
+
+                        else
+                            []
+                       )
+                )
 
           else
             Element.none

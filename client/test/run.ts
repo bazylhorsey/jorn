@@ -336,14 +336,18 @@ unit("patcher instructions run against the page", () => {
   check(warnings.length === 2, "missing ids and unregistered effects warn", { warnings });
   jorn.run([{ effect: "blur", id: "first" }]);
   check(document.activeElement !== first, "blur");
-  let threw = false;
+  // An instruction this page doesn't know, from a newer program, is skipped,
+  // and the ones after it still run.
+  const skipped = [];
+  console.warn = (message) => skipped.push(message);
   try {
     // @ts-expect-error: no such instruction
-    jorn.run([{ effect: "explode" }]);
-  } catch {
-    threw = true;
+    jorn.run([{ effect: "explode" }, { effect: "focus", id: "second" }]);
+  } finally {
+    console.warn = warn;
   }
-  check(threw, "unknown instruction throws");
+  check(JSON.stringify(skipped) === '["Jorn: no effect called \\"explode\\""]', "an unknown instruction warns", { skipped });
+  check(document.activeElement === second, "and the rest still run");
 });
 
 unit("detached elements stay quiet", () => {

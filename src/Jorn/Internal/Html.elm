@@ -90,7 +90,9 @@ shape mode element =
             shape mode (Vdom.root (view ()))
 
         Element namespace tag closing attributes children ->
-            if validTag tag then
+            -- The constructors already leave out names a browser would
+            -- refuse. This makes sure a name can never break out of its tag.
+            if Vdom.validTag namespace tag then
                 let
                     attrs =
                         reflected (Vdom.facts attributes)
@@ -127,8 +129,8 @@ shape mode element =
             else
                 Skip
 
-        Raw _ tag attributes html ->
-            if validTag tag then
+        Raw namespace tag attributes html ->
+            if Vdom.validTag namespace tag then
                 Branch
                     { open = "<" ++ tag ++ attributesToString (reflected (Vdom.facts attributes)) ++ ">"
                     , close = "</" ++ tag ++ ">"
@@ -253,7 +255,7 @@ attributesToString : Dict String String -> String
 attributesToString attrs =
     Dict.foldr
         (\name value acc ->
-            if validAttributeName name then
+            if Vdom.validAttributeName name then
                 " " ++ name ++ "=\"" ++ escapeAttribute value ++ "\"" ++ acc
 
             else
@@ -330,30 +332,3 @@ escapeAttribute string =
 
     else
         string
-
-
-{-| Names the browser would refuse are left out rather than written, so a
-name can never break out of its tag.
--}
-validTag : String -> Bool
-validTag tag =
-    case String.uncons tag of
-        Just ( first, _ ) ->
-            Char.isAlpha first && not (String.any forbidden tag)
-
-        Nothing ->
-            False
-
-
-validAttributeName : String -> Bool
-validAttributeName name =
-    not (String.isEmpty name) && not (String.any forbidden name)
-
-
-forbidden : Char -> Bool
-forbidden c =
-    let
-        code =
-            Char.toCode c
-    in
-    code < 0x21 || code == 0x7F || c == '"' || c == '\'' || c == '<' || c == '>' || c == '/' || c == '='

@@ -73,6 +73,31 @@ escaping =
                     [ Element.element "img src=x onerror=steal()" [] [], Element.element "b" [] [] ]
                     |> Element.toString
                     |> Expect.equal "<div id=\"ok\"><b></b></div>"
+        , test "names a browser would refuse are left out, the same way the page leaves them out" <|
+            \_ ->
+                Html.div
+                    [ Attr.attribute "@click" "a"
+                    , Attr.attribute "1st" "b"
+                    , Attr.attribute "a×b" "c"
+                    , Attr.attribute ":class" "d"
+                    , Attr.attribute "x-on:click.once" "e"
+                    , Attr.attribute "_x" "f"
+                    , Attr.data "café" "g"
+                    , Attr.data "a b" "h"
+                    ]
+                    [ Element.element "1a" [] [ Element.text "gone" ]
+                    , Element.element "a:b" [] []
+                    , Element.element "a@b" [] []
+                    , Element.element "my-café.x_1" [] []
+                    , Keyed.element "a b" [] [ ( "k", Element.text "gone" ) ]
+                    , Element.unsafeRawHtml "" "a/b" [] "gone"
+                    , Element.advanced { namespace = "", tag = "", closing = Element.Normal } [] []
+                    , Element.namespaced "http://www.w3.org/2000/xmlns/" "x" [] []
+                    , Element.namespaced Svg.namespace "xmlns" [] []
+                    , Element.namespaced Svg.namespace "foreignObject" [] []
+                    ]
+                    |> Element.toString
+                    |> Expect.equal "<div :class=\"d\" _x=\"f\" data-café=\"g\" x-on:click.once=\"e\"><my-café.x_1></my-café.x_1><foreignObject></foreignObject></div>"
         ]
 
 

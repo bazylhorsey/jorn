@@ -341,6 +341,40 @@ function deferred() {
   p.window.close();
 }
 
+// ---- A whole view that doesn't fit isn't asked for again ---------------------------
+
+{
+  const p = page("/app");
+  await until(() => p.$("increment")?.textContent === "3", "mounts");
+  const warnings = [];
+  const errors = [];
+  const { warn, error } = console;
+  console.warn = (line) => warnings.push(String(line));
+  console.error = (line) => errors.push(String(line));
+  try {
+    p.document.createTextNode = () => {
+      throw new p.window.DOMException("refused", "NotSupportedError");
+    };
+    p.$("increment").firstChild.remove();
+    p.click("increment");
+    await until(() => errors.some((line) => line.includes("the page can't show this view")), "the whole view doesn't fit either", () => ({ warnings, errors }));
+    await wait(300);
+    check(warnings.filter((line) => line.includes("Asking the server for the whole view")).length === 1, "the page asks once, not over and over", { warnings });
+    check(errors.length === 1, "and waits", { errors });
+    delete p.document.createTextNode;
+    // A new connection is a new chance.
+    network.cut();
+    await until(() => p.$("increment")?.textContent === "4", "after reconnecting, the page asks again and is whole", () => ({ html: p.container.innerHTML }));
+    p.click("increment");
+    await until(() => p.$("increment").textContent === "5", "and it keeps working");
+  } finally {
+    console.warn = warn;
+    console.error = error;
+  }
+  p.app.close();
+  p.window.close();
+}
+
 // ---- Closing the server ----------------------------------------------------------
 
 {
