@@ -160,10 +160,12 @@ export function render(
  * `url` is the page's address. An app with URL routing (Jorn.Navigation)
  * starts once it has one.
  *
- * Every message for the page has a `seq`, counting up from 1. With `replay`,
- * the program keeps that many of the last ones, so `resume` can catch up a
- * page that reconnects, but no more than `maxReplayBytes` of them together:
- * past that, the oldest go. `send` gets each message as JSON too.
+ * Every message for the page has a `seq`, counting up from 1, except
+ * `handled`, which says which field events the program has had. With
+ * `replay`, the program keeps that many of the last numbered ones, so `resume`
+ * can catch up a page that reconnects, but no more than `maxReplayBytes` of
+ * them together: past that, the oldest go. `send` gets each message as JSON
+ * too.
  *
  * A program can throw, with `modBy 0` or a recursion too deep for the
  * stack. Then this session stops, as if closed, and `onCrash` gets the error.

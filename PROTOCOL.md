@@ -44,6 +44,11 @@ Everything but `tag` is left out when it's empty: `namespace` for HTML, and `att
 - An attribute whose name starts with `on`, in any case, isn't set, and neither are the `innerHTML` and `outerHTML` properties. `html` on a raw element is the one way to send unchecked HTML.
 - A `javascript:` or `data:text/html` URL becomes `""` in an attribute or property that takes a URL: `action`, `background`, `cite`, `codebase`, `data`, `dynsrc`, `formaction`, `href`, `icon`, `longdesc`, `lowsrc`, `manifest`, `ping`, `poster`, `src` and `xlink:href`, matched without case, and an SVG animation's `from`, `to` and `by`. A URL's scheme is read the way browsers read it, ignoring case, spaces and control characters. In `values`, a list separated by semicolons, any such URL empties the whole list, and an `attributeName` that names an `on...` attribute becomes `""`.
 - A `script` element the client creates, HTML or SVG, is marked as already started, so it never runs, even when its text or `src` changes later. Scripts already in the page's HTML are adopted as they are.
+- A `load` navigation to a `javascript:` or `data:text/html` URL isn't followed.
+
+An `iframe`'s `srcdoc` is the exception, as in elm/html: it holds a whole document, whose scripts run, with the page's origin unless the frame has `sandbox`.
+
+A `style` declaration from `Attribute.style` can't end itself early: Elm leaves out one whose property isn't a CSS name or whose value has a `;` outside brackets and strings, a brace, or a string, comment or bracket it doesn't close, so it never adds declarations of its own.
 
 ## Mounting over existing HTML
 
@@ -201,7 +206,7 @@ A program made with `Jorn.Navigation.application` owns the page's address. The p
 | `{ "push": url }` | `history.pushState`, then report the address |
 | `{ "replace": url }` | `history.replaceState`, then report the address |
 | `{ "go": n }` | `history.go(n)`. The `popstate` that follows reports the address |
-| `{ "load": url }` | `location.assign(url)`, leaving the app |
+| `{ "load": url }` | `location.assign(url)`, leaving the app, unless it's a `javascript:` or `data:text/html` URL |
 | `{ "reload": skipCache }` | `location.reload()` |
 
 A navigation the browser refuses, such as pushing an address on another site, is reported with a console warning.

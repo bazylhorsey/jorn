@@ -90,7 +90,9 @@ An app made with `Jorn.Navigation.application` runs on the server like any other
 
 `flags` decides what each session's `init` gets. It receives the HTTP request that opened the socket, so it can read cookies or the URL, and `page`, the flags the page passed to `stream`. Treat `page` as untrusted: anyone can open a socket and send anything. If `flags` throws or the flags don't fit `init`, the socket closes and the error is logged.
 
-Browsers send cookies with a websocket from any site, so `attach` only accepts pages from the server's own origin. If your pages are served from somewhere else, list them in `origins: ["https://example.com"]`. Clients that aren't browsers send no origin and are let in, since they can't carry a visitor's cookies.
+Browsers send cookies with a websocket from any site, so `attach` only accepts pages from the server's own origin. If your pages are served from somewhere else, list them in `origins: ["https://example.com"]`. Clients that aren't browsers send no origin and are let in, since they can't carry a visitor's cookies. The check compares the host in the page's `Origin` header with the request's `Host` header, not the scheme, so behind a proxy that changes `Host`, list your site in `origins`.
+
+A page can fire any handler in the last 32 views it was sent, not only the one on screen, since a patch and a click can cross on their way. So a button you've stopped showing someone can still be pressed for a little while, by a page that wasn't sent the patch yet or by someone sending messages by hand. Check in `update` that the user may do what a message asks, as any server checks a request, rather than counting on the view not offering it.
 
 For more than that, give `attach` an `authorize` function. It gets the request and the CSRF token the page sent (from `stream`'s `csrfToken` or the element's `csrf-token`), runs before `flags`, and closes the socket if it returns false:
 
@@ -143,6 +145,8 @@ stream(document.getElementById("app"), "/app", { transport: "sse" }); // or "pol
 <jorn-server-component route="/app" transport="polling"></jorn-server-component>
 ```
 
+`attach` takes all three unless you list the ones it should in `transports`, like `transports: ["websocket"]`. A page that asks for another is turned away.
+
 `attach` serves all three on the same `path`, and nothing else changes: sessions resume after drops, and the origin check, `authorize` and the limits apply as they do to sockets. The requests go to `path` with a `jorn` parameter, which `attach` answers before your server's own request handlers see them, so attach it once they're in place, as `createServer(handler)` does. A poll waits up to `poll` milliseconds (25 seconds) for something to send. Browsers open at most six HTTP/1.1 connections to a server, and each page's event stream or waiting poll holds one, so serve them over HTTP/2 if people open many pages at once.
 
 ## Calling server code
@@ -170,7 +174,7 @@ Each function gets the effect's payload, and a context with the session's `flags
 
 ## Dropped connections and limits
 
-A page whose connection drops reconnects by itself and resumes its session. The session waits `linger` milliseconds for it (30 seconds by default), and the program keeps its last `replay` messages (256) to catch the page up. A page that missed more gets the whole view again. A page that closes on purpose, or a tab that closes, ends its session straight away.
+A page whose connection drops reconnects by itself and resumes its session. The session waits `linger` milliseconds for it (30 seconds by default), and the program keeps its last `replay` messages (256), up to `maxReplayBytes` of them (1 MiB), to catch the page up. A page that missed more gets the whole view again. A page that closes on purpose, or a tab that closes, ends its session straight away.
 
 The server pings every socket every `heartbeat` milliseconds (30 seconds) and drops one that didn't answer the last ping, and a page that's polling and doesn't ask again within that time, so dead connections don't hold sessions forever.
 
@@ -178,13 +182,16 @@ The server pings every socket every `heartbeat` milliseconds (30 seconds) and dr
 |---|---|---|
 | `linger` | `30_000` | How long a session waits for its page to reconnect, in ms. 0 ends it at once |
 | `replay` | `256` | How many recent messages a session keeps for a reconnecting page |
+| `maxReplayBytes` | `1 MiB` | How much of them, as JSON, it keeps. Past that, the oldest go |
 | `heartbeat` | `30_000` | How often to ping each socket, in ms |
 | `poll` | `25_000` | How long a poll waits for something to send, in ms |
-| `maxSessions` | `Infinity` | More pages than this are told to try later (close code 1013) |
+| `maxSessions` | `10_000` | More pages than this, counting the sessions waiting for theirs, are told to try later (close code 1013) |
 | `maxMessagesPerSecond` | `100` | A page that sends faster than this, with bursts of up to twice it, is disconnected |
 | `maxPayload` | `1 MiB` | A bigger message disconnects the page |
+| `maxBuffered` | `16 MiB` | A page that doesn't read what it's sent, with more than this waiting for it, is taken for gone. It gets what it missed when it reconnects |
+| `transports` | all three | The ways pages may connect: `"websocket"`, `"sse"` and `"polling"` |
 
-Each session gets a number in the logs. `attach` logs to `log.info` when a session starts, resumes or ends and why, and to `log.warn` and `log.error` when something goes wrong. Pass your own `log` to send these elsewhere. One Node process can't measure how much memory each session uses, so to bound memory, bound `maxSessions`.
+Each session gets a number in the logs. `attach` logs to `log.info` when a session starts, resumes or ends and why, and to `log.warn` and `log.error` when something goes wrong, quoting at most 1000 characters of what a page sent. Pass your own `log` to send these elsewhere. One Node process can't measure how much memory each session uses, so to bound memory, set `maxSessions` to what yours can hold: an idle session of a small program takes about 13 KB, and the model and the views it keeps add to that.
 
 ## When a program throws
 
@@ -196,13 +203,13 @@ A throw while Elm runs a command, like `update` with a task's result or an HTTP 
 
 | | |
 |---|---|
-| `attach(server, { program, path, flags, authorize, origins, ports, onSession, effects, linger, replay, heartbeat, poll, maxSessions, maxMessagesPerSecond, maxPayload, log })` | Serve `program` to pages that connect to `path` on an HTTP server, over websockets, server-sent events or polling. Leaves other requests alone. Returns `{ sessions, close() }`. |
+| `attach(server, { program, path, flags, authorize, origins, ports, onSession, effects, transports, linger, replay, maxReplayBytes, heartbeat, poll, maxSessions, maxMessagesPerSecond, maxPayload, maxBuffered, log })` | Serve `program` to pages that connect to `path` on an HTTP server, over websockets, server-sent events or polling. Leaves other requests alone. Returns `{ sessions, close() }`. |
 | `render(program, { flags, url, ports, timeout, log })` | The program's first view as HTML: a promise of `{ html, title }`, with `title` only for an app that sets one. Rejects if the program won't start, or has no view within `timeout` milliseconds (5000). An app with URL routing needs `url`. |
-| `session(program, { send, flags, url, ports, replay, effects, log, onCrash })` | Start one instance of `program` with no transport. Hand the page's messages to `.receive(message)` and call `.close()` when it goes away. `url` is the page's address, which an app with URL routing needs to start. `.ports` are the program's own ports. Every message for the page has a `seq`. With `replay`, the program keeps that many of the last ones, and `.resume(seen)` gives a promise of what a page that comes back after applying `seen` should get before anything newer: `{ messages, remounted }`. If the program throws, the session stops and `onCrash` gets the error. For hosts that move the messages themselves. |
+| `session(program, { send, flags, url, ports, replay, maxReplayBytes, effects, log, onCrash })` | Start one instance of `program` with no transport. `send` gets each message for the page, and the same as JSON. Hand the page's messages to `.receive(message)` and call `.close()` when it goes away. `url` is the page's address, which an app with URL routing needs to start. `.ports` are the program's own ports. Every message for the page but `handled` has a `seq`. With `replay`, the program keeps that many of the last ones, up to `maxReplayBytes` of them, and `.resume(seen)` gives a promise of what a page that comes back after applying `seen` should get before anything newer: `{ messages, remounted }`. If the program throws, the session stops and `onCrash` gets the error. For hosts that move the messages themselves. |
 | `XMLHttpRequest` | The one the first session defines for `elm/http` when the process has none. Set `globalThis.XMLHttpRequest` to it yourself if something needs it before then. |
 
 If your program's ports aren't called `toJorn` and `fromJorn`, pass `ports: { toJorn: "...", fromJorn: "..." }`.
 
 ## Tests
 
-`test/run.ts` runs a session on its own, then pages in jsdom against a real server over real sockets: batching, every kind of effect, separate sessions, and the refusals. `test/reconnect.ts` puts a TCP proxy between the pages and the server and silences or cuts it, including halfway through a patch, to check that pages resume, catch up, remount or start over, that heartbeats find silent connections, and that the limits hold. `test/transports.ts` does the same over server-sent events and polling, and checks what the server answers each kind of request. `test/http.ts` uses the `XMLHttpRequest` the way `elm/http` does, against a local HTTP server, and `test/http-elm.ts` runs `elm/http` itself in a server component. `test/chat.ts` runs the chat example with three pages. `client/test/example.ts server` runs the todos example on the server, and `client/test/routing.ts server` an app with URL routing. See [CONTRIBUTING.md](../CONTRIBUTING.md) for how to run them.
+`test/run.ts` runs a session on its own, then pages in jsdom against a real server over real sockets: batching, every kind of effect, separate sessions, and the refusals. `test/reconnect.ts` puts a TCP proxy between the pages and the server and silences or cuts it, including halfway through a patch, to check that pages resume, catch up, remount or start over, that heartbeats find silent connections, and that the limits hold. `test/transports.ts` does the same over server-sent events and polling, and checks what the server answers each kind of request. `test/http.ts` uses the `XMLHttpRequest` the way `elm/http` does, against a local HTTP server, and `test/http-elm.ts` runs `elm/http` itself in a server component. `test/chat.ts` runs the chat example with three pages, and `test/stuck.ts` is a program that throws while Elm runs a command, which `test/run.ts` starts to check that the process stops and says why. `client/test/example.ts server` runs the todos example on the server, and `client/test/routing.ts server` an app with URL routing. See [CONTRIBUTING.md](../CONTRIBUTING.md) for how to run them.
