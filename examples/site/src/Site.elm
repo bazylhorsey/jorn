@@ -1,4 +1,4 @@
-port module Site exposing (main)
+port module Site exposing (document, main)
 
 {-| The app as a static site, which `jorn build` writes to `build/`: a page
 for each of the app's routes, one for addresses that aren't, the stylesheet,
@@ -43,8 +43,15 @@ shows Not found there.
 -}
 appPage : Maybe Route -> Static.Page
 appPage route =
-    Static.page (Maybe.withDefault "/404.html" (Maybe.map Route.toPath route))
-        (\pageUrl -> shell pageUrl route (Static.view { init = Main.init, view = Main.view } () pageUrl))
+    Static.page (Maybe.withDefault "/404.html" (Maybe.map Route.toPath route)) (document route)
+
+
+{-| The whole page for a route, at its address: the app's view inside the
+document around it. tests/SiteTest.elm checks what's in it.
+-}
+document : Maybe Route -> Url -> Element Main.Msg
+document route pageUrl =
+    shell pageUrl route (Static.view { init = Main.init, view = Main.view } () pageUrl)
 
 
 shell : Url -> Maybe Route -> { title : String, body : Element msg } -> Element msg

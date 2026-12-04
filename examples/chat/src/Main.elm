@@ -1,4 +1,4 @@
-port module Main exposing (main)
+port module Main exposing (Model, Msg(..), init, main, update, view)
 
 {-| A chat room. Each page gets its own session of this program on the
 server, and the sessions never see each other: server code in `chat.mjs`

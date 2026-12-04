@@ -5,6 +5,11 @@
 // also starts from the HTML `render` gives for the first view, the way a
 // server-rendered page would, and the page has to adopt every node of it.
 //
+// What the app does with each message is checked in Elm, in
+// examples/todos/tests. This checks what needs a page: real events reaching
+// the handlers, the patcher keeping nodes, focus, and the effects JavaScript
+// runs.
+//
 // Usage: node client/test/example.mjs [server]
 // Build first: cd examples/todos && elm make src/Main.elm --output=build/main.js
 // Server mode also needs `npm install` in server/.
@@ -110,19 +115,16 @@ if (onServer) {
 }
 
 check(JSON.stringify(titles()) === '["Read the docs"]', "starts from the saved list", { titles: titles() });
-check($("[role=progressbar]").getAttribute("aria-valuenow") === "1", "progress counts the saved todo");
 
 // Add two.
 const draft = $("form input");
 await type(draft, "Write an example");
 await submit($("main > form"));
-await type(draft, "  Ship v0.1  ");
+await type(draft, "Ship v0.1");
 await submit($("main > form"));
-check(JSON.stringify(titles()) === '["Read the docs","Write an example","Ship v0.1"]', "adds todos, trimmed", { titles: titles() });
+check(JSON.stringify(titles()) === '["Read the docs","Write an example","Ship v0.1"]', "adds todos", { titles: titles() });
 check(draft.value === "", "clears the field after adding", { value: draft.value });
 check(saved.at(-1)?.length === 3, "saves after adding", { saved: saved.at(-1) });
-await submit($("main > form"));
-check(titles().length === 3, "ignores an empty todo");
 
 // Tick one off, keeping the node it lives in.
 const item = $$("li")[1];
@@ -130,15 +132,13 @@ const box = item.querySelector("input[type=checkbox]");
 box.checked = true;
 fire(box, "change");
 await settle();
-check(item.isConnected && item.classList.contains("done"), "ticking marks the item done");
-check($("footer p").textContent === "1 left", "counts what's left", { text: $("footer p").textContent });
+check(item.isConnected && item.classList.contains("done"), "ticking marks the item done, in the same node");
 check(saved.at(-1)?.[1]?.done === true, "saves the change");
 
-// Filter.
+// Filter, and back.
 const button = (name) => $$("footer button").find((b) => b.textContent === name);
 await click(button("Active"));
 check(JSON.stringify(titles()) === '["Ship v0.1"]', "Active shows what's left", { titles: titles() });
-check(button("Active").getAttribute("aria-pressed") === "true", "the chosen filter is pressed");
 await click(button("All"));
 check(titles().length === 3, "All shows everything");
 
@@ -154,19 +154,12 @@ await click($$("li")[0].querySelector("button[aria-label^=Edit]"));
 await type($("#edit-1"), "Something else");
 $("#edit-1").dispatchEvent(new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
 await settle();
-check(titles()[0] === "Read the docs", "Escape keeps the old title", { titles: titles() });
-check($("#edit-1") === null, "Escape closes the editor");
+check(titles()[0] === "Read the docs" && $("#edit-1") === null, "Escape keeps the old title and closes the editor", { titles: titles() });
 
-// Delete, then clear completed.
+// Delete.
 await click($$("li")[1].querySelector("button[aria-label^=Delete]"));
 check(JSON.stringify(titles()) === '["Read the docs","Ship Jorn v0.1"]', "deletes one", { titles: titles() });
-await click(button("Clear completed"));
-check(JSON.stringify(titles()) === '["Ship Jorn v0.1"]', "clears completed", { titles: titles() });
-check(button("Clear completed") === undefined, "nothing left to clear");
-
-await click($("li button[aria-label^=Delete]"));
-check($("footer") === null, "the footer goes when the list is empty");
-check(JSON.stringify(saved.at(-1)) === "[]", "saves the empty list");
+check(saved.at(-1)?.length === 2, "saves after deleting", { saved: saved.at(-1) });
 
 if (onServer) {
   app.close();
@@ -178,4 +171,4 @@ if (failed) {
   console.log(`FAILED: ${failed} problems`);
   process.exit(1);
 }
-console.log(`PASSED: the todos example${onServer ? ", running on a server," : ""} adds, ticks, edits, filters and deletes, and saves every change.`);
+console.log(`PASSED: the todos example${onServer ? ", running on a server," : ""} adds, ticks, edits, filters and deletes in a page, and saves every change.`);

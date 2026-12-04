@@ -18,7 +18,15 @@ npx elm-test
 npx elm make --docs=docs.json
 ```
 
-CI runs the same three, plus the browser patcher's, runtime's and server's tests and the examples. If you touch `client/jorn.js`, `src/Jorn.elm` or an example, run those too:
+CI runs the same three, plus the browser patcher's, runtime's and server's tests and the examples. Each example has its own Elm tests. If you touch `src/` or an example, run them:
+
+```
+(cd examples/todos && ../../node_modules/.bin/elm-test --compiler ../../node_modules/.bin/elm)
+(cd examples/chat && ../../node_modules/.bin/elm-test --compiler ../../node_modules/.bin/elm)
+(cd examples/site && ../../node_modules/.bin/elm-test --compiler ../../node_modules/.bin/elm)
+```
+
+If you touch `client/jorn.js`, `src/Jorn.elm` or an example, run the browser's tests too:
 
 ```
 (cd client/test/elm && ../../../node_modules/.bin/elm make src/ClientSpec.elm --optimize --output=build/spec.js)
@@ -53,7 +61,7 @@ If you touch `server/` or `stream`, build `RuntimeSpec.elm`, `RouterSpec.elm` an
 - `src/Jorn/Internal/` is everything else. `Vdom` is the tree and its normalized form, `Patch` is the diff and the encoder, and `Runtime` is the loop every program runs, with or without URL routing.
 - `tests/DiffTest.elm` has golden tests that pin the wire format byte for byte. If you change what goes over the wire, update [PROTOCOL.md](PROTOCOL.md) in the same pull request.
 - `tests/Reference.elm` is an executable spec of the browser patcher: it applies patches to a tree in Elm, and the fuzz tests check that applying `diff a b` to `a` always gives `b`.
-- `examples/` holds runnable examples. Each is an Elm application that pulls in `../../src`, written the way an app using Jorn would be. `client/test/example.mjs` uses the todos example in jsdom, `server/test/chat.mjs` the chat example, and `client/test/site.mjs` the pages `jorn build` makes from the site example.
+- `examples/` holds runnable examples. Each is an Elm application that pulls in `../../src`, written the way an app using Jorn would be, with elm-test tests in its `tests/` folder for what its views and updates do, written with `Jorn.Dev.Simulate` and `Jorn.Dev.Query`. What needs a page or a server is tested in Node: `client/test/example.mjs` uses the todos example in jsdom, `server/test/chat.mjs` the chat example, and `client/test/site.mjs` the pages `jorn build` makes from the site example.
 - `cli/` is the `jorn` command. `cli/build.mjs` runs a `Jorn.Static` site in Node and writes the site it describes. `cli/test/build.mjs` builds small sites in a temporary project, with every kind of path and asset and the mistakes the build has to stop at.
 - `server/jorn.js` is the server runtime. `server/test/run.mjs` runs a session on its own, then pages in jsdom against a real server and real sockets. `server/test/reconnect.mjs` breaks those connections on purpose.
 - `server/http.js` is the `XMLHttpRequest` that elm/http uses on the server. `server/test/http.mjs` uses it the way elm/http does, against a local HTTP server, and `server/test/http-elm.mjs` runs elm/http itself in a server component.
