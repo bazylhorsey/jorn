@@ -63,7 +63,23 @@ const record = (payload) => {
   recorded.push(payload);
   pressedDuringEffect.push(press("Enter").defaultPrevented);
 };
-const app = start(program, container, { flags: 5, effects: { record } });
+// Functions for Effect.call, one for each way a call can end.
+const measured = [];
+const effects = {
+  record,
+  measure: (id, { container }) => {
+    measured.push(id);
+    return { text: container.querySelector(`#${id}`)?.textContent ?? null };
+  },
+  later: (n) => new Promise((resolve) => setTimeout(() => resolve(`waited ${n}`), 5)),
+  fails: () => Promise.reject(new Error("denied")),
+  throws: () => {
+    throw new Error("broken");
+  },
+  nothing: () => undefined,
+  notJson: () => 10n,
+};
+const app = start(program, container, { flags: 5, effects });
 await tick();
 
 check($("increment")?.textContent === "5", "mounts the initial view with flags", { html: container.innerHTML });
@@ -111,6 +127,37 @@ check($("pressed").textContent === "Enter,bubbled Enter,Enter,bubbled Enter,a,bu
   got: $("pressed").textContent,
 });
 check(!sent.some((message) => message.error), "no errors", { sent });
+
+// Calls run right after the patches they come with, and each one's answer
+// comes back as a message, whatever happened to it.
+const answers = () => [...$("answers").children].map((item) => item.textContent);
+click("ask");
+for (let i = 0; i < 50 && answers().length < 8; i++) {
+  await flushFrames();
+  await new Promise((resolve) => setTimeout(resolve, 2));
+}
+check(
+  JSON.stringify(answers()) ===
+    JSON.stringify([
+      "fails: failed: denied",
+      "later: waited 2",
+      "measure: new",
+      "nobody: not registered",
+      "notJson: failed: what notJson gave back can't be sent as JSON: Do not know how to serialize a BigInt",
+      "nothing: null",
+      "throws: failed: broken",
+      "wrong: bad value",
+    ]),
+  "every call is answered: values, promises, errors, rejections, undefined, a missing function, a value JSON can't hold and one the decoder refuses",
+  { answers: answers() },
+);
+check(JSON.stringify(measured) === '["fresh","fresh"]', "each call runs once, after the patches that added what it measures", { measured });
+const asked = sent.find((message) => message.instructions?.some((instruction) => instruction.effect === "call"));
+check(
+  JSON.stringify(asked?.instructions?.[0]) === '{"effect":"call","id":1,"name":"measure","payload":"fresh"}',
+  "a call goes with its patches, numbered",
+  { asked },
+);
 
 // The program's own ports are the page's: send into one and hear back on
 // another. The two Jorn uses aren't handed out.

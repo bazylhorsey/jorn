@@ -39,12 +39,13 @@ type Msg
     | Back Int
     | Forward Int
     | Load String
+    | Twice
 
 
 main : Jorn.Program () Model Msg
 main =
     Navigation.application
-        { init = \_ url key -> ( { key = key, url = url, changes = 0, log = [] }, Effect.none )
+        { init = init
         , update = update
         , view = view
         , subscriptions = \_ -> Sub.none
@@ -52,6 +53,20 @@ main =
         , onUrlChange = ChangedUrl
         , ports = { toJorn = toJorn, fromJorn = fromJorn }
         }
+
+
+{-| An app that starts at `/old` moves on twice before the page has shown it,
+so `init`'s navigation has to reach the page after its first view.
+-}
+init : () -> Url -> Navigation.Key -> ( Model, Effect Msg )
+init _ url key =
+    ( { key = key, url = url, changes = 0, log = [] }
+    , if url.path == "/old" then
+        Effect.batch [ Navigation.replaceUrl key "/new", Navigation.pushUrl key "/newer" ]
+
+      else
+        Effect.none
+    )
 
 
 update : Msg -> Model -> ( Model, Effect Msg )
@@ -86,6 +101,9 @@ update msg model =
         Load url ->
             ( model, Navigation.load url )
 
+        Twice ->
+            ( model, Effect.batch [ Navigation.pushUrl model.key "/first", Navigation.pushUrl model.key "/second" ] )
+
 
 view : Model -> Navigation.Document Msg
 view model =
@@ -108,5 +126,6 @@ view model =
         , Html.button [ Attr.id "back", Event.onClick (Back 1) ] []
         , Html.button [ Attr.id "forward", Event.onClick (Forward 1) ] []
         , Html.button [ Attr.id "load", Event.onClick (Load "https://elsewhere.example/loaded") ] []
+        , Html.button [ Attr.id "twice", Event.onClick Twice ] []
         ]
     }

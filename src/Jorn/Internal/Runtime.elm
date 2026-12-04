@@ -15,8 +15,20 @@ view the page showed when it fired, even if newer patches were on their way.
 On a server, the program also keeps the last messages it sent, so a page that
 reconnects can be sent what it missed.
 
+Messages for the page wait in an outbox until the program has finished
+handling what it was sent, and then go out together, in the order they were
+made. Elm hands a port the commands of one batch in reverse, so commands
+straight from each function could reach the page out of order: a mount after
+the navigation its `init` asked for, which the page would ignore as old.
+
+Each `Effect.call` gets a number, and the program keeps what turns the page's
+answer into a message until the answer comes. It also keeps the call itself
+and which message carried it, so when the page gets the whole view again
+after skipping messages, the calls in those go again.
+
 -}
 
+import Dict exposing (Dict)
 import Jorn.Effect exposing (Effect)
 import Jorn.Element exposing (Element)
 import Jorn.Internal.Effect as Effect exposing (Item(..))
@@ -55,6 +67,19 @@ type alias Live model msg =
     , views : List ( Int, Element msg )
     , keep : Int
     , sent : List ( Int, Value )
+    , calls : Dict Int (Pending msg)
+    , callCount : Int
+    , outbox : List Value
+    }
+
+
+{-| A call the page hasn't answered yet, and the `seq` of the message that
+carried it: 0 while it waits for the next frame.
+-}
+type alias Pending msg =
+    { answer : Value -> msg
+    , instruction : Value
+    , sentIn : Int
     }
 
 
@@ -115,11 +140,11 @@ program config =
             \flags ->
                 case config.init flags of
                     Now started ->
-                        begin config "" 0 started
+                        flush config (begin config "" 0 started)
 
                     AtUrl starting ->
                         ( Waiting 0 starting, Cmd.none )
-        , update = step config
+        , update = \message state -> flush config (step config message state)
         , subscriptions =
             \state ->
                 case state of
@@ -157,25 +182,50 @@ begin config url keep ( model, effect ) =
             , views = []
             , keep = keep
             , sent = []
+            , calls = Dict.empty
+            , callCount = 0
+            , outbox = []
             }
-
-        ( mounted, mountCmd ) =
-            mount config False initial
-
-        ( live, cmd ) =
-            perform config effect mounted
     in
-    ( Running live
-    , Cmd.batch [ mountCmd, cmd ]
-    )
+    running (perform config effect (mount config False initial))
+
+
+{-| Send what's in the outbox, oldest first. Elm hands a port the commands in
+a batch last first, so the batch holds them newest first, as the outbox does.
+-}
+flush : Config flags model msg -> ( State model msg, Cmd (Message msg) ) -> ( State model msg, Cmd (Message msg) )
+flush config ( state, cmd ) =
+    case state of
+        Running live ->
+            if List.isEmpty live.outbox then
+                ( state, cmd )
+
+            else
+                ( Running { live | outbox = [] }
+                , Cmd.batch [ cmd, Cmd.batch (List.map config.ports.toJorn live.outbox) ]
+                )
+
+        _ ->
+            ( state, cmd )
+
+
+{-| Put a message for the page in the outbox.
+-}
+post : Value -> Live model msg -> Live model msg
+post message live =
+    { live | outbox = message :: live.outbox }
 
 
 {-| The whole view, saying whether the page should follow links and the
 browser's history for the program, and what the page's title is.
 -}
-mount : Config flags model msg -> Bool -> Live model msg -> ( Live model msg, Cmd (Message msg) )
+mount : Config flags model msg -> Bool -> Live model msg -> Live model msg
 mount config painted live =
-    Tuple.mapSecond config.ports.toJorn (mountMessage config painted live)
+    let
+        ( numberedLive, message ) =
+            mountMessage config painted live
+    in
+    post message numberedLive
 
 
 mountMessage : Config flags model msg -> Bool -> Live model msg -> ( Live model msg, Value )
@@ -194,9 +244,13 @@ mountMessage config painted live =
 
 {-| Send the page something to apply.
 -}
-toPage : Config flags model msg -> List ( String, Value ) -> Bool -> Live model msg -> ( Live model msg, Cmd (Message msg) )
-toPage config fields newView live =
-    Tuple.mapSecond config.ports.toJorn (numbered fields newView live)
+toPage : List ( String, Value ) -> Bool -> Live model msg -> Live model msg
+toPage fields newView live =
+    let
+        ( numberedLive, message ) =
+            numbered fields newView live
+    in
+    post message numberedLive
 
 
 {-| A message for the page, numbered after the last, and kept for a page
@@ -285,7 +339,7 @@ step config message state =
                             running (receive config kind live)
 
                         Err problem ->
-                            ( state, send config "error" (Encode.string (Decode.errorToString problem)) )
+                            ( Running (say "error" (Encode.string (Decode.errorToString problem)) live), Cmd.none )
 
 
 running : ( Live model msg, Cmd (Message msg) ) -> ( State model msg, Cmd (Message msg) )
@@ -309,10 +363,10 @@ receive config kind live =
                             updateWith config msg pruned
 
                         Err problem ->
-                            ( pruned, send config "error" (Encode.string (Events.errorToString problem)) )
+                            ( say "error" (Encode.string (Events.errorToString problem)) pruned, Cmd.none )
 
                 Nothing ->
-                    ( live, send config "error" (Encode.string (gone event)) )
+                    ( say "error" (Encode.string (gone event)) live, Cmd.none )
 
         Decide event seen reply ->
             case Maybe.map Tuple.first (viewSeen seen live) |> Maybe.map (Events.decide event) of
@@ -335,17 +389,43 @@ receive config kind live =
         Painted ->
             List.foldl (\msg acc -> andThen (updateWith config msg) acc) ( { live | painting = [] }, Cmd.none ) live.painting
 
-        Remount ->
-            mount config (not (List.isEmpty live.painting)) live
+        Remount seen ->
+            let
+                mounted =
+                    mount config (not (List.isEmpty live.painting)) live
+            in
+            case seen of
+                -- The page skipped the message it couldn't apply and every
+                -- one after it.
+                Just failed ->
+                    case callAgain (\sentIn -> sentIn >= failed) mounted of
+                        ( resent, Just again ) ->
+                            ( post again resent, Cmd.none )
+
+                        ( resent, Nothing ) ->
+                            ( resent, Cmd.none )
+
+                Nothing ->
+                    ( mounted, Cmd.none )
+
+        Answer number reply ->
+            case Dict.get number live.calls of
+                Just pending ->
+                    updateWith config (pending.answer reply) { live | calls = Dict.remove number live.calls }
+
+                -- Already answered, or from a session that's gone.
+                Nothing ->
+                    ( live, Cmd.none )
 
         Html ->
-            ( live
-            , config.ports.toJorn
+            ( post
                 (Encode.object
                     (( "html", Encode.string (Jorn.Internal.Html.toString live.screen) )
                         :: List.filterMap identity [ Maybe.map (\title -> ( "title", Encode.string title )) live.title ]
                     )
                 )
+                live
+            , Cmd.none
             )
 
         Keep count ->
@@ -362,7 +442,7 @@ receive config kind live =
                             updateWith config msg { live | url = url }
 
                         Nothing ->
-                            ( live, send config "error" (Encode.string ("Can't read the address " ++ url)) )
+                            ( say "error" (Encode.string ("Can't read the address " ++ url)) live, Cmd.none )
 
                 -- Every page says where it is. Only a program that routes
                 -- cares.
@@ -444,26 +524,70 @@ resume config seen live =
             seen == live.seq || (seen >= 0 && seen < live.seq && complete)
     in
     if replayable then
-        ( live, resumed config False (List.map Tuple.second missed) )
+        ( resumed False (List.map Tuple.second missed) live, Cmd.none )
 
     else
         let
             ( mounted, message ) =
                 mountMessage config (not (List.isEmpty live.painting)) live
+
+            ( resent, again ) =
+                callAgain (\sentIn -> sentIn > seen) mounted
         in
-        ( mounted, resumed config True [ message ] )
+        ( resumed True (message :: List.filterMap identity [ again ]) resent, Cmd.none )
 
 
-resumed : Config flags model msg -> Bool -> List Value -> Cmd (Message msg)
-resumed config remounted messages =
-    send config "resumed" (Encode.object [ ( "messages", Encode.list identity messages ), ( "remounted", Encode.bool remounted ) ])
+{-| Send again, in a message of their own, the calls that went out in
+messages the page skipped, which it never ran. They go in the order they
+were made.
+-}
+callAgain : (Int -> Bool) -> Live model msg -> ( Live model msg, Maybe Value )
+callAgain skipped live =
+    let
+        unrun =
+            Dict.filter (\_ pending -> pending.sentIn > 0 && skipped pending.sentIn) live.calls
+    in
+    if Dict.isEmpty unrun then
+        ( live, Nothing )
+
+    else
+        let
+            ( numberedLive, message ) =
+                numbered
+                    [ ( "patches", Encode.list identity [] )
+                    , ( "instructions", Encode.list .instruction (Dict.values unrun) )
+                    , ( "painted", Encode.bool False )
+                    ]
+                    True
+                    live
+        in
+        ( { numberedLive
+            | calls =
+                Dict.map
+                    (\number pending ->
+                        if Dict.member number unrun then
+                            { pending | sentIn = numberedLive.seq }
+
+                        else
+                            pending
+                    )
+                    numberedLive.calls
+          }
+        , Just message
+        )
+
+
+resumed : Bool -> List Value -> Live model msg -> Live model msg
+resumed remounted messages =
+    say "resumed" (Encode.object [ ( "messages", Encode.list identity messages ), ( "remounted", Encode.bool remounted ) ])
 
 
 {-| What the page sends: an event, a question about an event that's still
 firing, the animation frame we asked for, word that the last patches are on
-the page, a request for the whole view because the page lost track of it,
-the page's address, a link someone clicked, or a request to stop. A server
-can also ask for the view as HTML, for the first load of a page.
+the page, a request for the whole view because the page lost track of it
+(with the message it couldn't apply), the page's address, a link someone
+clicked, the answer to a call, or a request to stop. A server can also ask
+for the view as HTML, for the first load of a page.
 
 The question comes with a reply object to answer on (see `answer`). Nothing
 else happens: the event itself follows as an ordinary `Event`.
@@ -474,12 +598,13 @@ type Incoming
     | Decide Events.Incoming (Maybe Int) Value
     | Frame
     | Painted
-    | Remount
+    | Remount (Maybe Int)
     | Html
     | Keep Int
     | Resume Int
     | Url String
     | Link String
+    | Answer Int Value
     | Shutdown
 
 
@@ -490,12 +615,13 @@ incoming =
         , Decode.map3 Decide (Decode.field "decide" Events.decoder) seenField (Decode.field "reply" Decode.value)
         , Decode.field "frame" (Decode.succeed Frame)
         , Decode.field "painted" (Decode.succeed Painted)
-        , Decode.field "remount" (Decode.succeed Remount)
+        , Decode.field "remount" (Decode.succeed ()) |> Decode.andThen (\_ -> Decode.map Remount seenField)
         , Decode.field "html" (Decode.succeed Html)
         , Decode.field "keep" (Decode.map Keep Decode.int)
         , Decode.field "resume" (Decode.map Resume Decode.int)
         , Decode.field "url" (Decode.map Url Decode.string)
         , Decode.field "link" (Decode.map Link Decode.string)
+        , Decode.map2 Answer (Decode.field "call" Decode.int) Decode.value
         , Decode.field "shutdown" (Decode.succeed Shutdown)
         ]
 
@@ -537,11 +663,8 @@ updateWith config msg live =
 
         ( performed, cmd ) =
             perform config effect { live | model = model }
-
-        ( requested, frameCmd ) =
-            requestFrame config performed
     in
-    ( requested, Cmd.batch [ cmd, frameCmd ] )
+    ( requestFrame performed, cmd )
 
 
 {-| Commands start now, and so does navigation, which the page reports back
@@ -559,14 +682,32 @@ perform config (Effect.Effect items) live =
                             ( acc, Cmd.map Got cmd :: cs, frame )
 
                         Navigate instruction ->
-                            let
-                                ( navigated, navigateCmd ) =
-                                    toPage config [ ( "navigate", instruction ) ] False acc
-                            in
-                            ( navigated, navigateCmd :: cs, frame )
+                            ( toPage [ ( "navigate", instruction ) ] False acc, cs, frame )
 
                         Client instruction ->
                             ( { acc | instructions = instruction :: acc.instructions }, cs, True )
+
+                        Call name payload toMsg ->
+                            let
+                                number =
+                                    acc.callCount + 1
+
+                                instruction =
+                                    Encode.object
+                                        [ ( "effect", Encode.string "call" )
+                                        , ( "id", Encode.int number )
+                                        , ( "name", Encode.string name )
+                                        , ( "payload", payload )
+                                        ]
+                            in
+                            ( { acc
+                                | instructions = instruction :: acc.instructions
+                                , callCount = number
+                                , calls = Dict.insert number { answer = toMsg, instruction = instruction, sentIn = 0 } acc.calls
+                              }
+                            , cs
+                            , True
+                            )
 
                         BeforePaint msg ->
                             ( { acc | beforePaint = msg :: acc.beforePaint }, cs, True )
@@ -577,21 +718,22 @@ perform config (Effect.Effect items) live =
                 ( live, [], False )
                 items
     in
-    if needsFrame then
-        requestFrame config performed
-            |> Tuple.mapSecond (\frameCmd -> Cmd.batch (frameCmd :: List.reverse cmds))
+    ( if needsFrame then
+        requestFrame performed
 
-    else
-        ( performed, Cmd.batch (List.reverse cmds) )
+      else
+        performed
+    , Cmd.batch (List.reverse cmds)
+    )
 
 
-requestFrame : Config flags model msg -> Live model msg -> ( Live model msg, Cmd (Message msg) )
-requestFrame config live =
+requestFrame : Live model msg -> Live model msg
+requestFrame live =
     if live.frameRequested then
-        ( live, Cmd.none )
+        live
 
     else
-        ( { live | frameRequested = True }, send config "frame" (Encode.bool True) )
+        say "frame" (Encode.bool True) { live | frameRequested = True }
 
 
 {-| Run the messages waiting for this frame, then diff once and send the
@@ -633,14 +775,14 @@ render config live =
                 , frameRequested = False
             }
 
-        ( sent, sendCmd ) =
+        sent =
             if List.isEmpty patches && List.isEmpty instructions && List.isEmpty ready.afterPaint && title == Nothing then
                 -- The page's view stays as it is, so events from it reach
                 -- this one, whose handlers may have changed.
-                ( { painted | views = replaceNewest painted.seq next painted.views }, Cmd.none )
+                { painted | views = replaceNewest painted.seq next painted.views }
 
             else
-                toPage config
+                toPage
                     ([ ( "patches", Jorn.Patch.encode patches )
                      , ( "instructions", Encode.list identity instructions )
                      , ( "painted", Encode.bool (not (List.isEmpty ready.afterPaint)) )
@@ -649,15 +791,33 @@ render config live =
                     )
                     True
                     painted
-
-        ( after, nextFrame ) =
-            if List.isEmpty ready.beforePaint then
-                ( sent, Cmd.none )
-
-            else
-                requestFrame config sent
+                    |> carried
     in
-    ( after, Cmd.batch [ beforeCmds, sendCmd, nextFrame ] )
+    ( if List.isEmpty ready.beforePaint then
+        sent
+
+      else
+        requestFrame sent
+    , beforeCmds
+    )
+
+
+{-| Calls waiting for this frame went out in the message just sent.
+-}
+carried : Live model msg -> Live model msg
+carried live =
+    { live
+        | calls =
+            Dict.map
+                (\_ pending ->
+                    if pending.sentIn == 0 then
+                        { pending | sentIn = live.seq }
+
+                    else
+                        pending
+                )
+                live.calls
+    }
 
 
 replaceNewest : Int -> Element msg -> List ( Int, Element msg ) -> List ( Int, Element msg )
@@ -686,3 +846,8 @@ andThen f ( live, cmd ) =
 send : Config flags model msg -> String -> Value -> Cmd (Message msg)
 send config kind payload =
     config.ports.toJorn (Encode.object [ ( kind, payload ) ])
+
+
+say : String -> Value -> Live model msg -> Live model msg
+say kind payload =
+    post (Encode.object [ ( kind, payload ) ])

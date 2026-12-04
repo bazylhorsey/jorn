@@ -26,11 +26,11 @@ function check(condition, what, detail = {}) {
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-async function until(condition, what, ms = 3000) {
+async function until(condition, what, detail = () => ({}), ms = 3000) {
   const end = Date.now() + ms;
   while (!condition()) {
     if (Date.now() > end) {
-      check(false, `timed out: ${what}`);
+      check(false, `timed out: ${what}`, detail());
       return false;
     }
     await wait(5);
@@ -107,15 +107,22 @@ function proxy() {
 const network = proxy();
 await network.listen();
 
-function page(path, { flags = 3, heartbeat = 100 } = {}) {
+function page(path, { flags = 3, heartbeat = 100, effects = {} } = {}) {
   const { window } = new JSDOM("<!doctype html><html><body><div id=app></div></body></html>", { url: `${network.origin}/` });
   const { document } = window;
   const container = document.getElementById("app");
-  const app = stream(container, path, { flags, heartbeat });
+  const app = stream(container, path, { flags, heartbeat, effects });
   const $ = (id) => document.getElementById(id);
   const click = (id) => $(id).dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
   const status = () => container.getAttribute("data-jorn-connection");
-  return { window, document, container, app, $, click, status };
+  const answers = () => [...($("answers")?.children ?? [])].map((item) => item.textContent);
+  return { window, document, container, app, $, click, status, answers };
+}
+
+// A `later` for Effect.call that answers when the test says.
+function deferred() {
+  const pending = [];
+  return { pending, later: () => new Promise((resolve) => pending.push(resolve)) };
 }
 
 // ---- A dropped connection resumes the session and replays what it missed ----
@@ -185,6 +192,50 @@ function page(path, { flags = 3, heartbeat = 100 } = {}) {
   check(lines.some((line) => line.includes("in place of one that had ended")), "the log says it replaced one", { lines });
   p.click("increment");
   await until(() => p.$("increment").textContent === "4", "and the fresh session works");
+  p.app.close();
+  p.window.close();
+}
+
+// ---- An answer that's ready while the page is away waits for it -----------------
+
+{
+  const { pending, later } = deferred();
+  const p = page("/app", { effects: { later } });
+  await until(() => p.$("increment")?.textContent === "3", "mounts");
+  p.click("ask");
+  await until(() => p.answers().length === 7 && pending.length === 1, "every call is answered but the one still running");
+  network.refusing = true;
+  network.cut();
+  await until(() => p.status() === "reconnecting", "the page is away");
+  pending[0]("ready while away");
+  await wait(30);
+  network.refusing = false;
+  await until(() => p.answers().includes("later: ready while away"), "the answer arrives once the page is back in its session", () => ({ answers: p.answers() }));
+  check(app.sessions === 1 && p.answers().length === 8, "the same session, every call answered once", { sessions: app.sessions, answers: p.answers() });
+  p.app.close();
+  p.window.close();
+}
+
+// ---- An answer for a session that's gone goes nowhere --------------------------
+
+{
+  const { pending, later } = deferred();
+  const p = page("/brief", { effects: { later } });
+  await until(() => p.$("increment")?.textContent === "3", "mounts");
+  p.click("ask");
+  await until(() => pending.length === 1, "the call is running");
+  network.refusing = true;
+  network.cut();
+  await until(() => brief.sessions === 0, "its session ends while the page is away");
+  network.refusing = false;
+  await until(() => p.$("increment")?.textContent === "3" && p.status() === "open", "the page gets a fresh session");
+  p.click("ask");
+  await until(() => pending.length === 2, "the fresh session's calls run, numbered from 1 again");
+  pending[0]("from the old session");
+  await wait(60);
+  check(!p.answers().some((answer) => answer.startsWith("later")), "the old session's answer isn't taken for the new session's call", { answers: p.answers() });
+  pending[1]("from the new session");
+  await until(() => p.answers().includes("later: from the new session"), "the new session's own answer arrives", () => ({ answers: p.answers() }));
   p.app.close();
   p.window.close();
 }

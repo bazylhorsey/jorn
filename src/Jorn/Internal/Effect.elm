@@ -5,9 +5,10 @@ where each one runs.
 
 `Client` instructions go to the patcher with the next batch of patches, as
 JSON, because they have to happen after the DOM has caught up: focusing an
-input only works once the input exists. `Navigate` instructions go to the
-page straight away, since the address has to change before the program
-hears about it.
+input only works once the input exists. A `Call` goes the same way, and the
+runtime numbers it and keeps the function that turns the page's answer into
+a message. `Navigate` instructions go to the page straight away, since the
+address has to change before the program hears about it.
 
 -}
 
@@ -21,6 +22,7 @@ type Effect msg
 type Item msg
     = Command (Cmd msg)
     | Client Value
+    | Call String Value (Value -> msg)
     | Navigate Value
     | BeforePaint msg
     | AfterPaint msg
@@ -39,6 +41,9 @@ mapItem f item =
 
         Client instruction ->
             Client instruction
+
+        Call name payload answer ->
+            Call name payload (answer >> f)
 
         Navigate instruction ->
             Navigate instruction

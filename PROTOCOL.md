@@ -95,8 +95,19 @@ Effects that have to touch the DOM travel as instructions, applied in order righ
 | `scroll-into-view` | `id` | `scrollIntoView()` the element |
 | `event` | `name`, `detail` | Dispatch a `CustomEvent` from the container that bubbles and is composed |
 | `client` | `name`, `payload` | Call the function the page registered under `name`, with `payload` |
+| `call` | `id`, `name`, `payload` | The same, and send back what the function gives (below) |
 
 An `id` that matches nothing, or a `client` name nobody registered, is reported with a console warning and skipped.
+
+**Calls.** A `call` is numbered by the program with `id`, counting up from 1. The page runs the function straight away, like `client`, and answers once it's done, never before `run` returns, with one of these:
+
+```json
+{ "call": 3, "value": { "width": 320 } }
+{ "call": 3, "error": "Permission denied" }
+{ "call": 3, "missing": true }
+```
+
+`value` is what the function returned, or what its promise resolved to, as `JSON.stringify` writes it, in both modes: `undefined` becomes `null`, and something JSON can't hold is an `error`. `error` is the message of what it threw or its promise rejected with, and `missing` means no function has that name. The program turns the answer into the app's message and forgets the call, so a second answer, or one for an `id` it isn't waiting on, is ignored. In server mode the answer comes from the page, so treat it like an event: input from the user.
 
 ## Events, client to Elm
 
@@ -135,7 +146,7 @@ Program to page, on `toJorn`:
 
 A program with URL routing adds `"routing": true` to every `mount`, and `"title": "..."` to a `mount` and to any `patches` message whose view changed the title. The page sets `document.title` to it.
 
-**Numbering.** Every message the page applies, `mount`, `patches` and `navigate`, has a `seq`, counting up from 1. The page remembers the last one it applied, as `seen`, from just before it applies a message, so events that its instructions cause belong to it. Every `event` and `decide` carries `seen`, and the program routes it against the view the page showed then, which may not be its newest: patches can be on their way when the user clicks, through a port or over a network. The program keeps the views it sent recently, and lets go of the ones before `seen` once an event arrives, since events arrive in order. An event from a view it no longer keeps is dropped with an `error`. An event without `seen`, from a host that doesn't send one, goes to the newest view.
+**Numbering.** Every message the page applies, `mount`, `patches` and `navigate`, has a `seq`, counting up from 1, and the program sends them in that order, even several at once. The page remembers the last one it applied, as `seen`, from just before it applies a message, so events that its instructions cause belong to it. Every `event` and `decide` carries `seen`, and the program routes it against the view the page showed then, which may not be its newest: patches can be on their way when the user clicks, through a port or over a network. The program keeps the views it sent recently, and lets go of the ones before `seen` once an event arrives, since events arrive in order. An event from a view it no longer keeps is dropped with an `error`. An event without `seen`, from a host that doesn't send one, goes to the newest view.
 
 Page to program, on `fromJorn`:
 
@@ -147,7 +158,8 @@ Page to program, on `fromJorn`:
 | `{ "link": "..." }` | Someone clicked a link (see [URL routing](#url-routing)) |
 | `{ "frame": true }` | Run `beforePaint` messages, diff once, and send the patches and instructions |
 | `{ "painted": true }` | Run `afterPaint` messages |
-| `{ "remount": true }` | Send the whole view again, as `mount` |
+| `{ "remount": true, "seen": n }` | Send the whole view again, as `mount`. `seen` is the message the page couldn't apply, which it skipped with every message after it, so the program follows the `mount` with a `patches` message holding the calls from those, which the page never ran. Without `seen`, it sends only the `mount` |
+| `{ "call": n, ... }` | The answer to a call (see [Calls](#patcher-instructions)). Run `update` with the message it makes |
 | `{ "html": true }` | Send the view as HTML. `render` in the server runtime asks for it, for the first load of a page |
 | `{ "keep": n }` | Keep the last `n` messages for the page, so a page that reconnects can be sent what it missed. The server sends it first. Without it, none are kept |
 | `{ "resume": n }` | A page that applied everything up to `seq` `n` is back. Answer with `resumed` (see [Server mode](#server-mode)) |
@@ -186,7 +198,8 @@ Page to server:
 | `{ "join": { "protocol": 1, "flags": ..., "csrfToken": "...", "session": "...", "seen": n, "url": "..." } }` | Must be first. Start a session for this page, or resume the one named by `session`. Everything but `protocol` is optional, and the server decides what to do with `flags` and `csrfToken`. `url` is the page's address: a new session's program gets it as its first `url`, and a resumed one gets it if it differs from the last address the page reported, since the page may have moved while it was away |
 | `{ "event": { "path", "name", "event" }, "seen": n }` | Pass it to the program. `event` holds only the fields in the handler's `include`, and `seen` is the last `seq` the page applied |
 | `{ "painted": true }` | Pass it to the program |
-| `{ "remount": true }` | The page couldn't apply a patch. Pass it to the program, which sends the whole view again |
+| `{ "remount": true, "seen": n }` | The page couldn't apply message `n`. Pass it to the program, which sends the whole view again, and the calls the page skipped |
+| `{ "call": n, ... }` | The answer to a call. Pass it to the program |
 | `{ "url": "..." }`, `{ "link": "..." }` | Pass it to the program (see [URL routing](#url-routing)) |
 | `{ "ping": true }` | Answer `{ "pong": true }` |
 
@@ -194,7 +207,7 @@ Anything else from the page is ignored. Server to page, numbered by the program 
 
 | Message | Page behavior |
 |---|---|
-| `{ "session": "..." }` | First in every new session. Keep the id, to resume with it, and start counting `seen` again |
+| `{ "session": "..." }` | First in every session, new or resumed. A new id means a new session: keep it, to resume with, start counting `seen` again, and drop answers to calls from the old one. The same id means the session is still there: send the answers that waited while the page was away |
 | `{ "seq": n, "mount": node, "painted": bool }` | Render the whole view, adopting what's there (below). If `painted` is `true`, send `{ "painted": true }` back |
 | `{ "seq": n, "patches": [...], "instructions": [...], "painted": bool }` | As in client mode: apply, run, and send `{ "painted": true }` back if asked |
 | `{ "seq": n, "navigate": instruction }` | As in client mode: change the address, and report it |
@@ -204,7 +217,7 @@ Anything else from the page is ignored. Server to page, numbered by the program 
 
 The program sends `mount` with `painted` when it answers `remount`, so `afterPaint` messages waiting on patches the page never applied still run.
 
-**Reconnecting.** When a socket drops without a close from either side on purpose, the session waits for its page for a while (30 seconds by default). A page that reconnects sends a `join` with its `session` and `seen`, the last `seq` it applied. The server sends the program `{ "resume": seen }`, and the program answers with `resumed`: the messages after `seen`, if it still keeps every one of them (the last 256 by default), or else a fresh `mount`, numbered next, with `remounted` set. The server sends the page what's in `messages`, in order, before anything newer. Until then it sends the page nothing, since anything the program sent meanwhile is among them. The page ignores a message whose `seq` it has already applied. If the session is gone, the page gets a new one, with a new `session` message and a fresh mount, so it never keeps showing a view nobody is updating. Events the user causes while the page is disconnected are lost. A page that closes its socket with 1000 or 1001 ends its session straight away.
+**Reconnecting.** When a socket drops without a close from either side on purpose, the session waits for its page for a while (30 seconds by default). A page that reconnects sends a `join` with its `session` and `seen`, the last `seq` it applied. The server sends the program `{ "resume": seen }`, and the program answers with `resumed`: the messages after `seen`, if it still keeps every one of them (the last 256 by default), or else a fresh `mount`, numbered next, with `remounted` set. The server sends the page its `session` again, then what's in `messages`, in order, before anything newer. Until then it sends the page nothing, since anything the program sent meanwhile is among them. A remount comes with the calls in the messages the page missed, which it never ran. The page ignores a message whose `seq` it has already applied. If the session is gone, the page gets a new one, with a new `session` message and a fresh mount, so it never keeps showing a view nobody is updating. Events the user causes while the page is disconnected are lost. Answers to calls aren't: the page keeps the ones that are ready while it's away, and sends them once the server says it's back in the same session. Until then, after it joins, it sends none, so an answer can't reach a new session's call of the same number. For the same reason, `stream` gives each call a number of the page's own while it runs, and puts the program's back on the answer. A page that closes its socket with 1000 or 1001 ends its session straight away.
 
 **Heartbeats.** The server pings every socket (with websocket ping frames, every 30 seconds by default) and drops one that hasn't answered the last ping. The page sends `{ "ping": true }` when it hasn't heard from the server for a while, and reconnects if no answer comes.
 

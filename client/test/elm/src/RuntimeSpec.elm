@@ -36,6 +36,8 @@ type alias Model =
     , name : String
     , log : List String
     , keys : List String
+    , asked : Bool
+    , answers : List String
     }
 
 
@@ -49,12 +51,14 @@ type Msg
     | Pressed String
     | Bubbled String
     | Add Int
+    | Ask
+    | Answered String (Result Effect.CallError String)
 
 
 main : Jorn.Program Int Model Msg
 main =
     Jorn.application
-        { init = \count -> ( { count = count, open = False, name = "", log = [], keys = [] }, Effect.none )
+        { init = \count -> ( { count = count, open = False, name = "", log = [], keys = [], asked = False, answers = [] }, Effect.none )
         , update = update
         , view = view
         , subscriptions = \_ -> add Add
@@ -101,6 +105,42 @@ update msg model =
         Add n ->
             ( { model | count = model.count + n }, Effect.fromCmd (total (model.count + n)) )
 
+        -- Every way a call can end. `measure` reads the element this update
+        -- adds, and the count changes too, so a page that lost track of the
+        -- count can't apply these patches.
+        Ask ->
+            ( { model | asked = True, count = model.count + 1 }
+            , Effect.batch
+                [ Effect.call "measure" (Encode.string "fresh") (Decode.field "text" Decode.string) (Answered "measure")
+                , Effect.call "measure" (Encode.string "fresh") (Decode.map String.fromInt Decode.int) (Answered "wrong")
+                , Effect.call "later" (Encode.int 2) Decode.string (Answered "later")
+                , Effect.call "fails" Encode.null Decode.string (Answered "fails")
+                , Effect.call "throws" Encode.null Decode.string (Answered "throws")
+                , Effect.call "nothing" Encode.null (Decode.null "null") (Answered "nothing")
+                , Effect.call "nobody" Encode.null Decode.string (Answered "nobody")
+                , Effect.call "notJson" Encode.null Decode.string (Answered "notJson")
+                ]
+            )
+
+        Answered name result ->
+            ( { model | answers = model.answers ++ [ name ++ ": " ++ describe result ] }, Effect.none )
+
+
+describe : Result Effect.CallError String -> String
+describe result =
+    case result of
+        Ok value ->
+            value
+
+        Err Effect.NotRegistered ->
+            "not registered"
+
+        Err (Effect.Failed message) ->
+            "failed: " ++ message
+
+        Err (Effect.BadValue _) ->
+            "bad value"
+
 
 view : Model -> Element Msg
 view model =
@@ -130,4 +170,11 @@ view model =
                 ]
             ]
         , Html.span [ Attr.id "pressed" ] [ Element.text (String.join "," model.keys) ]
+        , Html.button [ Attr.id "ask", Event.onClick Ask ] []
+        , Html.ul [ Attr.id "answers" ] (List.map (\answer -> Html.li [] [ Element.text answer ]) (List.sort model.answers))
+        , if model.asked then
+            Html.span [ Attr.id "fresh" ] [ Element.text "new" ]
+
+          else
+            Element.none
         ]

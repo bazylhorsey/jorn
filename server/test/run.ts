@@ -160,6 +160,50 @@ function quietLog() {
   s.close();
 }
 
+// ---- Calls the page never ran go again with the whole view ------------------
+
+{
+  const sent = [];
+  const s = session(Elm.RuntimeSpec, { flags: 0, replay: 10, send: (message) => sent.push(message), log: quietLog() });
+  await wait(1);
+  s.receive({ event: { path: [6], name: "click", event: {} }, seen: 1 });
+  await until(() => sent.some((message) => message.instructions?.length), "calls go out with their patches");
+  const asked = sent.find((message) => message.instructions?.length);
+  const calls = asked.instructions;
+  check(calls.length === 8 && calls.every((call, i) => call.effect === "call" && call.id === i + 1), "numbered from 1, in order", { calls });
+
+  // The page couldn't apply that message, so it never ran them.
+  sent.length = 0;
+  s.receive({ remount: true, seen: asked.seq });
+  await until(() => sent.length >= 2, "the whole view, then the calls");
+  check("mount" in sent[0] && sent[1].seq === sent[0].seq + 1 && JSON.stringify(sent[1].instructions) === JSON.stringify(calls), "every call goes again, after the whole view", { sent });
+
+  // An answer reaches its call once. Answered calls don't go again.
+  sent.length = 0;
+  s.receive({ call: 1, value: { text: "new" } });
+  s.receive({ call: 1, value: { text: "again" } });
+  s.receive({ call: 99, value: "nobody asked" });
+  await until(() => sent.some((message) => JSON.stringify(message.patches ?? []).includes("measure: new")), "the answer becomes a message");
+  await wait(40);
+  check(!JSON.stringify(sent).includes("again") && !JSON.stringify(sent).includes("nobody asked"), "a second answer, or one nobody asked for, is ignored", { sent });
+  const behind = await s.resume(-1);
+  const again = behind.messages[1];
+  check(
+    behind.remounted && "instructions" in again && JSON.stringify(again.instructions.map((call) => "id" in call && call.id)) === "[2,3,4,5,6,7,8]",
+    "a page too far behind gets the unanswered calls again",
+    { behind },
+  );
+
+  // Calls the page did run aren't sent again: it answers them.
+  sent.length = 0;
+  s.receive({ remount: true, seen: again.seq + 1 });
+  s.receive({ remount: true });
+  await until(() => sent.length >= 2, "two mounts");
+  await wait(40);
+  check(sent.length === 2 && sent.every((message) => "mount" in message), "nothing goes again after a message the page applied, or with no seen", { sent });
+  s.close();
+}
+
 // ---- Pages streaming from a server ----------------------------------------------
 
 const log = quietLog();
@@ -216,7 +260,18 @@ const broken = attach(server, {
   const opened = [];
   document.body.addEventListener("opened", (event) => opened.push(event.detail));
 
-  const page = stream(container, "/app", { flags: 3, effects: { record: (payload) => recorded.push(payload) } });
+  const effects = {
+    record: (payload) => recorded.push(payload),
+    measure: (id, { container }) => ({ text: container.querySelector(`#${id}`)?.textContent ?? null }),
+    later: (n) => new Promise((resolve) => setTimeout(() => resolve(`waited ${n}`), 5)),
+    fails: () => Promise.reject(new Error("denied")),
+    throws: () => {
+      throw new Error("broken");
+    },
+    nothing: () => undefined,
+    notJson: () => 10n,
+  };
+  const page = stream(container, "/app", { flags: 3, effects });
   await until(() => $("increment")?.textContent === "3", "mounts with the page's flags");
   check(app.sessions === 1, "one session per page", { sessions: app.sessions });
 
@@ -238,11 +293,31 @@ const broken = attach(server, {
   $("field").dispatchEvent(new window.Event("input", { bubbles: true }));
   await until(() => $("name").textContent === "Jorn", "input reaches its handler with target.value");
 
+  // The page runs calls and sends their answers back, the same as in client mode.
+  const answers = () => [...$("answers").children].map((item) => item.textContent);
+  click("ask");
+  await until(() => answers().length === 8, "every call is answered over the socket");
+  check(
+    JSON.stringify(answers()) ===
+      JSON.stringify([
+        "fails: failed: denied",
+        "later: waited 2",
+        "measure: new",
+        "nobody: not registered",
+        "notJson: failed: what notJson gave back can't be sent as JSON: Do not know how to serialize a BigInt",
+        "nothing: null",
+        "throws: failed: broken",
+        "wrong: bad value",
+      ]),
+    "with the same answers as in client mode",
+    { answers: answers() },
+  );
+
   // A second page gets a session of its own.
   const other = new JSDOM("<!doctype html><html><body><div id=app></div></body></html>", { url: `${origin}/` });
   const otherPage = stream(other.window.document.getElementById("app"), "/app", { flags: 10 });
   await until(() => other.window.document.getElementById("increment")?.textContent === "10", "a second page");
-  check($("increment").textContent === "6", "sessions don't share state");
+  check($("increment").textContent === "7", "sessions don't share state");
   check(app.sessions === 2, "two sessions", { sessions: app.sessions });
 
   page.close();
