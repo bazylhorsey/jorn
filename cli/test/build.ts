@@ -1,16 +1,17 @@
 // Tests for `jorn build` (cli/build.ts), with small sites in a project of
 // their own in a temporary folder: where each kind of path and asset goes,
 // the hashes in pages' URLs, a site served from a folder, replacing the last
-// build, minifying, and every mistake it should stop at without touching the
-// last build.
+// build, minifying, every mistake it should stop at without touching the
+// last build, and stylesheets built with Tailwind.
 //
 // Usage: node cli/test/build.ts
-// Needs `npm install` at the repository's root, or elm and terser on the PATH.
+// Needs `npm install` at the repository's root, or elm, terser and the
+// Tailwind CLI on the PATH.
 
 import { createHash } from "node:crypto";
 import { createRequire } from "node:module";
 import { existsSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -404,10 +405,82 @@ await fails("Building over the site's source", { site: "src/Good.elm", out: "src
 await fails("Building with no elm", { site: "src/Good.elm", elm: join(project, "no-elm") }, /There's no .*no-elm to compile with/);
 await fails("Minifying with no terser", { site: "src/Good.elm", minify: true, terser: join(project, "no-terser") }, /There's no .*no-terser to minify with/);
 
+// ---- Tailwind ---------------------------------------------------------------
+
+// Stylesheets that import Tailwind, copied and written, in a project that
+// has it installed: the repository's node_modules, linked.
+await symlink(join(jorn, "node_modules"), join(project, "node_modules"), "dir");
+await file("tw/site.css", `@import "tailwindcss";\n`);
+await file("tw/own.css", `@import "tailwindcss/utilities";\n\nbody {\n  color: red;\n}\n`);
+await file("tw/plain.css", "p { color: blue; }\n");
+await file(
+  "src/Tw.elm",
+  String.raw`port module Tw exposing (main)
+
+import Jorn.Attribute as Attr
+import Jorn.Element exposing (Element)
+import Jorn.Element.Html as Html
+import Jorn.Static as Static
+import Json.Encode exposing (Value)
+import Url exposing (Url)
+
+
+port toJorn : Value -> Cmd msg
+
+
+main : Static.Program
+main =
+    Static.site toJorn
+        { url = "https://example.com"
+        , pages = [ Static.page "/" styled ]
+        , assets = [ Static.copy "tw" "/", Static.file "/written.css" "@import \"tailwindcss\";" ]
+        }
+
+
+styled : Url -> Element msg
+styled _ =
+    Html.html []
+        [ Html.head [] [ Html.link [ Attr.rel "stylesheet", Attr.href "/site.css" ] ]
+        , Html.body [ Attr.class "text-sky-500 underline" ] []
+        ]
+`,
+);
+const quiet = { info() {}, warn() {} };
+await build({ cwd: project, site: "src/Tw.elm", elm, log: quiet });
+const css = read("site.css");
+check(css.includes(".text-sky-500") && css.includes(".underline"), "a stylesheet that imports Tailwind gets the classes the views use", { css: css.slice(0, 300) });
+check(!css.includes(".text-rose-900"), "and not the ones they don't");
+check(css.includes("box-sizing"), "with Tailwind's reset");
+check(css.includes("\n  "), "unminified");
+check(read("index.html").includes(`href="/site.css?v=${version("site.css")}"`), "and pages get the hash of the built file");
+check(read("written.css").includes(".text-sky-500") && !existsSync(join(out, "written.css.tailwind.css")), "a stylesheet the site writes is built too");
+const own = read("own.css");
+check(own.includes("color: red") && own.includes(".underline") && !own.includes("box-sizing"), "importing only the utilities leaves out the reset", { own });
+check(read("plain.css") === "p { color: blue; }\n", "a stylesheet that doesn't import Tailwind is copied as it is");
+await build({ cwd: project, site: "src/Tw.elm", elm, minify: true, terser, log: quiet });
+const small = read("site.css");
+check(small.includes(".text-sky-500") && !small.includes("\n  ") && small.length < css.length, "--minify minifies it", { before: css.length, after: small.length });
+check(read("own.css").includes("body{color:red}"), "and the hand-written CSS with it", { own: read("own.css") });
+
+const twBuilt = read("index.html");
+for (const [what, options, message] of [
+  ["Building Tailwind with no CLI", { tailwind: join(project, "no-tailwind") }, /tw\/own\.css imports Tailwind, so jorn build needs its CLI, and there's no .*no-tailwind/],
+  ["A stylesheet Tailwind can't build", { before: () => file("tw/own.css", `@import "tailwindcss";\n.x { @apply no-such-utility; }\n`) }, /Tailwind couldn't build tw\/own\.css:\n.*no-such-utility/s],
+] as const) {
+  if ("before" in options) await options.before();
+  try {
+    await build({ cwd: project, site: "src/Tw.elm", elm, log: quiet, ...("tailwind" in options ? { tailwind: options.tailwind } : {}) });
+    check(false, `${what} fails`);
+  } catch (error) {
+    check(message.test(error.message), `${what} fails, saying so`, { message: error.message });
+  }
+  check(read("index.html") === twBuilt, `${what} leaves the last build as it was`);
+}
+
 await rm(project, { recursive: true, force: true });
 
 if (failed > 0) {
   console.log(`${failed} check(s) failed`);
   process.exit(1);
 }
-console.log(`jorn build writes every kind of page and asset, and stops at ${mistakes.length + 6} kinds of mistake, and minifies.`);
+console.log(`jorn build writes every kind of page and asset, and stops at ${mistakes.length + 8} kinds of mistake, minifies, and builds stylesheets with Tailwind.`);

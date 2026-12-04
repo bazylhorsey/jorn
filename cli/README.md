@@ -35,6 +35,26 @@ It compiles the site with `elm make --optimize` and runs it in Node. The site se
 
 The site is put together next to the output folder, and replaces it only once it's whole, so a build that fails leaves the last one as it was.
 
+## Tailwind CSS
+
+A stylesheet the site copies or writes that imports Tailwind is built with the [Tailwind CLI](https://tailwindcss.com/docs/installation/tailwind-cli) on its way into the site, under the same path, so it holds the classes your views use and pages get the hash of the built file:
+
+```css
+@import "tailwindcss";
+```
+
+Tailwind finds the class names in the project's files, `.elm` files included, so `Attribute.class "text-sky-500 underline"` is enough. Keep the output folder in `.gitignore`, which Tailwind skips, so it doesn't read the last build. With `--minify`, Tailwind minifies the stylesheet too. `jorn dev` builds it again with the rest of the site whenever a file changes.
+
+Install the CLI next to `elm` with `npm install --save-dev tailwindcss @tailwindcss/cli`. It's found the same way, and without it a site with such a stylesheet stops with a message, leaving the last build alone. A stylesheet that doesn't import Tailwind is copied as it is.
+
+For a site with CSS of its own, importing only Tailwind's utilities leaves out its reset, and gets the stylesheet minified with the rest:
+
+```css
+@import "tailwindcss/utilities";
+
+body { margin: 0; }
+```
+
 To look at it, serve the folder with any static file server, such as `python3 -m http.server --directory build 8080`.
 
 ## Working on a site
@@ -98,4 +118,4 @@ It takes `elm`, `minify`, `terser`, `cwd` and `log` too, `dev` takes `host`, `po
 
 ## Tests
 
-[test/dev.ts](test/dev.ts) runs `jorn dev` on a copy of the example site: what it serves, that it stays inside the site, requests and websockets through a proxy to a server of its own, and rebuilding and reloading after a change, and after a change that doesn't compile. Then it checks the settings in `package.json`, and runs the command with some of them and a flag. [test/build.ts](test/build.ts) builds small sites in a project of their own: every kind of page path and asset, hashes, a site in a folder, and the mistakes `jorn build` has to stop at without touching the last build. CI runs it, and builds [examples/site](../examples/site), which [client/test/site.ts](../client/test/site.ts) opens in jsdom. [test/package.ts](test/package.ts) installs the package a release attaches, from `npm run package`, into a copy of the example site, and builds it with the package's own command.
+[test/dev.ts](test/dev.ts) runs `jorn dev` on a copy of the example site: what it serves, that it stays inside the site, requests and websockets through a proxy to a server of its own, and rebuilding and reloading after a change, and after a change that doesn't compile. Then it checks the settings in `package.json`, and runs the command with some of them and a flag. [test/build.ts](test/build.ts) builds small sites in a project of their own: every kind of page path and asset, hashes, a site in a folder, the mistakes `jorn build` has to stop at without touching the last build, and stylesheets built with Tailwind, whole, utilities only and minified, with no CLI and with a mistake. CI runs it, and builds [examples/site](../examples/site), which [client/test/site.ts](../client/test/site.ts) opens in jsdom. [test/package.ts](test/package.ts) installs the package a release attaches, from `npm run package`, into a copy of the example site, and builds it with the package's own command.
