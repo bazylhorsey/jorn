@@ -62,6 +62,7 @@ import Jorn.Element exposing (Element)
 import Jorn.Internal.Effect as Effect exposing (Item(..))
 import Jorn.Internal.Navigation as Internal
 import Jorn.Internal.Runtime as Runtime
+import Jorn.Internal.Vdom as Vdom
 import Json.Encode as Encode
 import Url exposing (Url)
 
@@ -233,10 +234,17 @@ does:
 
     Navigation.load "https://example.com/sign-in"
 
+A `javascript:` or `data:text/html` address does nothing, since loading it
+would run script in the page, the way a link with one does nothing in a view.
+
 -}
 load : String -> Effect msg
 load url =
-    navigate "load" (Encode.string url)
+    if Vdom.isScriptUrl url then
+        Jorn.Effect.none
+
+    else
+        navigate "load" (Encode.string url)
 
 
 {-| Reload the page, which starts the app again.

@@ -101,6 +101,17 @@ suite =
                         , """navigate {"reload":false}"""
                         , """navigate {"reload":true}"""
                         ]
+        , test "loading an address that would run script does nothing" <|
+            \_ ->
+                Effect.batch
+                    [ Navigation.load "javascript:alert(1)"
+                    , Navigation.load " \tJavaScript:alert(1)"
+                    , Navigation.load "data:text/html,<script>alert(1)</script>"
+                    , Navigation.load "data:image/png;base64,AAAA"
+                    ]
+                    |> Effect.map identity
+                    |> describeItems
+                    |> Expect.equal [ """navigate {"load":"data:image/png;base64,AAAA"}""" ]
         , test "contexts are provided, subscribed to and let go of by key" <|
             \_ ->
                 Effect.batch

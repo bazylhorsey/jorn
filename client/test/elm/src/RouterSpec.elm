@@ -126,6 +126,7 @@ view model =
         , Html.button [ Attr.id "back", Event.onClick (Back 1) ] []
         , Html.button [ Attr.id "forward", Event.onClick (Forward 1) ] []
         , Html.button [ Attr.id "load", Event.onClick (Load "https://elsewhere.example/loaded") ] []
+        , Html.button [ Attr.id "loadScript", Event.onClick (Load "javascript:document.title='ran'") ] []
         , Html.button [ Attr.id "twice", Event.onClick Twice ] []
         ]
     }

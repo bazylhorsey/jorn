@@ -14,6 +14,7 @@ module Jorn.Internal.Vdom exposing
     , facts
     , flatten
     , handler
+    , isScriptUrl
     , keys
     , map
     , mapAttribute

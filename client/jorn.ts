@@ -2487,7 +2487,9 @@ function router(container: Element | ShadowRoot, send: (message: { url: string }
           // popstate reports where it lands.
           view.history.go(instruction.go);
         } else if ("load" in instruction && typeof instruction.load === "string") {
-          view.location.assign(instruction.load);
+          // It would run script in this page, as a link with one would.
+          if (isScriptUrl(instruction.load)) console.warn("Jorn: won't load a javascript: or data:text/html address");
+          else view.location.assign(instruction.load);
         } else if ("reload" in instruction && typeof instruction.reload === "boolean") {
           // Firefox reads the argument as "skip the cache". Others ignore it.
           (view.location.reload as (skipCache?: boolean) => void)(instruction.reload);

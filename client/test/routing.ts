@@ -149,6 +149,38 @@ navigations.length = 0;
 click("load");
 await until(() => navigations.some((message) => message.includes("navigation")), "load asks the browser to load the page", () => ({ navigations }));
 
+// An address that would run script isn't loaded: the program doesn't send
+// it, and the page refuses it from anything that does.
+navigations.length = 0;
+click("loadScript");
+await wait(30);
+check(navigations.length === 0 && document.title !== "ran", "load does nothing with a javascript: address", { navigations });
+if (!onServer) {
+  const warnings = [];
+  const warn = console.warn;
+  console.warn = (line) => warnings.push(String(line));
+  let tellPage = (message: unknown) => message;
+  const pretend = {
+    init: () => ({
+      ports: {
+        toJorn: { subscribe: (callback) => (tellPage = callback), unsubscribe: () => {}, send: () => {} },
+        fromJorn: { send: () => {}, subscribe: () => {}, unsubscribe: () => {} },
+      },
+    }),
+  };
+  const holder = document.createElement("div");
+  document.body.appendChild(holder);
+  const pretending = start(pretend, holder);
+  tellPage({ seq: 1, mount: { text: "" } });
+  tellPage({ seq: 2, navigate: { load: " JavaScript:document.title='ran'" } });
+  await wait(30);
+  console.warn = warn;
+  check(navigations.length === 0 && document.title !== "ran", "nor does the page, whatever asks", { navigations });
+  check(warnings.some((line) => line.includes("won't load a javascript:")), "and it says so", { warnings });
+  pretending.shutdown();
+  holder.remove();
+}
+
 // Shutdown stops following links.
 if ("close" in app) app.close();
 else app.shutdown();

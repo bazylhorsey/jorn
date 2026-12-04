@@ -73,6 +73,29 @@ escaping =
                     [ Element.element "img src=x onerror=steal()" [] [], Element.element "b" [] [] ]
                     |> Element.toString
                     |> Expect.equal "<div id=\"ok\"><b></b></div>"
+        , test "a style declaration sets only its own property" <|
+            \_ ->
+                Html.div
+                    [ Attr.style "color" "red; position: fixed"
+                    , Attr.style "color: red; top" "0"
+                    , Attr.style "top" "0 } body { color: red"
+                    , Attr.style "font-family" "\"Open"
+                    , Attr.style "font-family" "\"a\nb\""
+                    , Attr.style "width" "calc(1px + (2px)"
+                    , Attr.style "width" "calc(1px))"
+                    , Attr.style "color" "red /* comment"
+                    , Attr.style "color" "red\\"
+                    , Attr.style "1st" "red"
+                    , Attr.styles [ ( "margin", "0; padding: 9px" ), ( "padding", "1px" ) ]
+                    , Attr.style "background" "url(data:image/png;base64,AAAA) no-repeat"
+                    , Attr.style "content" "\"a; } b\""
+                    , Attr.style "--accent" "#c0ffee"
+                    , Attr.style "grid-template-columns" "[full-start] 1fr [full-end]"
+                    , Attr.style "-webkit-line-clamp" "2"
+                    ]
+                    []
+                    |> Element.toString
+                    |> Expect.equal "<div style=\"padding: 1px; background: url(data:image/png;base64,AAAA) no-repeat; content: &quot;a; } b&quot;; --accent: #c0ffee; grid-template-columns: [full-start] 1fr [full-end]; -webkit-line-clamp: 2\"></div>"
         , test "names a browser would refuse are left out, the same way the page leaves them out" <|
             \_ ->
                 Html.div

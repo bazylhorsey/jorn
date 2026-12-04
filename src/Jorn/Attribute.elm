@@ -53,6 +53,11 @@ from outside, like a link a user posted, is safe to use. Attributes named
 wherever the browser would follow or load it. To put HTML in an element, use
 `Element.unsafeRawHtml`.
 
+The exception, as in elm/html, is an `iframe`'s `srcdoc`, which holds a whole
+document: its scripts run, with this page's origin unless the frame has a
+`sandbox` attribute. Treat HTML for `srcdoc` as you would HTML for
+`Element.unsafeRawHtml`, and add `sandbox` when it comes from outside.
+
 
 # Types
 
@@ -309,24 +314,153 @@ id =
 
     Html.div [ Attribute.style "color" "red", Attribute.style "padding" "1rem" ] []
 
+Each declaration sets only its own property, as with elm/html, so a value
+that comes from outside is safe to use. One whose property isn't a CSS name,
+or whose value would end it and start another, with a `;` or a brace, or
+leaves a string, a comment or brackets open, is left out.
+
 -}
 style : String -> String -> Attribute msg
 style property_ value_ =
-    Vdom.Attr "style" (property_ ++ ": " ++ value_)
+    case declaration ( property_, value_ ) of
+        Just text_ ->
+            Vdom.Attr "style" text_
+
+        Nothing ->
+            Vdom.NoAttribute
 
 
 {-| Several CSS declarations at once. They join any other `style` on the
-element.
+element, and each is checked as `style` checks one.
 
     Attribute.styles [ ( "color", "teal" ), ( "font-weight", "bold" ) ]
 
 -}
 styles : List ( String, String ) -> Attribute msg
 styles declarations =
-    declarations
-        |> List.map (\( property_, value_ ) -> property_ ++ ": " ++ value_)
-        |> String.join "; "
-        |> Vdom.Attr "style"
+    case List.filterMap declaration declarations of
+        [] ->
+            Vdom.NoAttribute
+
+        kept ->
+            Vdom.Attr "style" (String.join "; " kept)
+
+
+{-| A declaration, if it stays one: a property name, and a value that can't
+end it early, so whatever comes after it in the attribute stays as it was.
+-}
+declaration : ( String, String ) -> Maybe String
+declaration ( property_, value_ ) =
+    if cssName property_ && withinDeclaration value_ then
+        Just (property_ ++ ": " ++ value_)
+
+    else
+        Nothing
+
+
+{-| A property's name: letters, digits, `-` and `_`, not starting with a
+digit, which covers `-webkit-` names and custom properties like `--accent`.
+-}
+cssName : String -> Bool
+cssName property_ =
+    case String.uncons property_ of
+        Just ( first, rest ) ->
+            not (Char.isDigit first) && String.all nameCharacter (String.cons first rest)
+
+        Nothing ->
+            False
+
+
+nameCharacter : Char -> Bool
+nameCharacter c =
+    Char.isAlphaNum c || c == '-' || c == '_' || Char.toCode c > 0x7F
+
+
+{-| Whether a value leaves the declaration it's in open for nothing else: no
+`;` outside a string or brackets, no braces, and every string, comment and
+bracket it opens closed. A `;` inside brackets, like in
+`url(data:image/png;base64,...)`, doesn't end the declaration.
+-}
+withinDeclaration : String -> Bool
+withinDeclaration value_ =
+    case String.foldl scan (Just { closers = [], quote = Nothing, escaped = False, slash = False }) value_ of
+        Just end ->
+            List.isEmpty end.closers && end.quote == Nothing && not end.escaped
+
+        Nothing ->
+            False
+
+
+type alias Scan =
+    { closers : List Char
+    , quote : Maybe Char
+    , escaped : Bool
+    , slash : Bool
+    }
+
+
+scan : Char -> Maybe Scan -> Maybe Scan
+scan c state =
+    case state of
+        Nothing ->
+            Nothing
+
+        Just at ->
+            if at.escaped then
+                Just { at | escaped = False, slash = False }
+
+            else if c == '\\' then
+                Just { at | escaped = True, slash = False }
+
+            else
+                case at.quote of
+                    Just quote ->
+                        if c == quote then
+                            Just { at | quote = Nothing }
+
+                        else if c == '\n' || c == '\u{000D}' || c == '\u{000C}' then
+                            -- A string ends at a new line, and what follows is read as more declarations.
+                            Nothing
+
+                        else
+                            Just at
+
+                    Nothing ->
+                        unquoted c at
+
+
+unquoted : Char -> Scan -> Maybe Scan
+unquoted c at =
+    let
+        plain =
+            { at | slash = False }
+    in
+    if c == '"' || c == '\'' then
+        Just { plain | quote = Just c }
+
+    else if c == '(' then
+        Just { plain | closers = ')' :: at.closers }
+
+    else if c == '[' then
+        Just { plain | closers = ']' :: at.closers }
+
+    else if c == ')' || c == ']' then
+        case at.closers of
+            closer :: outer ->
+                if closer == c then
+                    Just { plain | closers = outer }
+
+                else
+                    Nothing
+
+            [] ->
+                Nothing
+
+    else if c == '{' || c == '}' || (c == ';' && List.isEmpty at.closers) || (c == '*' && at.slash) then
+        Nothing
+
+    else
+        Just { plain | slash = c == '/' }
 
 
 {-| Advice about the element, which browsers show as a tooltip.
