@@ -27,6 +27,16 @@ function check(condition, what, detail = {}) {
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Where the element with this id is in a mounted view, as events give it.
+function pathTo(node, id, path = []) {
+  if (node.attrs?.id === id) return path;
+  for (const [index, child] of (node.children ?? []).entries()) {
+    const found = pathTo(child, id, [...path, index]);
+    if (found) return found;
+  }
+  return null;
+}
+
 async function until(condition, what, detail = () => ({}), ms = 3000) {
   const end = Date.now() + ms;
   while (!condition()) {
@@ -52,6 +62,7 @@ const app = attach(server, { ...common, path: "/app" });
 const short = attach(server, { ...common, path: "/short", replay: 1 });
 const brief = attach(server, { ...common, path: "/brief", linger: 50 });
 const limited = attach(server, { ...common, path: "/limited", maxSessions: 1, maxMessagesPerSecond: 50 });
+const paced = attach(server, { ...common, path: "/paced", maxMessagesPerSecond: 10 });
 const patient = attach(server, { ...common, path: "/patient", heartbeat: 60_000 });
 const closing = attach(server, { ...common, path: "/closing" });
 
@@ -301,14 +312,6 @@ function deferred() {
   await until(() => first.frames.some((frame) => "mount" in frame), "a page joins");
   const session = first.frames.find((frame) => "session" in frame)?.session;
   const seen = Math.max(...first.frames.filter((frame) => "seq" in frame).map((frame) => frame.seq));
-  const pathTo = (node, id, path = []) => {
-    if (node.attrs?.id === id) return path;
-    for (const [index, child] of (node.children ?? []).entries()) {
-      const found = pathTo(child, id, [...path, index]);
-      if (found) return found;
-    }
-    return null;
-  };
   const path = pathTo(first.frames.find((frame) => "mount" in frame).mount, "increment");
   first.ws.terminate();
   await until(() => lines.some((line) => line.includes("lost its page")), "the server notices the page is gone");
@@ -472,7 +475,41 @@ function closed(socket) {
   await until(() => limited.sessions === 0, "and its session is gone after the page");
 }
 
-await Promise.all([app.close(), short.close(), brief.close(), limited.close(), patient.close()]);
+{
+  // A page's events count toward its limit, but the `painted` messages the
+  // server asks for don't: an app that waits for its paints, like one that
+  // measures what it drew, doesn't use up its page's limit twice as fast.
+  const frames = [];
+  const page = new WebSocket(`ws://127.0.0.1:${port}/paced`);
+  page.on("message", (data) => frames.push(JSON.parse(data.toString())));
+  const ended = closed(page);
+  await new Promise((resolve) => page.on("open", resolve));
+  page.send(JSON.stringify({ join: { protocol: 2, flags: 1 } }));
+  await until(() => frames.some((frame) => "mount" in frame), "a page joins");
+  const path = pathTo(frames.find((frame) => "mount" in frame).mount, "open");
+  const newest = () => Math.max(...frames.filter((frame) => "seq" in frame).map((frame) => frame.seq));
+  // 15 events and the join are within the burst of 20, and with their 15
+  // paints they wouldn't be.
+  let painted = 0;
+  for (let round = 0; round < 15 && page.readyState === page.OPEN; round++) {
+    const from = frames.length;
+    page.send(JSON.stringify({ event: { path, name: "click", event: {} }, seen: newest() }));
+    if (!(await until(() => frames.slice(from).some((frame) => frame.painted === true), "the program asks to hear when its patch is painted"))) break;
+    page.send(JSON.stringify({ painted: true }));
+    painted++;
+  }
+  await wait(50);
+  check(painted === 15 && page.readyState === page.OPEN && paced.sessions === 1, "painted messages the server asked for don't count toward a page's limit", {
+    painted,
+    state: page.readyState,
+    lines: lines.slice(-2),
+  });
+  for (let i = 0; i < 40; i++) page.send(JSON.stringify({ painted: true }));
+  check((await ended) === 1008, "and ones it didn't ask for do");
+  await until(() => paced.sessions === 0, "and the session ends with the page");
+}
+
+await Promise.all([app.close(), short.close(), brief.close(), limited.close(), paced.close(), patient.close()]);
 await network.close();
 await new Promise((resolve) => server.close(resolve));
 

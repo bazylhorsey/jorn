@@ -254,7 +254,7 @@ A `client` or `call` instruction that names one of the server's own effects runs
 
 **Gaps.** The numbers count up by one, so a patch or a navigation numbered past the next one means a message went missing on the way. The page reconnects, as after a drop, and the session sends it again. A `mount` needs nothing from before it.
 
-The server closes the socket with 1002 if the first message isn't a `join` for a protocol it speaks, 1007 if a message isn't JSON, 1008 if it won't let the page in or the page sends too many messages, 1009 if a message is too big, 1013 if it's running as many sessions as it allows, and 1011 if the session can't start. A page doesn't reconnect after 1002, 1007 or 1008.
+The server closes the socket with 1002 if the first message isn't a `join` for a protocol it speaks, 1007 if a message isn't JSON, 1008 if it won't let the page in or the page sends too many messages (the `painted` messages the server asked for don't count), 1009 if a message is too big, 1013 if it's running as many sessions as it allows, and 1011 if the session can't start. A page doesn't reconnect after 1002, 1007 or 1008.
 
 ### Server-sent events and polling
 

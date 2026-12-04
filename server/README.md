@@ -185,13 +185,17 @@ The server pings every socket every `heartbeat` milliseconds (30 seconds) and dr
 | `maxReplayBytes` | `1 MiB` | How much of them, as JSON, it keeps. Past that, the oldest go |
 | `heartbeat` | `30_000` | How often to ping each socket, in ms |
 | `poll` | `25_000` | How long a poll waits for something to send, in ms |
-| `maxSessions` | `10_000` | More pages than this, counting the sessions waiting for theirs, are told to try later (close code 1013) |
-| `maxMessagesPerSecond` | `100` | A page that sends faster than this, with bursts of up to twice it, is disconnected |
+| `maxSessions` | `4_000` | More pages than this, counting the sessions waiting for theirs, are told to try later (close code 1013) |
+| `maxMessagesPerSecond` | `1_000` | A page that sends faster than this, with bursts of up to twice it, is disconnected. The `painted` messages the server asks for don't count |
 | `maxPayload` | `1 MiB` | A bigger message disconnects the page |
 | `maxBuffered` | `16 MiB` | A page that doesn't read what it's sent, with more than this waiting for it, is taken for gone. It gets what it missed when it reconnects |
 | `transports` | all three | The ways pages may connect: `"websocket"`, `"sse"` and `"polling"` |
 
-Each session gets a number in the logs. `attach` logs to `log.info` when a session starts, resumes or ends and why, and to `log.warn` and `log.error` when something goes wrong, quoting at most 1000 characters of what a page sent. Pass your own `log` to send these elsewhere. One Node process can't measure how much memory each session uses, so to bound memory, set `maxSessions` to what yours can hold: an idle session of a small program takes about 13 KB, and the model and the views it keeps add to that.
+Each session gets a number in the logs. `attach` logs to `log.info` when a session starts, resumes or ends and why, and to `log.warn` and `log.error` when something goes wrong, quoting at most 1000 characters of what a page sent. Pass your own `log` to send these elsewhere.
+
+The defaults come from what sessions cost, which [`bench/server.ts`](../bench#the-server) measures with the todos example holding 20 todos. A session takes about 80 KiB of memory when it has only mounted, and about 230 KiB once it keeps as many messages to replay and views as it ever does, so 4,000 take under 1 GiB. A bigger model or view takes more, and JavaScript can't measure one session's memory, so the limit counts sessions: measure a session of your own program, and set `maxSessions` to what your server holds. Node gives its heap a share of the machine's memory: `node -p "v8.getHeapStatistics().heap_size_limit"` says how much, in bytes, and `--max-old-space-size` changes it.
+
+Events are cheap next to the frames they cause, and a session renders at most one frame every 16 ms. A page typing as fast as it can costs the server about 18 µs of CPU an event. One typing 60 times a second, with a frame for each, keeps 5% of a core busy, and one at 1,000 a second 9%, about the same as at 250, while with no limit one page could keep a whole core busy. Browsers send scroll and pointer move events once a frame of the screen at most, so even on a 240 Hz screen, a page with a couple of handlers for them stays well under 1,000 a second.
 
 ## When a program throws
 

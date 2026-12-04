@@ -535,6 +535,10 @@ type Link = {
   terminate(): void;
   reason?: string; // Why it closed, for the log.
   refused?: boolean; // Turned away on purpose, so there's nothing to wait for.
+  /** Whether the page may send another message, by `maxMessagesPerSecond`. */
+  allow(): boolean;
+  /** How many `painted` messages the server asked for and hasn't had yet. */
+  paints: number;
 };
 
 // A page's websocket, and whether it answered the last ping.
@@ -574,11 +578,13 @@ type PageSocket = WebSocket & { missedPing?: boolean; link?: Link };
  * straight away.
  *
  * There are limits, so one page can't use up the server: `maxSessions`
- * running at once (10,000, counting ones waiting for their page),
- * `maxMessagesPerSecond` from a page (100, in bursts of up to twice that),
- * `maxPayload` bytes in a message from a page (1 MB), and `maxBuffered` bytes
- * waiting to go to a page that isn't reading them (16 MB). A page past that
- * is taken for gone, and gets what it missed when it reconnects.
+ * running at once (4,000, counting ones waiting for their page),
+ * `maxMessagesPerSecond` from a page (1,000, in bursts of up to twice that,
+ * not counting the `painted` messages the server asks for), `maxPayload`
+ * bytes in a message from a page (1 MB), and `maxBuffered` bytes waiting to
+ * go to a page that isn't reading them (16 MB). A page past that is taken
+ * for gone, and gets what it missed when it reconnects. server/README.md
+ * has what a session costs, to set them by.
  *
  * `onSession` is how server code reaches the sessions. It's called as each
  * session starts, with the program's ports other than `toJorn` and
@@ -609,8 +615,8 @@ export function attach(
     maxReplayBytes = 1 << 20,
     poll = 25_000,
     transports = ["websocket", "sse", "polling"],
-    maxSessions = 10_000,
-    maxMessagesPerSecond = 100,
+    maxSessions = 4_000,
+    maxMessagesPerSecond = 1_000,
     maxPayload = 1 << 20,
     maxBuffered = 16 << 20,
     log = console,
@@ -685,7 +691,7 @@ export function attach(
 
   // A token bucket for one page's messages: bursts of up to twice the rate
   // are fine.
-  function limiter() {
+  function limiter(): () => boolean {
     let tokens = 2 * maxMessagesPerSecond;
     let last = performance.now();
     return () => {
@@ -696,6 +702,20 @@ export function attach(
       tokens -= 1;
       return true;
     };
+  }
+
+  // Whether a page that sent this message is over its limit, and so turned
+  // away. A `painted` the server asked for is free, since the server sets
+  // their pace, and everything else counts.
+  function tooFast(link: Link, name: string | undefined, message: Record<string, unknown> | null) {
+    if (message?.painted === true && link.paints > 0) {
+      link.paints--;
+      return false;
+    }
+    if (link.allow()) return false;
+    log.warn(`Jorn: ${name ?? "a page"} sent more than ${maxMessagesPerSecond} messages a second`);
+    refuse(link, 1008, "Too many messages");
+    return true;
   }
 
   // Turned away on purpose, so there's nothing to wait for.
@@ -724,7 +744,9 @@ export function attach(
 
     // While the page is away, the program keeps what it sends, to replay.
     send(message: ToPage, json = JSON.stringify(message)) {
-      if (this.socket?.open) this.socket.send(json);
+      if (!this.socket?.open) return;
+      if ("painted" in message && message.painted) this.socket.paints++;
+      this.socket.send(json);
     }
 
     async resume(socket: Link, seen: unknown, url: unknown) {
@@ -886,9 +908,10 @@ export function attach(
       },
       close: (code, reason) => socket.close(code, reason),
       terminate: () => socket.terminate(),
+      allow: limiter(),
+      paints: 0,
     };
     socket.link = link;
-    const allow = limiter();
     let current: Live | null = null;
     let joining: Promise<Live | null> | null = null;
 
@@ -896,11 +919,8 @@ export function attach(
 
     socket.on("message", async (data: Buffer | ArrayBuffer | Buffer[], isBinary: boolean) => {
       socket.missedPing = false;
-      if (!allow()) {
-        log.warn(`Jorn: ${current?.name ?? "a page"} sent more than ${maxMessagesPerSecond} messages a second`);
-        refuse(link, 1008, "Too many messages");
-        return;
-      }
+      // A socket that's closing still hands over what was on its way.
+      if (link.refused) return;
       let message: Record<string, unknown> | null;
       try {
         message = JSON.parse(isBinary ? Buffer.concat(toBuffers(data)).toString() : data.toString());
@@ -908,6 +928,7 @@ export function attach(
         refuse(link, 1007, "Messages must be JSON");
         return;
       }
+      if (tooFast(link, current?.name, message)) return;
       if (joining) {
         // What the page sends right after its join, even in the same packet,
         // waits for the join to be done, and is handled in order.
@@ -942,6 +963,7 @@ export function attach(
     ending: { code: number; reason: string } | null = null;
     live: Live | null = null;
     allow = limiter();
+    paints = 0;
     queue: string[] = [];
     queued = 0; // The length of what's in the queue.
     events: ServerResponse | null = null;
@@ -1179,12 +1201,7 @@ export function attach(
       if (!Array.isArray(messages)) refuse(link, 1007, "Messages must be JSON");
       else {
         for (const message of messages as (Record<string, unknown> | null)[]) {
-          if (link.closed) break;
-          if (!link.allow()) {
-            log.warn(`Jorn: ${link.live?.name ?? "a page"} sent more than ${maxMessagesPerSecond} messages a second`);
-            refuse(link, 1008, "Too many messages");
-            break;
-          }
+          if (link.closed || tooFast(link, link.live?.name, message)) break;
           if (message?.bye === true) {
             // It closed on purpose.
             left = true;

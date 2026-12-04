@@ -27,6 +27,16 @@ function check(condition, what, detail = {}) {
 
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
+// Where the element with this id is in a mounted view, as events give it.
+function pathTo(node, id, path = []) {
+  if (node?.attrs?.id === id) return path;
+  for (const [index, child] of (node?.children ?? []).entries()) {
+    const found = pathTo(child, id, [...path, index]);
+    if (found) return found;
+  }
+  return null;
+}
+
 async function until(condition, what, detail = () => ({}), ms = 3000) {
   const end = Date.now() + ms;
   while (!condition()) {
@@ -53,6 +63,7 @@ const common = { program: Elm.RuntimeSpec, flags: ({ page }) => page, heartbeat:
 const app = attach(server, { ...common, path: "/app" });
 const brief = attach(server, { ...common, path: "/brief", linger: 50 });
 const limited = attach(server, { ...common, path: "/limited", maxSessions: 1, maxMessagesPerSecond: 50 });
+const paced = attach(server, { ...common, path: "/paced", maxMessagesPerSecond: 10 });
 const guarded = attach(server, {
   ...common,
   path: "/guarded",
@@ -407,14 +418,6 @@ for (const transport of ["sse", "polling"]) {
   }
   const session = brought.find((message) => "session" in message)?.session;
   const mount = brought.find((message) => "mount" in message);
-  const pathTo = (node, id, path = []) => {
-    if (node?.attrs?.id === id) return path;
-    for (const [index, child] of (node?.children ?? []).entries()) {
-      const found = pathTo(child, id, [...path, index]);
-      if (found) return found;
-    }
-    return null;
-  };
   const click = [{ event: { path: pathTo(mount?.mount, "increment"), name: "click", event: {} }, seen: mount?.seq }];
   const once = await send("/app", link, click, 1);
   const twice = await send("/app", link, click, 1);
@@ -435,9 +438,16 @@ for (const transport of ["sse", "polling"]) {
   check(app.sessions === 1, "and its session waits for the page", { sessions: app.sessions });
   const back = await join("/app", "polling", { join: { protocol: 2, session, seen: mount?.seq } });
   const { link: relink } = await back.json();
-  const resumed = await poll("/app", relink, 0);
-  check(resumed.body[0]?.session === session, "the page comes back to the same session", resumed);
-  check(JSON.stringify(resumed.body).includes('"2"'), "and gets what it missed", resumed);
+  // The session can answer a poll before it has everything the page missed,
+  // and the page asks again.
+  const resumed = [];
+  for (let polls = 0; polls < 5 && !JSON.stringify(resumed).includes('"2"'); polls++) {
+    const next = await poll("/app", relink, polls);
+    if (next.body.length === 0) break;
+    resumed.push(...next.body);
+  }
+  check(resumed[0]?.session === session, "the page comes back to the same session", resumed);
+  check(JSON.stringify(resumed).includes('"2"'), "and gets what it missed", resumed);
   await send("/app", relink, [{ bye: true }], 1);
   await until(() => app.sessions === 0, "and it ends when the page leaves");
 }
@@ -472,6 +482,39 @@ for (const transport of ["sse", "polling"]) {
   await until(() => limited.sessions === 0, "with its session");
   const hugeJoin = await join("/limited", "polling", { join: { protocol: 2, flags: "x".repeat(1 << 20) } });
   check(hugeJoin.status === 413, "and so is a join that big", { status: hugeJoin.status });
+}
+
+{
+  // As over a websocket, the `painted` messages the server asks for don't
+  // count toward a page's limit, and others do.
+  const { link } = await (await join("/paced", "polling")).json();
+  const brought = [];
+  let got = 0;
+  let sends = 0;
+  const take = async () => {
+    const next = await poll("/paced", link, got);
+    if (next.body.length > 0) got++;
+    brought.push(...next.body);
+  };
+  for (let polls = 0; polls < 5 && !brought.some((message) => "mount" in message); polls++) await take();
+  const path = pathTo(brought.find((message) => "mount" in message)?.mount, "open");
+  const newest = () => Math.max(...brought.filter((message) => "seq" in message).map((message) => message.seq));
+  let painted = 0;
+  for (let round = 0; round < 15; round++) {
+    const from = brought.length;
+    const sent = await send("/paced", link, [{ event: { path, name: "click", event: {} }, seen: newest() }], ++sends);
+    if (sent.status !== 204) break;
+    for (let polls = 0; polls < 5 && !brought.slice(from).some((message) => message.painted === true); polls++) await take();
+    if ((await send("/paced", link, [{ painted: true }], ++sends)).status !== 204) break;
+    painted++;
+  }
+  check(painted === 15 && paced.sessions === 1, "painted messages the server asked for don't count toward a page's limit, over HTTP", {
+    painted,
+    lines: lines.slice(-2),
+  });
+  const flood = await send("/paced", link, Array.from({ length: 40 }, () => ({ painted: true })), ++sends);
+  check(flood.status === 410, "and ones it didn't ask for do", { status: flood.status });
+  await until(() => paced.sessions === 0, "and the session ends with the page");
 }
 
 {
@@ -598,7 +641,7 @@ for (const transport of ["sse", "polling"]) {
   p.window.close();
 }
 
-await Promise.all([app.close(), brief.close(), limited.close(), guarded.close(), tight.close(), websocketsOnly.close(), httpOnly.close()]);
+await Promise.all([app.close(), brief.close(), limited.close(), paced.close(), guarded.close(), tight.close(), websocketsOnly.close(), httpOnly.close()]);
 await network.close();
 server.closeAllConnections();
 await new Promise((resolve) => server.close(resolve));

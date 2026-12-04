@@ -1,8 +1,10 @@
 # Benchmarks
 
-The same table of rows, rendered by Jorn and by elm/html, through the cases
-framework benchmarks usually measure: creating, replacing, updating, selecting,
-swapping, removing, appending, clearing and reversing rows.
+`run.ts` renders the same table of rows with Jorn and with elm/html, through
+the cases framework benchmarks usually measure: creating, replacing, updating,
+selecting, swapping, removing, appending, clearing and reversing rows.
+`server.ts` measures what a session of the server runtime costs, which its
+limits are set by ([below](#the-server)).
 
 ```sh
 npm install --no-save playwright
@@ -74,3 +76,40 @@ Rows in a memo aren't built or diffed while their dependencies stay the same,
 so selecting, swapping or removing one of 1,000 rows takes between a half and
 three quarters of the time it takes without. Creating rows takes a little
 longer, since each memo encodes its dependencies to compare them next time.
+
+## The server
+
+```sh
+node bench/server.ts        # 1,000 idle sessions, and 200 busy ones
+node bench/server.ts 5000   # 5,000 and 1,000
+```
+
+`server.ts` compiles the todos example with `--optimize` and runs it with
+`attach` in a server process of its own, so the pages' side isn't counted.
+Pages join with 20 todos and talk to it over websockets.
+
+CPU is the server process's time while one page types in the new todo's
+field: as fast as its socket takes the events, and then at steady rates for
+five seconds each. Memory is the server's heap and the memory outside it,
+like socket buffers, after garbage collection, divided by the sessions. Idle
+sessions have only mounted. Busy ones have each been sent 300 frames, so they
+keep as many messages to replay (256) and views to route events with (32) as
+they ever do.
+
+Node 22.23.5 on Linux, on a 2.1 GHz Xeon:
+
+| What the pages do | What it costs the server |
+|---|---|
+| 20,000 input events, as fast as they come | 18 µs each |
+| 60 input events a second | 5.2% of a core, with 59 frames a second |
+| 250 input events a second | 8.0% of a core, with 63 frames a second |
+| 1,000 input events a second | 8.9% of a core, with 63 frames a second |
+| 1,000 sessions, idle | 80 KiB each, 79 KiB of it in the JavaScript heap |
+| 200 sessions, busy, after 300 frames each | 227 KiB each, 227 KiB of it in the JavaScript heap |
+
+A session renders at most one frame every 16 ms, and frames cost more than
+the events that cause them, so a page sending 1,000 events a second costs
+about what one sending 250 does. That's why `maxMessagesPerSecond` is 1,000:
+well above what pages send, and low enough that the events cost no more than
+the frames. `maxSessions` is 4,000, which take under 1 GiB of memory when
+they're as busy as these.
