@@ -701,7 +701,7 @@ export function attach(
     socket.link = link;
     const allow = limiter();
     let current: Live | null = null;
-    let joined = false;
+    let joining: Promise<Live | null> | null = null;
 
     socket.on("pong", () => (socket.missedPing = false));
 
@@ -719,12 +719,14 @@ export function attach(
         refuse(link, 1007, "Messages must be JSON");
         return;
       }
-      if (joined) {
-        handle(current, link, message);
+      if (joining) {
+        // What the page sends right after its join, even in the same packet,
+        // waits for the join to be done, and is handled in order.
+        handle(await joining, link, message);
         return;
       }
-      joined = true;
-      current = await join(link, request, message?.join as Record<string, unknown> | undefined);
+      joining = join(link, request, message?.join as Record<string, unknown> | undefined);
+      current = await joining;
       // It closed while it joined.
       if (current && !link.open) current.detach(link, 1006);
     });

@@ -1,5 +1,69 @@
 # Changelog
 
+## 1.0.0 (2026-12-04)
+
+The full feature set: components as custom elements, server components over websockets, server-sent events or polling that can call your server code, effects that answer, events routed against the view the page saw, and the JavaScript in TypeScript. It's the first version on the Elm package registry, and from here on each release's version follows `elm diff`.
+
+### Components
+
+- `Jorn.component` packages an app as a custom element, and `register` in `jorn.js` defines it under a name of your choice, so any page or framework uses it like a built-in element (#24, #25, #26, #27). Attributes and properties become messages with `Component.onAttributeChange` and `Component.onPropertyChange`, what the element starts with goes through `update` before the first view, and `Effect.event` talks back. The view goes in a shadow root that adopts the page's stylesheets by default, with slots, parts and `exportparts`. `formAssociated` makes the element take part in forms, with `setFormValue`, the form callbacks as messages, and custom states for `:state()`. `onConnect`, `onDisconnect` and `onAdopt` are messages, and `Component.prerender` writes the element with its first view in a declarative shadow root, which the element takes over. The same program runs on a server in a `<jorn-server-component>`, which passes on the attributes and properties the component listens for.
+- Contexts: `Effect.provide`, `Effect.subscribe` and `Effect.unsubscribe` pass values like a theme down a tree of components without threading them through attributes, in any app (#28). They follow the community context protocol, so they work with other libraries' components too, and across the browser and server boundary.
+
+### Server components
+
+- Server-sent events and long polling, for hosts and proxies that don't pass websockets on (#44). `stream` takes `transport: "sse"` or `"polling"`, and `ServerComponent.transport` sets it on a `<jorn-server-component>`. `attach` serves all three on the same path, with the same resumes, heartbeats, origin check, `authorize` and limits, and its new `poll` option sets how long a poll waits.
+- A server component's `update` can call server code, like a database, with the effects it already has. `attach` takes `effects`, functions by name, and an `Effect.call` or `Effect.client` that names one runs on the server, once, with the session's `flags` and the `request` that opened its connection. What it returns reaches `update` as a page's answer would. Names the server doesn't have still go to the page.
+- Events are routed against the view the page showed when they fired, not the program's newest one, so a click that lands while a patch is on its way reaches what the user clicked. The program numbers what it sends, keeps its recent views and the messages a page that reconnects may have missed, and the server runtime only moves messages.
+- `render` gets a program's first view as HTML from the program itself, written by `Element.toString`, so there's one HTML writer.
+- The wire protocol is version 2: nodes and event options leave out what's empty, which halves big patches. A page loaded before a deploy is turned away when it reconnects, and needs a reload.
+
+### Effects and events
+
+- `Effect.call` runs a function the page registered and turns what it returns, or what its promise resolves to, into a message. A `CallError` says when nobody registered the function, it threw or rejected, or its value didn't decode. It works the same in the page and on a server, and answers that are ready while the page is away arrive once it's back.
+- Event options type-check. They take an `Event.Listener`, which only a handler is, so `Event.debounce 300 (Attribute.class "x")` doesn't compile any more. Attributes carry a phantom type, `Attr kind msg`, and `Attribute msg` is `Attr () msg`, so code that uses `Attribute` doesn't change.
+- `start` takes `strict: true`, and `Simulate.strict` does the same in tests: handlers get only the event fields they `include`, as on a server, so a decoder that reads a field it doesn't include fails where it's written.
+- `Event.onDoubleClick`, and `Simulate.typing`, `Simulate.change` and `Simulate.check`.
+
+### Safety
+
+- Nothing a view sets runs JavaScript, as with elm/html. Attributes named `on...` and the `innerHTML` and `outerHTML` properties are left out, a `javascript:` or `data:text/html` URL becomes `""` wherever the browser would follow or load it, SVG animations can't set either, and a `script` element a view adds never runs. The patcher applies the same rules to whatever it's sent. `Element.unsafeRawHtml` stays the one way to put unchecked HTML on the page.
+
+### Elements, attributes and docs
+
+- `Jorn.Attribute.Svg` has a function for each SVG attribute, and `Attribute.cite` is new.
+- Every exposed value has docs, the main functions have examples, and CONTRIBUTING.md has the release steps, with `elm diff` (#33).
+- The README describes 1.0, and server/README.md what changes when an app runs on a server: the server's clock and time zone, absolute URLs for HTTP, and `Browser.Dom`, `Browser.Events` and elm/file, which need a page. `Browser.Dom` tasks, `File.Select` and `File.Download` throw on a server and stop the Node process, so the README points to the effects that do those jobs from the page.
+
+### Static sites and the jorn command
+
+- `jorn dev --proxy /api=http://localhost:3000/api` sends requests under a path to another server, websockets included, so an app with server components runs under `jorn dev` next to its own server (#55).
+- A `jorn` section in package.json holds the command's settings, and flags win over it (#55).
+- A stylesheet that imports `tailwindcss` is built with the Tailwind CLI on its way into the site, with the classes the views use, and `jorn dev` builds it again on every change (#81).
+- `Jorn.Static` checks page and asset paths and adds content hashes to URLs itself, on the view instead of the HTML.
+
+### Performance
+
+- Keyed lists skip the children that are the same at both ends, appending and removing at the end take one patch, and reordering takes as few moves as there can be, in O(n log n). An element's unchanged attributes are skipped. `bench/` compares Jorn with elm/html in Chromium, where Jorn went from 1.4 to 4.5 times elm/html's time to 1.1 to 1.8 times.
+
+### JavaScript
+
+- The patcher, the server runtime and the `jorn` command are TypeScript that only adds types, so Node 22.18 and newer runs it as it is (#61). A release attaches the package, `jorn-1.0.0.tgz`, compiled to JavaScript with types: `jorn/client`, `jorn/server`, `jorn/build`, `jorn/dev` and the `jorn` command. It attaches `jorn.js` for pages too.
+- Each example has an elm-test suite, written with `Jorn.Dev.Simulate` and `Jorn.Dev.Query`, and the Node tests keep only what needs a page or a server.
+
+### Breaking changes
+
+- Protocol version 2. Pages loaded before you deploy 1.0 need a reload.
+- Code that wraps an event option around something typed `Attribute msg` has to type it `Attr listener msg`, and choosing between an option and `identity` no longer gives something an element's list takes. The `Event.Listener` docs show both fixes.
+- The JavaScript is TypeScript, so `client/jorn.js`, `server/jorn.js` and the `.mjs` files of the `jorn` command are `.ts` files. A Node project installs the package from a release instead of importing the repository's files, and a page gets `jorn.js` from a release or from `jorn build`.
+- Attributes and properties that would run JavaScript are dropped (see Safety).
+
+### Fixed
+
+- The messages a program sent in one update reached the page last first. Two navigations from one update went in the wrong order, and on a server an `init` that navigated never showed its first view.
+- An included event field holding `NaN` or `Infinity`, like an empty number field's `valueAsNumber`, now arrives as `null`, as it does from a server.
+- `jorn dev`'s proxy lets go of the other server's answer when the page leaves, so a server behind it hears that an event stream's page went away.
+- Over a websocket, what a page sent straight after its join, like a click as it came back to its session, could arrive in the same packet and be dropped before the server had found the session. It now waits for the join.
+
 ## v0.5 (2026-11-30)
 
 For static sites: hydration, minified builds, a dev server that reloads the page, and testing views and apps without a browser.

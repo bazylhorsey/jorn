@@ -277,6 +277,51 @@ function deferred() {
   p.window.close();
 }
 
+// ---- What a page sends with its join waits for it ---------------------------------
+
+{
+  // A page that's back sends its join and, straight after, what the user did
+  // meanwhile. Both can arrive in one packet, before the server has found the
+  // session, and the event still reaches it.
+  const socket = (frames = []) => {
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/app`, { perMessageDeflate: false });
+    ws.on("message", (data) => frames.push(JSON.parse(data.toString())));
+    return { ws, frames, opened: new Promise((resolve) => ws.on("open", resolve)) };
+  };
+  const first = socket();
+  await first.opened;
+  first.ws.send(JSON.stringify({ join: { protocol: 2, flags: 3 } }));
+  await until(() => first.frames.some((frame) => "mount" in frame), "a page joins");
+  const session = first.frames.find((frame) => "session" in frame)?.session;
+  const seen = Math.max(...first.frames.filter((frame) => "seq" in frame).map((frame) => frame.seq));
+  const pathTo = (node, id, path = []) => {
+    if (node.attrs?.id === id) return path;
+    for (const [index, child] of (node.children ?? []).entries()) {
+      const found = pathTo(child, id, [...path, index]);
+      if (found) return found;
+    }
+    return null;
+  };
+  const path = pathTo(first.frames.find((frame) => "mount" in frame).mount, "increment");
+  first.ws.terminate();
+  await until(() => lines.some((line) => line.includes("lost its page")), "the server notices the page is gone");
+
+  const back = socket();
+  await back.opened;
+  const tcp = (back.ws as unknown as { _socket: { cork(): void; uncork(): void } })._socket;
+  tcp.cork();
+  back.ws.send(JSON.stringify({ join: { protocol: 2, session, seen } }));
+  back.ws.send(JSON.stringify({ event: { path, name: "click", event: {} }, seen }));
+  tcp.uncork();
+  await until(
+    () => back.frames.some((frame) => JSON.stringify(frame.patches ?? []).includes('"4"')),
+    "a click in the same packet as the join reaches the session",
+    () => ({ frames: back.frames }),
+  );
+  check(back.frames[0]?.session === session, "the same session", { frames: back.frames.slice(0, 2) });
+  back.ws.close(1000);
+}
+
 // ---- A page that loses track asks for the whole view -------------------------------
 
 {
