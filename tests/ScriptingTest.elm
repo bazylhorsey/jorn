@@ -85,17 +85,17 @@ suite =
                         []
                     )
                     |> Encode.encode 0
-                    |> Expect.equal "{\"tag\":\"div\",\"namespace\":\"\",\"attrs\":{},\"props\":{\"hidden\":true},\"events\":{},\"children\":[]}"
+                    |> Expect.equal "{\"tag\":\"div\",\"props\":{\"hidden\":true}}"
         , test "properties named on... do, since JSON can't be a function" <|
             \_ ->
                 Patch.encodeHtml (Element.element "status-light" [ Attribute.property "online" (Encode.bool True) ] [])
                     |> Encode.encode 0
-                    |> Expect.equal "{\"tag\":\"status-light\",\"namespace\":\"\",\"attrs\":{},\"props\":{\"online\":true},\"events\":{},\"children\":[]}"
+                    |> Expect.equal "{\"tag\":\"status-light\",\"props\":{\"online\":true}}"
         , test "URL properties are checked like URL attributes" <|
             \_ ->
                 Patch.encodeHtml (Html.a [ Attribute.property "href" (Encode.string " javascript:alert(1)") ] [])
                     |> Encode.encode 0
-                    |> Expect.equal "{\"tag\":\"a\",\"namespace\":\"\",\"attrs\":{},\"props\":{\"href\":\"\"},\"events\":{},\"children\":[]}"
+                    |> Expect.equal "{\"tag\":\"a\",\"props\":{\"href\":\"\"}}"
         , test "a diff never sends them either" <|
             \_ ->
                 Patch.diff (link "/home" []) (link "javascript:alert(1)" [ Attribute.attribute "onclick" "alert(2)" ])

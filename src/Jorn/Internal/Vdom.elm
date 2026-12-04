@@ -8,6 +8,7 @@ module Jorn.Internal.Vdom exposing
     , Node(..)
     , build
     , defaultOptions
+    , distinct
     , encodeNode
     , encodeOptions
     , facts
@@ -16,6 +17,7 @@ module Jorn.Internal.Vdom exposing
     , keys
     , map
     , mapAttribute
+    , rawKeys
     , retag
     , root
     , toNode
@@ -175,44 +177,64 @@ type alias Facts msg =
 
 facts : List (Attribute kind msg) -> Facts msg
 facts attributes =
-    List.foldl addFact { attrs = Dict.empty, props = Dict.empty, events = Dict.empty } attributes
+    addFacts attributes Dict.empty Dict.empty Dict.empty
 
 
-addFact : Attribute kind msg -> Facts msg -> Facts msg
-addFact attribute acc =
-    let
-        ( options, bare ) =
-            splitOptions attribute
-    in
-    case bare of
-        Attr "class" value ->
-            { acc | attrs = Dict.update "class" (accumulate " " value) acc.attrs }
+{-| One attribute at a time, with the three dictionaries as arguments rather
+than a record to update: every element's attributes go through here, so it's
+worth keeping cheap.
+-}
+addFacts :
+    List (Attribute kind msg)
+    -> Dict String String
+    -> Dict String Value
+    -> Dict String ( EventOptions, Decoder (Handler msg) )
+    -> Facts msg
+addFacts attributes attrs props events =
+    case attributes of
+        [] ->
+            { attrs = attrs, props = props, events = events }
 
-        Attr "style" value ->
-            { acc | attrs = Dict.update "style" (accumulate "; " value) acc.attrs }
+        attribute :: rest ->
+            case attribute of
+                Attr name value ->
+                    addFacts rest (addAttribute name value attrs) props events
 
-        Attr name value ->
-            if isHandlerName name then
-                acc
+                Prop name value ->
+                    if name == "innerHTML" || name == "outerHTML" then
+                        addFacts rest attrs props events
 
-            else
-                { acc | attrs = Dict.insert name (safeAttribute name value) acc.attrs }
+                    else
+                        addFacts rest attrs (Dict.insert name (safeProperty name value) props) events
 
-        Prop name value ->
-            if name == "innerHTML" || name == "outerHTML" then
-                acc
+                On name decoder ->
+                    addFacts rest attrs props (Dict.insert name ( defaultOptions, decoder ) events)
 
-            else
-                { acc | props = Dict.insert name (safeProperty name value) acc.props }
+                Options _ _ ->
+                    case splitOptions attribute of
+                        ( options, On name decoder ) ->
+                            addFacts rest attrs props (Dict.insert name ( options, decoder ) events)
 
-        On name decoder ->
-            { acc | events = Dict.insert name ( options, decoder ) acc.events }
+                        ( _, bare ) ->
+                            addFacts (bare :: rest) attrs props events
 
-        Options _ _ ->
-            acc
+                NoAttribute ->
+                    addFacts rest attrs props events
 
-        NoAttribute ->
-            acc
+
+addAttribute : String -> String -> Dict String String -> Dict String String
+addAttribute name value attrs =
+    if name == "class" then
+        accumulate " " name value attrs
+
+    else if name == "style" then
+        accumulate "; " name value attrs
+
+    else if isHandlerName name then
+        attrs
+
+    else
+        Dict.insert name (safeAttribute name value) attrs
 
 
 {-| `onclick` and the rest hold JavaScript to run, and so will any handler a
@@ -226,10 +248,68 @@ isHandlerName name =
 {-| Attributes that take a URL the browser can follow or load, and the SVG
 animation attributes `from`, `to` and `by`, which can set one.
 -}
-urlNames : Set String
-urlNames =
-    Set.fromList
-        [ "action", "background", "by", "cite", "codebase", "data", "dynsrc", "formaction", "from", "href", "icon", "longdesc", "lowsrc", "manifest", "ping", "poster", "src", "to", "xlink:href" ]
+isUrlName : String -> Bool
+isUrlName name =
+    case name of
+        "action" ->
+            True
+
+        "background" ->
+            True
+
+        "by" ->
+            True
+
+        "cite" ->
+            True
+
+        "codebase" ->
+            True
+
+        "data" ->
+            True
+
+        "dynsrc" ->
+            True
+
+        "formaction" ->
+            True
+
+        "from" ->
+            True
+
+        "href" ->
+            True
+
+        "icon" ->
+            True
+
+        "longdesc" ->
+            True
+
+        "lowsrc" ->
+            True
+
+        "manifest" ->
+            True
+
+        "ping" ->
+            True
+
+        "poster" ->
+            True
+
+        "src" ->
+            True
+
+        "to" ->
+            True
+
+        "xlink:href" ->
+            True
+
+        _ ->
+            False
 
 
 safeAttribute : String -> String -> String
@@ -255,14 +335,14 @@ runsScript name value =
             isHandlerName (String.trim value)
 
         _ ->
-            Set.member name urlNames && isScriptUrl value
+            isUrlName name && isScriptUrl value
 
 
 {-| Elements have properties for the URL attributes, like an `a`'s `href`.
 -}
 safeProperty : String -> Value -> Value
 safeProperty name value =
-    if Set.member (String.toLower name) urlNames then
+    if isUrlName (String.toLower name) then
         case Json.Decode.decodeValue Json.Decode.string value of
             Ok url ->
                 if isScriptUrl url then
@@ -355,21 +435,23 @@ addPaths paths existing =
         paths
 
 
-accumulate : String -> String -> Maybe String -> Maybe String
-accumulate separator value existing =
-    case existing of
+{-| Classes add up, and so do styles, skipping empty ones.
+-}
+accumulate : String -> String -> String -> Dict String String -> Dict String String
+accumulate separator name value attrs =
+    case Dict.get name attrs of
         Nothing ->
-            Just value
+            Dict.insert name value attrs
 
         Just previous ->
             if String.isEmpty value then
-                Just previous
+                attrs
 
             else if String.isEmpty previous then
-                Just value
+                Dict.insert name value attrs
 
             else
-                Just (previous ++ separator ++ value)
+                Dict.insert name (previous ++ separator ++ value) attrs
 
 
 
@@ -451,27 +533,71 @@ characters, which keeps them apart from anything a view would use.
 -}
 keys : List (Element msg) -> List ( String, Element msg )
 keys children =
+    distinct (rawKeys children)
+
+
+{-| Each child's own key, or its number among the children without one, so
+far. Keys can repeat. Two lists with the same keys in the same order get the
+same keys from `distinct`, and so does the start of one list that begins with
+the other: repeats only matter where the keys differ.
+-}
+rawKeys : List (Element msg) -> List ( String, Element msg )
+rawKeys children =
+    List.foldl
+        (\child ( acc, unkeyed ) ->
+            case child of
+                Keyed key wrapped ->
+                    ( ( key, unkey wrapped ) :: acc, unkeyed )
+
+                _ ->
+                    ( ( "\u{0000}" ++ String.fromInt unkeyed, child ) :: acc, unkeyed + 1 )
+        )
+        ( [], 0 )
+        children
+        |> Tuple.first
+        |> List.reverse
+
+
+{-| Number the keys that repeat.
+-}
+distinct : List ( String, Element msg ) -> List ( String, Element msg )
+distinct pairs =
+    -- Keys rarely repeat, and sorting them is a quick way to check.
+    if allDifferent (List.sort (List.map Tuple.first pairs)) then
+        pairs
+
+    else
+        numberRepeats pairs
+
+
+allDifferent : List String -> Bool
+allDifferent sorted =
+    case sorted of
+        first :: ((second :: _) as rest) ->
+            if first == second then
+                False
+
+            else
+                allDifferent rest
+
+        _ ->
+            True
+
+
+numberRepeats : List ( String, Element msg ) -> List ( String, Element msg )
+numberRepeats pairs =
     let
-        step child acc =
+        step ( raw, child ) acc =
             let
-                ( raw, unkeyed ) =
-                    case child of
-                        Keyed key _ ->
-                            ( key, acc.unkeyed )
-
-                        _ ->
-                            ( "\u{0000}" ++ String.fromInt acc.unkeyed, acc.unkeyed + 1 )
-
-                ( key_, occurrence ) =
+                ( key, occurrence ) =
                     unique acc.seen raw (Maybe.withDefault 1 (Dict.get raw acc.occurrences))
             in
-            { pairs = ( key_, unkey child ) :: acc.pairs
-            , unkeyed = unkeyed
-            , seen = Set.insert key_ acc.seen
+            { pairs = ( key, child ) :: acc.pairs
+            , seen = Set.insert key acc.seen
             , occurrences = Dict.insert raw (occurrence + 1) acc.occurrences
             }
     in
-    List.foldl step { pairs = [], unkeyed = 0, seen = Set.empty, occurrences = Dict.empty } children
+    List.foldl step { pairs = [], seen = Set.empty, occurrences = Dict.empty } pairs
         |> .pairs
         |> List.reverse
 
@@ -649,6 +775,9 @@ toNode html =
                 }
 
 
+{-| What's empty, or false, is left out, which roughly halves what a patch
+that adds elements weighs.
+-}
 encodeNode : Node -> Value
 encodeNode node =
     case node of
@@ -656,28 +785,61 @@ encodeNode node =
             Encode.object [ ( "text", Encode.string content ) ]
 
         NodeElement r ->
-            Encode.object
-                [ ( "tag", Encode.string r.tag )
-                , ( "namespace", Encode.string r.namespace )
-                , ( "attrs", Encode.dict identity Encode.string r.attrs )
-                , ( "props", Encode.dict identity identity r.props )
-                , ( "events", Encode.dict identity encodeOptions r.events )
-                , case r.html of
-                    Just content ->
-                        ( "html", Encode.string content )
+            let
+                withContent =
+                    case r.html of
+                        Just content ->
+                            [ ( "html", Encode.string content ) ]
 
-                    Nothing ->
-                        ( "children", Encode.list encodeNode r.children )
-                ]
+                        Nothing ->
+                            if List.isEmpty r.children then
+                                []
+
+                            else
+                                [ ( "children", Encode.list encodeNode r.children ) ]
+
+                withEvents =
+                    if Dict.isEmpty r.events then
+                        withContent
+
+                    else
+                        ( "events", Encode.dict identity encodeOptions r.events ) :: withContent
+
+                withProps =
+                    if Dict.isEmpty r.props then
+                        withEvents
+
+                    else
+                        ( "props", Encode.dict identity identity r.props ) :: withEvents
+
+                withAttrs =
+                    if Dict.isEmpty r.attrs then
+                        withProps
+
+                    else
+                        ( "attrs", Encode.dict identity Encode.string r.attrs ) :: withProps
+
+                withNamespace =
+                    if String.isEmpty r.namespace then
+                        withAttrs
+
+                    else
+                        ( "namespace", Encode.string r.namespace ) :: withAttrs
+            in
+            Encode.object (( "tag", Encode.string r.tag ) :: withNamespace)
 
 
 encodeOptions : EventOptions -> Value
 encodeOptions options =
     Encode.object
-        ([ ( "preventDefault", Encode.bool options.preventDefault )
-         , ( "stopPropagation", Encode.bool options.stopPropagation )
-         , ( "include", Encode.list Encode.string options.include )
-         ]
+        (onlyIf options.preventDefault ( "preventDefault", Encode.bool True )
+            ++ onlyIf options.stopPropagation ( "stopPropagation", Encode.bool True )
+            ++ (if List.isEmpty options.include then
+                    []
+
+                else
+                    [ ( "include", Encode.list Encode.string options.include ) ]
+               )
             ++ milliseconds "debounce" options.debounce
             ++ milliseconds "throttle" options.throttle
             ++ onlyIf options.advanced ( "advanced", Encode.bool True )

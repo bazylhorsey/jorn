@@ -1,4 +1,4 @@
-# Jorn wire protocol (version 1)
+# Jorn wire protocol (version 2)
 
 Everything on the wire is JSON. The format is pinned by the golden tests in `tests/DiffTest.elm`, and `tests/Reference.elm` is an executable spec of the client patcher. [`client/jorn.ts`](client/jorn.ts) is the browser implementation, tested against random diffs in `client/test/`, and types each message here, named like its Elm counterpart.
 
@@ -19,23 +19,25 @@ A memo (`Element.memo`) is encoded as the node it builds, which is always a sing
 ```json
 { "text": "hello" }
 
-{ "tag": "input", "namespace": "",
+{ "tag": "input",
   "attrs":  { "class": "field" },
   "props":  { "value": "hi" },
-  "events": { "input": { "preventDefault": false, "stopPropagation": false, "include": ["target.value"] } },
-  "children": [] }
+  "events": { "input": { "include": ["target.value"] } } }
+
+{ "tag": "svg", "namespace": "http://www.w3.org/2000/svg",
+  "attrs": { "viewBox": "0 0 24 24" },
+  "children": [ { "tag": "path", "namespace": "http://www.w3.org/2000/svg", "attrs": { "d": "M2 2h20" } } ] }
 ```
 
 An element made with `Element.unsafeRawHtml` has `html` in place of `children`:
 
 ```json
-{ "tag": "article", "namespace": "", "attrs": {}, "props": {}, "events": {},
-  "html": "<p>Rendered <em>Markdown</em></p>" }
+{ "tag": "article", "html": "<p>Rendered <em>Markdown</em></p>" }
 ```
 
 The client sets `html` as the element's `innerHTML`, without checking it. Its content is opaque: no path ever leads inside it, and patches that would change its children are protocol errors. Listeners are only installed on nodes from the wire, so events from inside the content reach Elm only through handlers on the raw element or its ancestors, with their paths.
 
-`namespace` is `""` for HTML. `attrs` are strings set with `setAttribute`. `props` are JSON values assigned to the DOM object; the client ignores the names `__proto__`, `constructor` and `prototype`, so a property can't change what kind of object an element is. `events` tell the client which listeners to install and how; the handlers themselves never leave Elm. An event's options can also have `debounce` and `throttle`, in milliseconds, and `"advanced": true`, all of which are left out when they're not used (below).
+Everything but `tag` is left out when it's empty: `namespace` for HTML, and `attrs`, `props`, `events` and `children` when there are none. A reader treats a missing field as empty, and an HTML `namespace` can also be `""`. `attrs` are strings set with `setAttribute`. `props` are JSON values assigned to the DOM object; the client ignores the names `__proto__`, `constructor` and `prototype`, so a property can't change what kind of object an element is. `events` tell the client which listeners to install and how; the handlers themselves never leave Elm. An event's options are `preventDefault`, `stopPropagation`, `include`, a list of the event's fields to send, `debounce` and `throttle`, in milliseconds, and `advanced`, and each is left out when it's false, empty or 0, so a plain handler's options are `{}` (below).
 
 **Nothing runs script.** Elm leaves out what would run JavaScript before it sends a node or a patch, and the client applies the same rules to whatever it's sent, so a host that builds them some other way gets them too:
 
@@ -76,7 +78,7 @@ A patch message is a JSON array of patches. **Apply them strictly in order.** Th
 | `move` | `from`, `to` | Move the child at `from` so it ends up at `to`, counting with it taken out. The DOM node moves, it isn't recreated |
 | `remove` | `index` | Remove the child at `index` |
 
-**Keyed children.** `insert`, `move` and `remove` come from keyed children, which are matched by key rather than position. For one parent, the diff sends its `remove` patches first (highest index first), then its `move` and `insert` patches, each index valid at the moment it's applied, and only then patches aimed at the children themselves, at their final positions. Keys stay in Elm: they never appear on the wire.
+**Keyed children.** `insert`, `move` and `remove` come from keyed children, which are matched by key rather than position. For one parent, the diff sends the patches that add, remove and move children first, each index valid at the moment it's applied, and only then patches aimed at the children themselves, at their final positions: its `remove` patches (highest index first), then its `move` and `insert` patches. Children that keep their keys and order at the start and the end of the list stay where they are, so adding children at the end is one `append`, removing the last ones is one `truncate`, and replacing all those after the start is a `truncate` and an `append`. Keys stay in Elm: they never appear on the wire.
 
 **Live state.** `value` on `input`, `textarea` and `select`, `checked` on `input`, and `selected` on `option` are sent as attributes, so they appear in server-rendered HTML. Once a user has typed or clicked, the attribute no longer controls what's on screen, so after setting or removing one of these attributes the client copies it onto the live property. `value` is only written when it differs, which leaves the caret where it is. The `defaultValue`, `defaultChecked` and `defaultSelected` properties are ordinary properties: the browser reflects them into the attribute, and the client never copies them onto the live state, so they start a control without controlling it.
 
@@ -195,7 +197,7 @@ Page to server:
 
 | Message | Server behavior |
 |---|---|
-| `{ "join": { "protocol": 1, "flags": ..., "csrfToken": "...", "session": "...", "seen": n, "url": "..." } }` | Must be first. Start a session for this page, or resume the one named by `session`. Everything but `protocol` is optional, and the server decides what to do with `flags` and `csrfToken`. `url` is the page's address: a new session's program gets it as its first `url`, and a resumed one gets it if it differs from the last address the page reported, since the page may have moved while it was away |
+| `{ "join": { "protocol": 2, "flags": ..., "csrfToken": "...", "session": "...", "seen": n, "url": "..." } }` | Must be first. Start a session for this page, or resume the one named by `session`. Everything but `protocol` is optional, and the server decides what to do with `flags` and `csrfToken`. `url` is the page's address: a new session's program gets it as its first `url`, and a resumed one gets it if it differs from the last address the page reported, since the page may have moved while it was away |
 | `{ "event": { "path", "name", "event" }, "seen": n }` | Pass it to the program. `event` holds only the fields in the handler's `include`, and `seen` is the last `seq` the page applied |
 | `{ "painted": true }` | Pass it to the program |
 | `{ "remount": true, "seen": n }` | The page couldn't apply message `n`. Pass it to the program, which sends the whole view again, and the calls the page skipped |

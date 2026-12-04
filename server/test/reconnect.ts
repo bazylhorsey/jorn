@@ -322,11 +322,11 @@ function closed(socket) {
 {
   const first = new WebSocket(`ws://127.0.0.1:${port}/limited`);
   await new Promise((resolve) => first.on("open", resolve));
-  first.send(JSON.stringify({ join: { protocol: 1, flags: 1 } }));
+  first.send(JSON.stringify({ join: { protocol: 2, flags: 1 } }));
   await until(() => limited.sessions === 1, "the first session starts");
 
   const second = new WebSocket(`ws://127.0.0.1:${port}/limited`);
-  second.on("open", () => second.send(JSON.stringify({ join: { protocol: 1, flags: 1 } })));
+  second.on("open", () => second.send(JSON.stringify({ join: { protocol: 2, flags: 1 } })));
   check((await closed(second)) === 1013, "past maxSessions, a page is told to try later");
 
   const flooded = closed(first);

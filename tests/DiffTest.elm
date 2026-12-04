@@ -421,7 +421,43 @@ keyed =
                 Jorn.Patch.diff
                     (Keyed.ul [] [ ( "x", Element.text "1" ), ( "x", Element.text "2" ) ])
                     (Keyed.ul [] [ ( "x", Element.text "1" ), ( "x", Element.text "2" ), ( "x", Element.text "3" ) ])
-                    |> expectPatches [ Insert [] 2 (node (Element.text "3")) ]
+                    |> expectPatches [ Append [] [ node (Element.text "3") ] ]
+        , test "adding items at the end is one append" <|
+            \_ ->
+                Jorn.Patch.diff (items [ "a", "b" ]) (items [ "a", "b", "c", "d" ])
+                    |> expectPatches [ Append [] [ node (Html.li [] [ Element.text "c" ]), node (Html.li [] [ Element.text "d" ]) ] ]
+        , test "removing items at the end is one truncate" <|
+            \_ ->
+                Jorn.Patch.diff (items [ "a", "b", "c", "d" ]) (items [ "a", "b" ])
+                    |> expectPatches [ Truncate [] 2 ]
+        , test "removing every item is one truncate" <|
+            \_ ->
+                Jorn.Patch.diff (items [ "a", "b", "c" ]) (items [])
+                    |> expectPatches [ Truncate [] 0 ]
+        , test "replacing every item after the first clears the end and appends the new ones" <|
+            \_ ->
+                Jorn.Patch.diff (items [ "a", "b", "c" ]) (items [ "a", "d", "e" ])
+                    |> expectPatches
+                        [ Truncate [] 1
+                        , Append [] [ node (Html.li [] [ Element.text "d" ]), node (Html.li [] [ Element.text "e" ]) ]
+                        ]
+        , test "removing items between others removes only those, last first" <|
+            \_ ->
+                Jorn.Patch.diff (items [ "a", "b", "c", "d", "e" ]) (items [ "a", "d", "e" ])
+                    |> expectPatches [ Remove [] 2, Remove [] 1 ]
+        , test "inserting items between others inserts only those, in order" <|
+            \_ ->
+                Jorn.Patch.diff (items [ "a", "d" ]) (items [ "a", "b", "c", "d" ])
+                    |> expectPatches
+                        [ Insert [] 1 (node (Html.li [] [ Element.text "b" ]))
+                        , Insert [] 2 (node (Html.li [] [ Element.text "c" ]))
+                        ]
+        , test "items that stay at both ends are diffed where they are" <|
+            \_ ->
+                Jorn.Patch.diff
+                    (Keyed.ul [] [ ( "a", Element.text "1" ), ( "b", Element.text "2" ), ( "c", Element.text "3" ), ( "d", Element.text "4" ) ])
+                    (Keyed.ul [] [ ( "a", Element.text "one" ), ( "c", Element.text "3" ), ( "b", Element.text "2" ), ( "d", Element.text "four" ) ])
+                    |> expectPatches [ Move [] 2 1, SetText [ 0 ] "one", SetText [ 3 ] "four" ]
         , test "unkeyed children among keyed ones match by their own order" <|
             \_ ->
                 Jorn.Patch.diff
@@ -444,7 +480,80 @@ keyed =
                 Reference.apply (Jorn.Patch.diff (items a) (items b)) (Vdom.toNode (items a))
                     |> Maybe.map Reference.render
                     |> Expect.equal (Just (Reference.render (Vdom.toNode (items b))))
+        , fuzz2 distinctKeys distinctKeys "any change to distinct keys round-trips, with as few moves as can be" <|
+            \a b ->
+                let
+                    patches =
+                        Jorn.Patch.diff (items a) (items b)
+
+                    -- The items in both, in the old order and in the new.
+                    before =
+                        List.filter (\key -> List.member key b) a
+
+                    after =
+                        List.filter (\key -> List.member key a) b
+                in
+                Expect.all
+                    [ \_ ->
+                        Reference.apply patches (Vdom.toNode (items a))
+                            |> Maybe.map Reference.render
+                            |> Expect.equal (Just (Reference.render (Vdom.toNode (items b))))
+                    , \_ ->
+                        count isMove patches
+                            |> Expect.equal (List.length after - longestRun (List.filterMap (\key -> position key before) after))
+                    ]
+                    ()
         ]
+
+
+{-| Lists of keys, none repeated, in any order.
+-}
+distinctKeys : Fuzzer (List String)
+distinctKeys =
+    Fuzz.list (Fuzz.intRange 0 15)
+        |> Fuzz.map
+            (List.foldl
+                (\n acc ->
+                    if List.member n acc then
+                        acc
+
+                    else
+                        acc ++ [ n ]
+                )
+                []
+                >> List.map String.fromInt
+            )
+
+
+position : a -> List a -> Maybe Int
+position value list =
+    List.indexedMap Tuple.pair list
+        |> List.filter (\( _, v ) -> v == value)
+        |> List.head
+        |> Maybe.map Tuple.first
+
+
+{-| The length of a longest increasing run, the slow way.
+-}
+longestRun : List Int -> Int
+longestRun values =
+    List.foldl
+        (\value ends ->
+            ( value
+            , 1
+                + (List.filter (\( v, _ ) -> v < value) ends
+                    |> List.map Tuple.second
+                    |> List.maximum
+                    |> Maybe.withDefault 0
+                  )
+            )
+                :: ends
+        )
+        []
+        values
+        |> List.map Tuple.second
+        |> List.maximum
+        |> Maybe.withDefault 0
 
 
 {-| Pins the wire format. If this test changes, the protocol changed, and the
@@ -596,8 +705,8 @@ wire =
                     |> Expect.equal
                         ("["
                             ++ """{"op":"set-text","path":[0],"text":"b"},"""
-                            ++ """{"op":"set-event","path":[1],"name":"input","options":{"preventDefault":false,"stopPropagation":false,"include":["target.value"]}},"""
-                            ++ """{"op":"append","path":[],"nodes":[{"tag":"span","namespace":"","attrs":{"class":"x"},"props":{},"events":{},"children":[]}]}"""
+                            ++ """{"op":"set-event","path":[1],"name":"input","options":{"include":["target.value"]}},"""
+                            ++ """{"op":"append","path":[],"nodes":[{"tag":"span","attrs":{"class":"x"}}]}"""
                             ++ "]"
                         )
         , test "golden advanced handler encoding" <|
@@ -608,7 +717,7 @@ wire =
                     |> Jorn.Patch.encode
                     |> Encode.encode 0
                     |> Expect.equal
-                        """[{"op":"set-event","path":[],"name":"keydown","options":{"preventDefault":false,"stopPropagation":false,"include":[],"advanced":true}}]"""
+                        """[{"op":"set-event","path":[],"name":"keydown","options":{"advanced":true}}]"""
         , test "golden fragment encoding: fragments never reach the wire" <|
             \_ ->
                 Jorn.Patch.diff
@@ -617,7 +726,7 @@ wire =
                     |> Jorn.Patch.encode
                     |> Encode.encode 0
                     |> Expect.equal
-                        """[{"op":"append","path":[],"nodes":[{"tag":"span","namespace":"","attrs":{},"props":{},"events":{},"children":[]}]}]"""
+                        """[{"op":"append","path":[],"nodes":[{"tag":"span"}]}]"""
         , test "golden keyed encoding" <|
             \_ ->
                 Jorn.Patch.diff
@@ -638,7 +747,14 @@ wire =
                     |> Jorn.Patch.encodeHtml
                     |> Encode.encode 0
                     |> Expect.equal
-                        """{"tag":"button","namespace":"","attrs":{"disabled":""},"props":{},"events":{"click":{"preventDefault":false,"stopPropagation":false,"include":[]}},"children":[{"text":"go"}]}"""
+                        """{"tag":"button","attrs":{"disabled":""},"events":{"click":{}},"children":[{"text":"go"}]}"""
+        , test "golden SVG encoding: a namespace is there when it isn't HTML's" <|
+            \_ ->
+                Element.namespaced "http://www.w3.org/2000/svg" "svg" [ Attr.attribute "viewBox" "0 0 1 1" ] []
+                    |> Jorn.Patch.encodeHtml
+                    |> Encode.encode 0
+                    |> Expect.equal
+                        """{"tag":"svg","namespace":"http://www.w3.org/2000/svg","attrs":{"viewBox":"0 0 1 1"}}"""
         , test "golden raw HTML encoding" <|
             \_ ->
                 Jorn.Patch.diff
@@ -649,7 +765,7 @@ wire =
                     |> Expect.equal
                         ("["
                             ++ """{"op":"set-html","path":[0],"html":"<p>b</p>"},"""
-                            ++ """{"op":"append","path":[],"nodes":[{"tag":"section","namespace":"","attrs":{"class":"x"},"props":{},"events":{},"html":"<b>c</b>"}]}"""
+                            ++ """{"op":"append","path":[],"nodes":[{"tag":"section","attrs":{"class":"x"},"html":"<b>c</b>"}]}"""
                             ++ "]"
                         )
         , test "golden debounce and throttle encoding" <|
@@ -658,7 +774,7 @@ wire =
                     |> Jorn.Patch.encodeHtml
                     |> Encode.encode 0
                     |> Expect.equal
-                        """{"tag":"input","namespace":"","attrs":{},"props":{},"events":{"input":{"preventDefault":false,"stopPropagation":false,"include":["target.value"],"debounce":300},"scroll":{"preventDefault":false,"stopPropagation":false,"include":[],"throttle":100}},"children":[]}"""
+                        """{"tag":"input","events":{"input":{"include":["target.value"],"debounce":300},"scroll":{"throttle":100}}}"""
         ]
 
 

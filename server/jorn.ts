@@ -37,7 +37,7 @@ export type { FromPage, Ports, Program, Resumed, ToPage };
 
 // The version of the server mode messages in PROTOCOL.md. A page that speaks
 // another one is turned away instead of half working.
-const PROTOCOL = 1;
+const PROTOCOL = 2;
 
 // At most one render per frame's worth of time, as in a browser. A lone event
 // still renders right away, and a `beforePaint` loop can't spin the server.

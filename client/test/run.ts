@@ -884,22 +884,25 @@ const ask = (port, payload): Promise<any> =>
   });
 
 // What the DOM should look like, worked out from the node alone. Raw HTML is
-// compared as the browser serializes it, which is what `want` is for.
+// compared as the browser serializes it, which is what `want` is for. A node
+// leaves out what's empty.
 function expected(node) {
   if (typeof node.text === "string") return { text: node.text };
-  const content = typeof node.html === "string" ? { html: serialized(node.html) } : { children: node.children.map(expected) };
-  const flag = (name) => (name in node.props ? node.props[name] : name in node.attrs);
+  const attrs = node.attrs ?? {};
+  const nodeProps = node.props ?? {};
+  const content = typeof node.html === "string" ? { html: serialized(node.html) } : { children: (node.children ?? []).map(expected) };
+  const flag = (name) => (name in nodeProps ? nodeProps[name] : name in attrs);
   const props: Record<string, unknown> = {};
   if (!node.namespace && node.tag === "input") {
     props.checked = flag("checked");
-    props.value = node.props.value ?? node.attrs.value ?? "";
+    props.value = nodeProps.value ?? attrs.value ?? "";
   }
   if (!node.namespace && (node.tag === "input" || node.tag === "button")) props.disabled = flag("disabled");
-  props.config = node.props.config;
+  props.config = nodeProps.config;
   return {
     tag: node.tag,
     ns: node.namespace || XHTML,
-    attrs: Object.entries(node.attrs).map(([k, v]) => `${k}=${v}`).sort(),
+    attrs: Object.entries(attrs).map(([k, v]) => `${k}=${v}`).sort(),
     props,
     ...content,
   };
@@ -946,7 +949,7 @@ function domElementsOf(dom, node, out = []) {
   if (typeof node.text === "string") return out;
   out.push(dom);
   if (typeof node.html === "string") return out;
-  node.children.forEach((child, i) => domElementsOf(dom.childNodes[i], child, out));
+  (node.children ?? []).forEach((child, i) => domElementsOf(dom.childNodes[i], child, out));
   return out;
 }
 
@@ -1024,7 +1027,7 @@ for (let caseId = 0; caseId < cases.length; caseId++) {
         const event = new window.Event(name, { bubbles: false, cancelable: true });
         dom.dispatchEvent(event);
         events++;
-        const options = nodes[position].events[name];
+        const options = nodes[position].events?.[name];
         if (!options) {
           if (sent.length) fail("stale handler reported an event", { caseId, position, name });
           continue;
@@ -1033,7 +1036,7 @@ for (let caseId = 0; caseId < cases.length; caseId++) {
           fail("handler did not report exactly once", { caseId, position, name, count: sent.length });
           continue;
         }
-        if (event.defaultPrevented !== options.preventDefault) {
+        if (event.defaultPrevented !== (options.preventDefault ?? false)) {
           fail("preventDefault does not match the handler's options", { caseId, position, name });
         }
         const result = await ask("route", { caseId, message: sent[0] });
