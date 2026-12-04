@@ -204,6 +204,62 @@ function quietLog() {
   s.close();
 }
 
+// ---- Server effects ----------------------------------------------------------------
+
+{
+  const sent = [];
+  const recorded = [];
+  const running = [];
+  const s = session(Elm.RuntimeSpec, {
+    flags: 0,
+    replay: 10,
+    send: (message) => sent.push(message),
+    log: quietLog(),
+    effects: {
+      record: (payload, { flags }) => recorded.push({ payload, flags }),
+      later: (n) => new Promise((resolve) => running.push(() => resolve(`server waited ${n}`))),
+      fails: () => Promise.reject(new Error("no database")),
+      notJson: () => 10n,
+    },
+  });
+  await wait(1);
+  const instructions = (messages) => messages.flatMap((message) => message.instructions ?? []);
+  s.receive({ event: { path: [1], name: "click", event: {} }, seen: sent.at(-1).seq });
+  await until(() => recorded.length === 1, "a client effect the server has runs there");
+  check(JSON.stringify(recorded) === '[{"payload":"opened","flags":0}]', "with its payload and the session's flags", { recorded });
+  check(!instructions(sent).some((instruction) => instruction.effect === "client"), "and doesn't go to the page", { sent });
+
+  // With the field open, the ask button is the eighth child.
+  s.receive({ event: { path: [7], name: "click", event: {} }, seen: sent.at(-1).seq });
+  await until(() => instructions(sent).some((instruction) => instruction.effect === "call"), "calls go out");
+  const asked = sent.find((message) => message.instructions?.some((instruction) => instruction.effect === "call"));
+  const ids = (message) => JSON.stringify(message?.instructions?.map((instruction) => instruction.id));
+  check(ids(asked) === "[1,2,5,6,7]", "the page gets only the calls the server doesn't have", { asked });
+  await until(() => JSON.stringify(sent).includes("fails: failed: no database"), "a server effect that rejects is a Failed");
+  check(JSON.stringify(sent).includes("notJson: failed: what notJson gave back can't be sent as JSON"), "and so is one whose value isn't JSON", { sent });
+  check(running.length === 1, "one is still running", { running: running.length });
+
+  // The page couldn't apply that message, so the calls go again, but the
+  // server's don't run again.
+  sent.length = 0;
+  s.receive({ remount: true, seen: asked.seq });
+  await until(() => sent.length >= 2, "the whole view, then the calls");
+  check(ids(sent[1]) === "[1,2,5,6,7]", "the page's calls go again with the whole view, and the server's don't", { again: sent[1] });
+  check(running.length === 1, "the one still running isn't started twice", { running: running.length });
+  running[0]();
+  await until(() => JSON.stringify(sent).includes("later: server waited 2"), "its answer reaches update once it's ready");
+
+  const caughtUp = await s.resume(0);
+  check(
+    !instructions(caughtUp.messages).some((instruction) => ["record", "later", "fails", "notJson"].includes(instruction.name)),
+    "a page that catches up isn't sent the server's effects",
+    { caughtUp },
+  );
+  await wait(20);
+  check(running.length === 1 && recorded.length === 1, "and they don't run again", { running: running.length, recorded });
+  s.close();
+}
+
 // ---- Pages streaming from a server ----------------------------------------------
 
 const log = quietLog();
@@ -241,6 +297,14 @@ const hooks = attach(server, {
   },
   log,
 });
+// Server code that the program calls by name.
+const served = attach(server, {
+  path: "/served",
+  program: Elm.RuntimeSpec,
+  flags: ({ page }) => page,
+  effects: { later: (n, { flags, request }) => `server ${flags} ${new URL(request.url, origin).pathname} ${n}` },
+  log,
+});
 const broken = attach(server, {
   path: "/broken",
   program: Elm.RuntimeSpec,
@@ -249,6 +313,21 @@ const broken = attach(server, {
   },
   log,
 });
+
+{
+  const { window } = new JSDOM("<!doctype html><html><body><div id=app></div></body></html>", { url: `${origin}/` });
+  const $ = (id) => window.document.getElementById(id);
+  const pageLater = [];
+  const page = stream($("app"), "/served", { flags: 4, effects: { later: (n) => pageLater.push(n) } });
+  await until(() => $("increment")?.textContent === "4", "mounts");
+  $("ask").dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
+  const answers = () => [...$("answers").children].map((item) => item.textContent);
+  await until(() => answers().length === 8, "every call is answered, by the server or the page");
+  check(answers().includes("later: server 4 /served 2"), "a server effect gets the session's flags and the request that opened the connection", { answers: answers() });
+  check(pageLater.length === 0, "and the page's function by that name isn't called", { pageLater });
+  page.close();
+  window.close();
+}
 
 {
   const { window } = new JSDOM("<!doctype html><html><body></body></html>", { url: `${origin}/` });
@@ -462,6 +541,7 @@ function closed(socket: WebSocket): Promise<{ code?: number; reason?: string; st
 }
 
 await app.close();
+await served.close();
 await hooks.close();
 await broken.close();
 await guarded.close();
@@ -471,4 +551,4 @@ if (failed) {
   console.log(`FAILED: ${failed} problems`);
   process.exit(1);
 }
-console.log("PASSED: the server runs one program per page, batches renders, runs every kind of effect over the socket, hands server code each session's ports, and refuses what it should.");
+console.log("PASSED: the server runs one program per page, batches renders, runs every kind of effect over the socket and server effects on the server, hands server code each session's ports, and refuses what it should.");

@@ -64,7 +64,8 @@ Effects `init` starts, like HTTP requests, are dropped with the program, so the 
 ## What runs where
 
 - `update`, `view`, subscriptions and Elm commands (HTTP, time, random, tasks) run on the server. [Commands on the server](#commands-on-the-server) says what that changes.
-- Focus, blur, scrolling, `Effect.event`, `Effect.client` and `Effect.call` run in the page, right after the patches they arrived with. Register their functions with `stream`'s `effects`. A call's answer comes back over the socket, and one that's ready while the connection is down waits for the page to reconnect to its session. It comes from the page, so treat it like an event: input from the user.
+- `Effect.call` and `Effect.client` with a name that `attach`'s `effects` has run on the server: see [Calling server code](#calling-server-code).
+- Focus, blur, scrolling, `Effect.event`, and other `Effect.client` and `Effect.call` effects run in the page, right after the patches they arrived with. Register their functions with `stream`'s `effects`. A call's answer comes back over the socket, and one that's ready while the connection is down waits for the page to reconnect to its session. It comes from the page, so treat it like an event: input from the user.
 - Messages that arrive close together are rendered once, at most once every 16 ms, so a burst of events costs one diff, as it does in the browser.
 - Event handlers only get the event fields they ask for with `Event.include`. The helpers in `Jorn.Event` already ask for what they decode. In the page, a handler gets the whole event, so a decoder that reads a field it doesn't include works there and fails here. To catch that while you work, start the app in the page with `start`'s `strict: true`, and test it with `Jorn.Dev.Simulate.strict`: both give handlers only the fields they include.
 
@@ -143,6 +144,29 @@ stream(document.getElementById("app"), "/app", { transport: "sse" }); // or "pol
 
 `attach` serves all three on the same `path`, and nothing else changes: sessions resume after drops, and the origin check, `authorize` and the limits apply as they do to sockets. The requests go to `path` with a `jorn` parameter, which `attach` answers before your server's own request handlers see them, so attach it once they're in place, as `createServer(handler)` does. A poll waits up to `poll` milliseconds (25 seconds) for something to send. Browsers open at most six HTTP/1.1 connections to a server, and each page's event stream or waiting poll holds one, so serve them over HTTP/2 if people open many pages at once.
 
+## Calling server code
+
+`update` reaches server code, like a database, with `Effect.call`, which sends `update` the answer, or `Effect.client`, which doesn't. Give `attach` the functions by name in `effects`:
+
+```js
+attach(server, {
+  path: "/app",
+  program: Elm.Main,
+  flags: ({ request }) => ({ user: userFor(request) }),
+  effects: {
+    posts: (page, { flags }) => db.query("select title, body from posts where author = $1 limit 20 offset $2", [flags.user, page * 20]),
+  },
+});
+```
+
+```elm
+Effect.call "posts" (Encode.int page) (Decode.list post) GotPosts
+```
+
+Each function gets the effect's payload, and a context with the session's `flags` and the `request` that opened its connection, which is where to find who the user is. What it returns, or what its promise resolves to, reaches `update` as JSON, and an error it throws or a promise that rejects is a `Failed`, as with a call the page answers. It runs once, on the server, and never reaches the page, even when the page reconnects or asks for the whole view. Names `effects` doesn't have go to the page, so one program can query a database and read the clipboard. A payload is built by your program, but what's in it may come from the user, so check it as you would any input.
+
+`session` takes `effects` too, and gives them `flags`.
+
 ## Dropped connections and limits
 
 A page whose connection drops reconnects by itself and resumes its session. The session waits `linger` milliseconds for it (30 seconds by default), and the program keeps its last `replay` messages (256) to catch the page up. A page that missed more gets the whole view again. A page that closes on purpose, or a tab that closes, ends its session straight away.
@@ -165,9 +189,9 @@ Each session gets a number in the logs. `attach` logs to `log.info` when a sessi
 
 | | |
 |---|---|
-| `attach(server, { program, path, flags, authorize, origins, ports, onSession, linger, replay, heartbeat, poll, maxSessions, maxMessagesPerSecond, maxPayload, log })` | Serve `program` to pages that connect to `path` on an HTTP server, over websockets, server-sent events or polling. Leaves other requests alone. Returns `{ sessions, close() }`. |
+| `attach(server, { program, path, flags, authorize, origins, ports, onSession, effects, linger, replay, heartbeat, poll, maxSessions, maxMessagesPerSecond, maxPayload, log })` | Serve `program` to pages that connect to `path` on an HTTP server, over websockets, server-sent events or polling. Leaves other requests alone. Returns `{ sessions, close() }`. |
 | `render(program, { flags, url, ports, timeout, log })` | The program's first view as HTML: a promise of `{ html, title }`, with `title` only for an app that sets one. Rejects if the program won't start, or has no view within `timeout` milliseconds (5000). An app with URL routing needs `url`. |
-| `session(program, { send, flags, url, ports, replay, log })` | Start one instance of `program` with no transport. Hand the page's messages to `.receive(message)` and call `.close()` when it goes away. `url` is the page's address, which an app with URL routing needs to start. `.ports` are the program's own ports. Every message for the page has a `seq`. With `replay`, the program keeps that many of the last ones, and `.resume(seen)` gives a promise of what a page that comes back after applying `seen` should get before anything newer: `{ messages, remounted }`. For hosts that move the messages themselves. |
+| `session(program, { send, flags, url, ports, replay, effects, log })` | Start one instance of `program` with no transport. Hand the page's messages to `.receive(message)` and call `.close()` when it goes away. `url` is the page's address, which an app with URL routing needs to start. `.ports` are the program's own ports. Every message for the page has a `seq`. With `replay`, the program keeps that many of the last ones, and `.resume(seen)` gives a promise of what a page that comes back after applying `seen` should get before anything newer: `{ messages, remounted }`. For hosts that move the messages themselves. |
 | `XMLHttpRequest` | The one the first session defines for `elm/http` when the process has none. Set `globalThis.XMLHttpRequest` to it yourself if something needs it before then. |
 
 If your program's ports aren't called `toJorn` and `fromJorn`, pass `ports: { toJorn: "...", fromJorn: "..." }`.

@@ -21,7 +21,9 @@
 // for hosts that move the messages themselves.
 //
 // Server code reaches a running session through the program's own ports:
-// `attach` hands each session's ports to `onSession` as it starts.
+// `attach` hands each session's ports to `onSession` as it starts. And the
+// program reaches server code, like a database, with `Effect.call` and
+// `Effect.client`, which run the functions in `attach`'s `effects`.
 //
 // elm/http needs XMLHttpRequest, so the first session defines the one in
 // http.ts globally if the process has none.
@@ -30,7 +32,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
-import type { Answer, FromPage, FromProgram, Ports, Program, Resumed, ToPage, ToProgram } from "../client/jorn.ts";
+import type { Answer, FromPage, FromProgram, Instruction, Ports, Program, Resumed, ToPage, ToProgram } from "../client/jorn.ts";
 import { XMLHttpRequest } from "./http.ts";
 
 export { XMLHttpRequest };
@@ -49,6 +51,14 @@ export type PortNames = { toJorn?: string; fromJorn?: string };
 
 /** Where the runtime writes what happens. `console` will do. */
 export type Log = Pick<Console, "warn" | "error"> & Partial<Pick<Console, "info">>;
+
+/**
+ * Server code a program runs with `Effect.call` or `Effect.client`, by name.
+ * It gets the effect's payload and the flags the session's `init` got, and
+ * the request that opened the connection when `attach` runs it. What it
+ * returns, or what its promise resolves to, goes back to `update` as JSON.
+ */
+export type ServerEffect = (payload: any, context: { flags: unknown; request?: IncomingMessage }) => unknown;
 
 /** One running program, with no transport. See `session`. */
 export type Session = {
@@ -159,8 +169,17 @@ export function session(
     url,
     ports = {},
     replay = 0,
+    effects = {},
     log = console,
-  }: { send: (message: ToPage) => void; flags?: unknown; url?: string; ports?: PortNames; replay?: number; log?: Pick<Console, "warn"> },
+  }: {
+    send: (message: ToPage) => void;
+    flags?: unknown;
+    url?: string;
+    ports?: PortNames;
+    replay?: number;
+    effects?: Record<string, ServerEffect>;
+    log?: Pick<Console, "warn">;
+  },
 ): Session {
   if (typeof send !== "function") {
     throw new TypeError("Jorn: session needs a send function");
@@ -179,6 +198,8 @@ export function session(
   let frame: ReturnType<typeof setTimeout> | null = null;
   let lastFrame = -Infinity;
   const resuming: ((resumed: Resumed) => void)[] = []; // Waiting for the program's answer, in order.
+  let lastSeq = 0; // The newest message whose server effects have run.
+  let lastCall = 0; // The newest call seen, since the program sends calls the page skipped again.
 
   function requestFrame() {
     if (frame) return;
@@ -196,8 +217,43 @@ export function session(
     if (!running) return;
     if ("frame" in message) requestFrame();
     if ("error" in message && message.error) log.warn(`Jorn: ${message.error}`);
-    if ("resumed" in message) resuming.shift()?.(message.resumed);
-    if ("seq" in message && Number.isInteger(message.seq)) send(message);
+    if ("resumed" in message) {
+      const { messages, remounted } = message.resumed;
+      resuming.shift()?.({ messages: messages.map(serverSide), remounted });
+    }
+    if ("seq" in message && Number.isInteger(message.seq)) send(serverSide(message as ToPage));
+  }
+
+  // Calls and client effects that name one of `effects` run here, the first
+  // time the program sends them, and don't go to the page. A message the
+  // page is sent again, or a call the program sends again after a remount,
+  // doesn't run them again.
+  function serverSide<M extends ToPage>(message: M): M {
+    if (!("instructions" in message) || !message.instructions?.length) return message;
+    const fresh = message.seq > lastSeq;
+    if (fresh) lastSeq = message.seq;
+    const kept: Instruction[] = [];
+    for (const instruction of message.instructions) {
+      if (instruction.effect !== "call" && instruction.effect !== "client") kept.push(instruction);
+      else if (!Object.hasOwn(effects, instruction.name)) {
+        if (instruction.effect === "call") lastCall = Math.max(lastCall, instruction.id);
+        kept.push(instruction);
+      } else if (instruction.effect === "client") {
+        if (fresh) run(instruction.name, instruction.payload).catch((error) => log.warn(`Jorn: the server effect ${instruction.name} failed: ${messageOf(error)}`));
+      } else if (fresh && instruction.id > lastCall) {
+        lastCall = instruction.id;
+        const { id, name } = instruction;
+        run(name, instruction.payload).then(
+          (value) => running && tell(answerOf(returned(id, name, value))),
+          (error) => running && tell({ call: id, error: messageOf(error) }),
+        );
+      }
+    }
+    return kept.length === message.instructions.length ? message : { ...message, instructions: kept };
+  }
+
+  function run(name: string, payload: unknown): Promise<unknown> {
+    return new Promise((resolve) => resolve(effects[name](payload, { flags })));
   }
   out.subscribe(fromProgram);
   if (replay > 0) tell({ keep: replay });
@@ -271,6 +327,27 @@ function named<F extends string>(value: unknown, field: F): value is Record<F, s
   return typeof value === "object" && value !== null && typeof (value as Record<string, unknown>)[field] === "string";
 }
 
+// What a server effect gave back, as JSON, as a page would send it.
+function returned(call: number, name: string, value: unknown): Record<string, unknown> {
+  try {
+    const json = JSON.stringify(value);
+    return { call, value: json === undefined ? null : JSON.parse(json) };
+  } catch (error) {
+    return { call, error: `what ${name} gave back can't be sent as JSON: ${messageOf(error)}` };
+  }
+}
+
+// An error's message, or whatever was thrown, as text.
+function messageOf(error: unknown): string {
+  if (typeof error === "string") return error;
+  if (error instanceof Error) return error.message;
+  try {
+    return JSON.stringify(error) ?? String(error);
+  } catch {
+    return String(error);
+  }
+}
+
 // An answer to a call, with only what an answer can hold.
 function answerOf(message: Record<string, unknown>): Answer {
   const call = message.call as number;
@@ -288,6 +365,7 @@ export type AttachOptions = {
   origins?: string[];
   ports?: PortNames;
   onSession?: (session: { ports: Ports; flags: unknown; request: IncomingMessage }) => void | (() => void);
+  effects?: Record<string, ServerEffect>;
   heartbeat?: number;
   linger?: number;
   replay?: number;
@@ -350,6 +428,12 @@ type PageSocket = WebSocket & { missedPing?: boolean; link?: Link };
  * `fromJorn`, the flags its `init` got, and the request that opened the
  * connection. It can return a function, which is called when the session
  * ends. If it throws, the session doesn't start.
+ *
+ * `effects` is server code the program calls by name with `Effect.call` or
+ * `Effect.client`, like a database query: each gets the payload, the
+ * session's flags and the request that opened the connection, and what it
+ * gives back goes to `update`. Names it doesn't have go to the page, as
+ * before.
  */
 export function attach(
   server: Server,
@@ -361,6 +445,7 @@ export function attach(
     origins = [],
     ports,
     onSession,
+    effects = {},
     heartbeat = 30_000,
     linger = 30_000,
     replay = 256,
@@ -573,7 +658,11 @@ export function attach(
       started.send({ session: started.id });
       if (typeof join.url === "string") started.url = join.url;
       try {
-        started.program = session(program, { flags: value, url: started.url, ports, replay, log, send: (out) => started.send(out) });
+        // Server effects also get the request that opened the connection.
+        const own = Object.fromEntries(
+          Object.entries(effects).map(([name, effect]): [string, ServerEffect] => [name, (payload, context) => effect(payload, { ...context, request })]),
+        );
+        started.program = session(program, { flags: value, url: started.url, ports, replay, effects: own, log, send: (out) => started.send(out) });
         const ended = onSession?.({ ports: started.program.ports, flags: value, request });
         if (typeof ended === "function") started.ended = ended;
         started.program.connected(true);
