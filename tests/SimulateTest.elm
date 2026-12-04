@@ -256,6 +256,69 @@ suite =
                         |> problems
                         |> Expect.equal [ ( "LinkNotFollowed", "No href" ) ]
             ]
+        , describe "strict"
+            [ test "a handler gets every field it's sent, without it" <|
+                \_ ->
+                    form
+                        |> Simulate.start ""
+                        |> Simulate.event (Query.element (Query.tag "button")) "click" [ ( "detail", Encode.int 1 ) ]
+                        |> Simulate.model
+                        |> .count
+                        |> Expect.equal 1
+            , test "a handler gets only the fields it includes, as on a server" <|
+                \_ ->
+                    let
+                        simulation =
+                            form
+                                |> Simulate.start ""
+                                |> Simulate.strict
+                                |> Simulate.event (Query.element (Query.tag "button")) "click" [ ( "detail", Encode.int 1 ) ]
+                    in
+                    ( Simulate.model simulation |> .count
+                    , problems simulation |> List.map (Tuple.second >> beforeColon)
+                    )
+                        |> Expect.equal
+                            ( 0
+                            , [ "The click handler on button couldn't decode the event, which is empty because the handler includes no fields" ]
+                            )
+            , test "the helpers include what they decode, and history shows what each handler got" <|
+                \_ ->
+                    let
+                        simulation =
+                            form
+                                |> Simulate.start ""
+                                |> Simulate.strict
+                                |> Simulate.typing (Query.element (Query.id "name")) "Jo"
+                                |> Simulate.event (Query.element (Query.id "name")) "keydown" [ ( "key", Encode.string "Enter" ), ( "code", Encode.string "Enter" ) ]
+                                |> Simulate.check (Query.element (Query.id "news")) True
+                                |> Simulate.change (Query.element (Query.id "plan")) "pro"
+                                |> Simulate.submit (Query.element (Query.tag "form")) [ ( "name", "Jo" ) ]
+
+                        model =
+                            Simulate.model simulation
+                    in
+                    ( ( model.name, model.key ), ( model.subscribed, model.plan, model.fields ), Simulate.history simulation |> List.map describeEvent )
+                        |> Expect.equal
+                            ( ( "Jo", "Enter" )
+                            , ( True, "pro", [ ( "name", "Jo" ) ] )
+                            , [ "event input on #name {\"target\":{\"value\":\"J\"}}"
+                              , "event input on #name {\"target\":{\"value\":\"Jo\"}}"
+                              , "event keydown on #name {\"key\":\"Enter\"}"
+                              , "event change on #news {\"target\":{\"checked\":true}}"
+                              , "event change on #plan {\"target\":{\"value\":\"pro\"}}"
+                              , "event submit on form {\"formFields\":[[\"name\",\"Jo\"]]}"
+                              ]
+                            )
+            , test "a problem names the fields the handler got" <|
+                \_ ->
+                    form
+                        |> Simulate.start ""
+                        |> Simulate.strict
+                        |> Simulate.event (Query.element (Query.id "name")) "input" [ ( "data", Encode.string "J" ) ]
+                        |> problems
+                        |> List.map (Tuple.second >> beforeColon)
+                        |> Expect.equal [ "The input handler on #name couldn't decode the event, which has only the fields the handler includes (target.value)" ]
+            ]
         ]
 
 
@@ -271,6 +334,13 @@ problems simulation =
                     _ ->
                         Nothing
             )
+
+
+{-| A problem's message up to the decoder's own error.
+-}
+beforeColon : String -> String
+beforeColon message =
+    String.split ": " message |> List.head |> Maybe.withDefault message
 
 
 {-| Events hold queries and JSON, which can't be compared with `==`, so

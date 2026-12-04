@@ -167,6 +167,14 @@ unit("include serializes only the requested fields", () => {
   check(JSON.stringify(JSON.parse(JSON.stringify(message))) === JSON.stringify(message), "payload is plain JSON");
 });
 
+unit("an included number is what JSON makes of it", () => {
+  const { container, sent, jorn } = setup();
+  jorn.mount(el("div", { events: { measure: opts({ include: ["detail.width", "detail.height", "detail.depth"] }) } }));
+  container.firstChild.dispatchEvent(new window.CustomEvent("measure", { detail: { width: NaN, height: -Infinity, depth: 2 } }));
+  const detail = sent[0]?.event?.detail ?? {};
+  check(detail.width === null && detail.height === null && detail.depth === 2, "NaN and Infinity become null, as on a server", { detail });
+});
+
 unit("raw mode hands over the live event", () => {
   const { container, sent, jorn } = setup(true);
   jorn.mount(el("button", { events: { click: opts() } }));

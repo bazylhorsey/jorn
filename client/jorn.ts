@@ -893,6 +893,12 @@ export function connect(
  * are named differently, pass `ports: { toJorn: "...", fromJorn: "..." }`.
  * Any other ports it declares are the page's, in `ports`, as they would be
  * from `Elm.Main.init`.
+ *
+ * Handlers get the whole event object, so a decoder can read any field. On a
+ * server they get only the fields their `Event.include` names, as JSON. Pass
+ * `strict: true` to give them only those here too, for an app that also runs
+ * on a server: a decoder that reads a field it doesn't include then fails in
+ * the page, where you're working, and not later on the server.
  */
 export function start(
   program: Program,
@@ -901,7 +907,8 @@ export function start(
     flags,
     effects = {},
     ports = {},
-  }: { flags?: unknown; effects?: Record<string, ClientEffect>; ports?: { toJorn?: string; fromJorn?: string } } = {},
+    strict = false,
+  }: { flags?: unknown; effects?: Record<string, ClientEffect>; ports?: { toJorn?: string; fromJorn?: string }; strict?: boolean } = {},
 ): { ports: Ports; shutdown: () => void } {
   const { toJorn = "toJorn", fromJorn = "fromJorn" } = ports;
   const app = program.init(flags === undefined ? {} : { flags });
@@ -937,7 +944,7 @@ export function start(
   const jorn = connect(container, {
     send: (event) => tell({ event, seen }),
     decide,
-    raw: true,
+    raw: !strict,
     effects,
     answer: (answer) => running && tell(answer),
   });
@@ -1528,7 +1535,9 @@ function isPrototypeKey(key: string) {
   return key === "__proto__" || key === "constructor" || key === "prototype";
 }
 
+// What JSON makes of a value, so an event is the same here as on a server.
 function toJson(value: unknown): unknown {
+  if (typeof value === "number") return Number.isFinite(value) ? value : null;
   if (value === null || typeof value !== "object") return value;
   try {
     return JSON.parse(JSON.stringify(value));

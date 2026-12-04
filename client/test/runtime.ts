@@ -179,6 +179,33 @@ app.ports.add.send(1);
 await flushFrames();
 check(totals.length === 1 && container.childNodes.length === 0, "a stopped program ignores its ports", { totals });
 
+// Strict: handlers get only the fields they include, as on a server, so a
+// decoder that reads one it doesn't include fails here too.
+{
+  const warnings = [];
+  const warn = console.warn;
+  console.warn = (message) => warnings.push(String(message));
+  try {
+    const strict = start(program, container, { flags: 0, strict: true });
+    await flushFrames();
+    $("increment").dispatchEvent(new window.Event("click"));
+    const enter = new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
+    $("keys").dispatchEvent(enter);
+    await flushFrames();
+    check($("increment").textContent === "1", "a handler that reads nothing works as before", { got: $("increment").textContent });
+    check($("pressed").textContent === "bubbled Enter", "onKeydown includes key, so it gets it", { pressed: $("pressed").textContent });
+    check(!enter.defaultPrevented, "an advanced handler that reads key without including it gets nothing to decide with");
+    check(
+      warnings.length === 1 && warnings[0].includes('The "keydown" handler failed to decode') && warnings[0].includes("`key`"),
+      "and its event fails to decode, as it would on a server",
+      { warnings },
+    );
+    strict.shutdown();
+  } finally {
+    console.warn = warn;
+  }
+}
+
 let threw = false;
 try {
   start({ init: () => ({ ports: {} }) }, container);

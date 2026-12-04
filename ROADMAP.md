@@ -43,6 +43,7 @@ Statuses: **done** is available today. **partial** is available with a stated di
 | `preventDefault` and `stopPropagation` | done | Static, through `custom`, or decided per event with `advanced` in client mode. In server mode the answer would arrive too late, so only the static options apply. |
 | Mouse, keyboard, focus, blur, and change helpers | done | Keyboard helpers include `key`, so server components get it. |
 | Debounce and throttle | done | `Event.debounce` and `Event.throttle`. They run in the page, so dropped events never reach a server. |
+| Only the fields a handler includes, in the page too | done | On a server, handlers get only the fields in their `Event.include`. `start`'s `strict: true` and `Simulate.strict` do the same in the page and in tests, so a decoder that reads a field it doesn't include fails before the app reaches a server. |
 | Emitting custom events from a component | todo | |
 
 ## Wire protocol and routing

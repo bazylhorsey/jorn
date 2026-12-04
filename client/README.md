@@ -115,13 +115,13 @@ jorn.patch(patches); // after every update, with the output of Jorn.Patch.encode
 ## Two modes
 
 - **Server mode** (the default). Events are reduced to plain JSON holding only the fields each handler asked for with `include`, so they can go over a socket. `stream` uses this mode.
-- **Client mode**, `connect(container, { send, raw: true })`. Your Elm program runs in the same page, so `event` is the live event object and decoders can read anything on it. `start` uses this mode.
+- **Client mode**, `connect(container, { send, raw: true })`. Your Elm program runs in the same page, so `event` is the live event object and decoders can read anything on it. `start` uses this mode, unless you pass it `strict: true`. Then it uses server mode's events, so a decoder that reads a field it doesn't include fails in the page as it would on a server. Turn it on for an app that also runs on a server.
 
 ## API
 
 | | |
 |---|---|
-| `start(program, container, { flags, effects, ports })` | Run a compiled Jorn program in `container`. Returns `{ ports, shutdown() }`, where `ports` are the program's own ports. |
+| `start(program, container, { flags, effects, ports, strict })` | Run a compiled Jorn program in `container`. Returns `{ ports, shutdown() }`, where `ports` are the program's own ports. With `strict: true`, handlers get only the event fields they include, as on a server. |
 | `stream(container, url, { flags, csrfToken, effects, heartbeat })` | Show a program running on a server in `container`, over a websocket. Sends the page's address when it connects. Returns `{ close() }`. |
 | `defineServerComponent({ effects })` | Define `<jorn-server-component>`. Only the first call counts. |
 | `connect(container, { send, decide, raw, effects, answer })` | Take over `container`. Its only child is the root of your view from here on, and the first mount adopts what it holds. `effects` maps names to the functions `Effect.client` and `Effect.call` can call, and `answer` gets each call's answer for the program, as `{ call, value }`, `{ call, error }` or `{ call, missing }`. `decide`, for a program in the same page, answers handlers made with `Event.advanced` with `{ preventDefault, stopPropagation }`, before it returns. |

@@ -66,7 +66,7 @@ Effects `init` starts, like HTTP requests, are dropped with the program, so the 
 - `update`, `view`, subscriptions and Elm commands (HTTP, time, random, tasks) run on the server. [Commands on the server](#commands-on-the-server) says what that changes.
 - Focus, blur, scrolling, `Effect.event`, `Effect.client` and `Effect.call` run in the page, right after the patches they arrived with. Register their functions with `stream`'s `effects`. A call's answer comes back over the socket, and one that's ready while the connection is down waits for the page to reconnect to its session. It comes from the page, so treat it like an event: input from the user.
 - Messages that arrive close together are rendered once, at most once every 16 ms, so a burst of events costs one diff, as it does in the browser.
-- Event handlers only get the event fields they ask for with `Event.include`. The helpers in `Jorn.Event` already ask for what they decode.
+- Event handlers only get the event fields they ask for with `Event.include`. The helpers in `Jorn.Event` already ask for what they decode. In the page, a handler gets the whole event, so a decoder that reads a field it doesn't include works there and fails here. To catch that while you work, start the app in the page with `start`'s `strict: true`, and test it with `Jorn.Dev.Simulate.strict`: both give handlers only the fields they include.
 
 ## Commands on the server
 
