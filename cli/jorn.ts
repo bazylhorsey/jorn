@@ -25,13 +25,17 @@ in the folder with your app's elm.json.
   --out folder    where the site goes, replacing what's there (build)
   --elm command   the elm to compile with (the one npm installed, or elm)
   --minify        build: minify the compiled Elm and jorn.js, with terser
-                  (found like elm: npm install terser)
+                  (found like elm: npm install terser), and stylesheets
+                  built with Tailwind
   --host name     dev: the address to listen on (localhost)
   --port number   dev: the port to listen on (1234)
   --proxy path=address
                   dev: send requests under path to another server, like
                   /api=http://localhost:3000/api, websockets too. Give it
                   once for each path.
+
+A stylesheet the site has that imports tailwindcss is built with the
+Tailwind CLI (found like elm: npm install tailwindcss @tailwindcss/cli).
 
 The same settings can go in a "jorn" section of the project's package.json,
 like "jorn": { "port": 8000, "proxy": { "/api": "http://localhost:3000/api" } },

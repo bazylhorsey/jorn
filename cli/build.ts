@@ -15,6 +15,9 @@
 // hashing and writing. Everything is checked before anything is written, and
 // the site is put together in a folder next to `out`, which only replaces
 // `out` once it's whole. A build that fails leaves the last one where it was.
+//
+// A stylesheet that imports Tailwind CSS is built with the Tailwind CLI on
+// its way into the site, so it holds the classes the views use.
 
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -48,6 +51,7 @@ export type BuildOptions = {
   elm?: string;
   minify?: boolean;
   terser?: string;
+  tailwind?: string;
   cwd?: string;
   log?: Log;
 };
@@ -75,6 +79,11 @@ type Step = { to: string[] } & ({ copy: string } | { compile: string } | { text:
  * jorn.js, are minified with terser, found the same way as elm, or given as
  * `terser`. Hashes are taken after, from the files as they're served.
  *
+ * A stylesheet the site has, copied or written, that imports `tailwindcss`
+ * (or a part of it, like `tailwindcss/utilities`) is built with the Tailwind
+ * CLI, found the same way, or given as `tailwind`, and minified by it with
+ * `minify`. Tailwind reads the class names in the project's files.
+ *
  * Throws an Error that says what went wrong, for people.
  */
 export async function build({
@@ -83,12 +92,14 @@ export async function build({
   elm,
   minify = false,
   terser,
+  tailwind,
   cwd = process.cwd(),
   log = console,
 }: BuildOptions = {}): Promise<{ pages: string[]; files: string[]; warnings: string[] }> {
   cwd = resolve(cwd);
   const elmCommand = elm ?? findTool(cwd, "elm");
   const terserCommand = terser ?? findTool(cwd, "terser");
+  const tailwindCommand = tailwind ?? findTool(cwd, "tailwindcss");
   const outDir = resolve(cwd, out);
   if (!existsSync(join(cwd, "elm.json"))) {
     throw new Error(`There's no elm.json in ${cwd}. Run jorn build in the folder with your app's elm.json.`);
@@ -120,11 +131,26 @@ export async function build({
       const target = join(partial, ...step.to);
       await mkdir(dirname(target), { recursive: true });
       if ("copy" in step) {
-        await copyFile(step.copy, target);
+        if (await importsTailwind(step.copy)) {
+          log.info(`Building ${relative(cwd, step.copy)} with Tailwind to /${step.to.join("/")}${minify ? ", minified" : ""}`);
+          await tailwindBuild(tailwindCommand, cwd, step.copy, target, minify, relative(cwd, step.copy));
+        } else {
+          await copyFile(step.copy, target);
+        }
       } else if ("compile" in step) {
         log.info(`Compiling ${step.compile} to /${step.to.join("/")}${minify ? ", minified" : ""}`);
         await elmMake(elmCommand, cwd, step.compile, target);
         if (minify) await minifyScript(terserCommand, target, ["--compress", elmCompress, "--mangle"]);
+      } else if (isStylesheet(target) && TAILWIND.test(step.text)) {
+        const name = `/${step.to.join("/")}`;
+        log.info(`Building ${name} with Tailwind${minify ? ", minified" : ""}`);
+        const input = `${target}.tailwind.css`;
+        await writeFile(input, step.text);
+        try {
+          await tailwindBuild(tailwindCommand, cwd, input, target, minify, name);
+        } finally {
+          await rm(input, { force: true });
+        }
       } else {
         await writeFile(target, step.text);
         if (minify && step.module) await minifyScript(terserCommand, target, ["--module", "--compress", "--mangle"]);
@@ -347,6 +373,40 @@ function findTool(cwd: string, name: string): string {
     if (existsSync(tool)) return tool;
     if (dirname(folder) === folder) return name;
   }
+}
+
+// A stylesheet that imports Tailwind, or one of its parts.
+const TAILWIND = /@import\s+(?:url\(\s*)?["']tailwindcss(?:\/[^"']*)?["']/;
+
+function isStylesheet(path: string) {
+  return path.toLowerCase().endsWith(".css");
+}
+
+async function importsTailwind(path: string) {
+  return isStylesheet(path) && TAILWIND.test(await readFile(path, "utf8"));
+}
+
+// Build a stylesheet with the Tailwind CLI, which reads the class names in
+// the project's files. It says what went wrong only when something did.
+function tailwindBuild(tailwind: string, cwd: string, input: string, output: string, minify: boolean, name: string) {
+  return new Promise<void>((resolve, reject) => {
+    const child = spawn(tailwind, ["--input", input, "--output", output, ...(minify ? ["--minify"] : [])], {
+      cwd,
+      stdio: ["ignore", "ignore", "pipe"],
+    });
+    let said = "";
+    child.stderr.setEncoding("utf8").on("data", (chunk: string) => (said += chunk));
+    child.on("error", (error: NodeJS.ErrnoException) =>
+      reject(
+        new Error(
+          error.code === "ENOENT"
+            ? `${name} imports Tailwind, so jorn build needs its CLI, and there's no ${tailwind}. Install it with npm install --save-dev tailwindcss @tailwindcss/cli.`
+            : `Couldn't run ${tailwind}: ${error.message}`,
+        ),
+      ),
+    );
+    child.on("close", (code) => (code === 0 ? resolve() : reject(new Error(`Tailwind couldn't build ${name}:\n${said.trim()}`))));
+  });
 }
 
 // Minify a script in place with terser, showing its errors.
