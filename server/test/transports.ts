@@ -71,17 +71,20 @@ const closers = {
 
 // A TCP proxy between the pages and the server. `silence` stops bytes in
 // one or both directions without closing anything, `cut` kills every
-// connection, and `refuse` turns new ones away.
+// connection, `refuse` turns new ones away, and `hold` lets new ones in but
+// passes nothing through them, like a connection the network dropped
+// without a word.
 function proxy() {
   const pairs = new Set<{ page: net.Socket; upstream: net.Socket; up: boolean; down: boolean }>();
   let refusing = false;
+  let holding = false;
   const relay = net.createServer((page) => {
     if (refusing) {
       page.destroy();
       return;
     }
     const upstream = net.connect(port, "127.0.0.1");
-    const pair = { page, upstream, up: true, down: true };
+    const pair = { page, upstream, up: !holding, down: !holding };
     pairs.add(pair);
     page.on("data", (data) => pair.up && upstream.write(data));
     upstream.on("data", (data) => pair.down && page.write(data));
@@ -115,6 +118,9 @@ function proxy() {
     set refusing(value) {
       refusing = value;
     },
+    set holding(value) {
+      holding = value;
+    },
     close: () => new Promise((resolve) => relay.close(resolve)),
   };
 }
@@ -137,9 +143,10 @@ function page(path: string, { transport = "sse", flags = 3, heartbeat = 100, csr
 const at = (path, query) => `${origin}${path}?${new URLSearchParams(query)}`;
 const join = (path, transport, body: unknown = { join: { protocol: 2, flags: 1 } }, headers = {}) =>
   fetch(at(path, { jorn: "join", transport }), { method: "POST", body: JSON.stringify(body), headers });
-const send = (path, link, messages) => fetch(at(path, { jorn: "send", link }), { method: "POST", body: JSON.stringify(messages) });
-const poll = async (path, link) => {
-  const response = await fetch(at(path, { jorn: "poll", link }));
+const send = (path, link, messages, n?: number) =>
+  fetch(at(path, { jorn: "send", link, ...(n === undefined ? {} : { n: String(n) }) }), { method: "POST", body: JSON.stringify(messages) });
+const poll = async (path, link, got?: number) => {
+  const response = await fetch(at(path, { jorn: "poll", link, ...(got === undefined ? {} : { got: String(got) }) }));
   return { status: response.status, body: await response.json() };
 };
 
@@ -251,6 +258,22 @@ for (const transport of ["sse", "polling"]) {
     await until(() => app.sessions === 0, `${transport}: which ends when the page closes`);
     p.window.close();
     // Connections that were silenced may still be open, waiting to be reused.
+    network.cut();
+  }
+
+  {
+    // A connection that never opens is given up after two heartbeats, and
+    // the page tries again.
+    network.holding = true;
+    const p = page("/app", { transport });
+    await wait(450);
+    check(p.$("increment") === null && p.status() !== "open", `${transport}: a connection that passes nothing doesn't open`, { status: p.status() });
+    network.holding = false;
+    await until(() => p.$("increment")?.textContent === "3", `${transport}: the page gives it up and connects again`);
+    check(app.sessions === 1, `${transport}: in one session`, { sessions: app.sessions });
+    p.app.close();
+    await until(() => app.sessions === 0, `${transport}: which ends when the page closes`);
+    p.window.close();
     network.cut();
   }
 
@@ -368,6 +391,55 @@ for (const transport of ["sse", "polling"]) {
   check(ended.status === 200 && ended.body[0]?.closed?.code === 1006, "the poll that was waiting hears the link is gone", ended);
   check((await poll("/app", link)).status === 410, "and so does the next one");
   await until(() => app.sessions === 0, "and the session ends, straight away");
+}
+
+{
+  // An HTTP client can send a request again when its connection dies before
+  // the answer comes. A send the server took already is dropped, and a poll
+  // that missed an answer closes the link, so the page comes back for it.
+  const { link } = await (await join("/app", "polling")).json();
+  const brought = [];
+  let got = 0;
+  for (let polls = 0; polls < 5 && !brought.some((message) => "mount" in message); polls++) {
+    const next = await poll("/app", link, got);
+    if (next.body.length > 0) got++;
+    brought.push(...next.body);
+  }
+  const session = brought.find((message) => "session" in message)?.session;
+  const mount = brought.find((message) => "mount" in message);
+  const pathTo = (node, id, path = []) => {
+    if (node?.attrs?.id === id) return path;
+    for (const [index, child] of (node?.children ?? []).entries()) {
+      const found = pathTo(child, id, [...path, index]);
+      if (found) return found;
+    }
+    return null;
+  };
+  const click = [{ event: { path: pathTo(mount?.mount, "increment"), name: "click", event: {} }, seen: mount?.seq }];
+  const once = await send("/app", link, click, 1);
+  const twice = await send("/app", link, click, 1);
+  check(once.status === 204 && twice.status === 204, "a send that comes twice is answered both times", { once: once.status, twice: twice.status });
+  await wait(50);
+  const patched = await poll("/app", link, got);
+  got++;
+  const text = JSON.stringify(patched.body);
+  check(text.includes('"2"') && !text.includes('"3"'), "but its events run once", { patched: patched.body });
+
+  await send("/app", link, [{ ping: true }], 2);
+  const pong = await poll("/app", link, got);
+  check(pong.body.some((message) => message.pong === true), "a poll brings news", pong);
+  // That answer never reached the page, whose client asks again.
+  const again = await poll("/app", link, got);
+  check(again.status === 200 && again.body[0]?.closed?.code === 1006, "a poll that says it missed an answer closes the link", again);
+  check((await poll("/app", link, got + 1)).status === 410, "which is gone from then on");
+  check(app.sessions === 1, "and its session waits for the page", { sessions: app.sessions });
+  const back = await join("/app", "polling", { join: { protocol: 2, session, seen: mount?.seq } });
+  const { link: relink } = await back.json();
+  const resumed = await poll("/app", relink, 0);
+  check(resumed.body[0]?.session === session, "the page comes back to the same session", resumed);
+  check(JSON.stringify(resumed.body).includes('"2"'), "and gets what it missed", resumed);
+  await send("/app", relink, [{ bye: true }], 1);
+  await until(() => app.sessions === 0, "and it ends when the page leaves");
 }
 
 {

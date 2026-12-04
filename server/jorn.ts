@@ -946,6 +946,11 @@ export function attach(
     queued = 0; // The length of what's in the queue.
     events: ServerResponse | null = null;
     waiting: ServerResponse | null = null; // A poll, held until there's something to send.
+    // An HTTP client can send a request again when its connection dies before
+    // the answer comes, so the page numbers its sends, and counts the poll
+    // answers that held messages.
+    received = 0; // The number of the last send taken.
+    answered = 0; // Poll answers sent with messages in them.
     held: ReturnType<typeof setTimeout> | undefined = undefined;
     gone: ReturnType<typeof setTimeout> | undefined = undefined;
     readonly kind: "sse" | "polling";
@@ -991,6 +996,7 @@ export function attach(
       this.waiting = null;
       clearTimeout(this.held);
       answer(response, 200, `[${this.queue.splice(0).join(",")}]`);
+      this.answered++;
       this.queued = 0;
       if (this.closed) this.forget();
       else this.expect();
@@ -1025,9 +1031,16 @@ export function attach(
       });
     }
 
-    poll(response: ServerResponse) {
+    poll(response: ServerResponse, got: number | null) {
       if (this.kind !== "polling") return answer(response, 409, { error: "Not polling" });
       if (this.closed && this.queue.length === 0) return answer(response, 410, { gone: true });
+      // The page didn't get an answer that held messages. It comes back, and
+      // the session sends it what it missed.
+      if (got !== null && got !== this.answered) {
+        answer(response, 200, [{ closed: { code: 1006, reason: "" } }]);
+        this.drop("an answer to a poll went missing");
+        return;
+      }
       clearTimeout(this.gone);
       if (this.waiting) answer(this.waiting, 200, "[]"); // One poll at a time: the older one gives way.
       clearTimeout(this.held);
@@ -1142,8 +1155,14 @@ export function attach(
     }
     if (!link) return answer(response, 410, { gone: true });
     if (kind === "events" && request.method === "GET") return link.stream(response);
-    if (kind === "poll" && request.method === "GET") return link.poll(response);
+    if (kind === "poll" && request.method === "GET") return link.poll(response, counted(url, "got"));
     if (kind === "send" && request.method === "POST") {
+      // One it already took, sent again.
+      const number = counted(url, "n");
+      if (number !== null) {
+        if (number <= link.received) return answer(response, 204, null);
+        link.received = number;
+      }
       const body = await readBody(request, maxPayload);
       if (body === null) {
         refuse(link, 1009, "Message too big");
@@ -1199,6 +1218,13 @@ export function attach(
       return new Promise((resolve) => sockets.close(() => resolve()));
     },
   };
+}
+
+// A count the page put in a request's address, or null without one.
+function counted(url: URL, name: string): number | null {
+  const value = url.searchParams.get(name);
+  const number = value === null ? Number.NaN : Number(value);
+  return Number.isSafeInteger(number) && number >= 0 ? number : null;
 }
 
 // The HTTP status for a join that's turned away, by its websocket close code.

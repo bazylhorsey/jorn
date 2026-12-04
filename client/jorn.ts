@@ -1625,6 +1625,7 @@ function streaming(
   let lost = false;
   let attempt = 0;
   let retry: ReturnType<typeof setTimeout> | undefined;
+  let connecting: ReturnType<typeof setTimeout> | undefined;
   let pulse: ReturnType<typeof setInterval> | undefined;
   let heard = true;
   let pinged = false;
@@ -1694,6 +1695,7 @@ function streaming(
     const on: LinkEvents = {
       open() {
         if (!running || current !== socket) return;
+        clearTimeout(connecting);
         status("open");
         attempt = 0;
         heard = true;
@@ -1731,6 +1733,11 @@ function streaming(
     };
     const current = (socket =
       transport === "websocket" ? overWebsocket(Socket, address, hello, on) : overHttp(fetch, address, transport, hello, on));
+    // A connection that doesn't open, like a kept-alive one that the network
+    // dropped without a word, is given up after two heartbeats, as a quiet
+    // open one is.
+    clearTimeout(connecting);
+    connecting = setTimeout(() => drop(current, "the server didn't answer"), 2 * heartbeat);
   }
 
   function receive(message: ToPage) {
@@ -1753,6 +1760,13 @@ function streaming(
     }
     if ("seq" in message && Number.isInteger(message.seq)) {
       if (message.seq <= seen) return;
+      // The numbers count up by one, so a patch past the next one means a
+      // message went missing on the way. The page comes back for it, as after
+      // a drop. A whole view needs nothing from before it.
+      if (message.seq > seen + 1 && !("mount" in message) && !lost && socket) {
+        drop(socket, "a message went missing");
+        return;
+      }
       seen = message.seq;
     }
     if ("mount" in message) lost = false;
@@ -1784,6 +1798,7 @@ function streaming(
     socket = null;
     joined = false;
     clearInterval(pulse);
+    clearTimeout(connecting);
     dead.close();
     const delay = Math.min(5000, 100 * 2 ** attempt) * (0.5 + Math.random() / 2);
     attempt++;
@@ -1797,6 +1812,7 @@ function streaming(
     routes.follow(false);
     clearInterval(pulse);
     clearTimeout(retry);
+    clearTimeout(connecting);
     status(state);
   }
 
@@ -1882,12 +1898,19 @@ function overHttp(fetch: typeof globalThis.fetch, address: URL, transport: "sse"
   let sending = false;
   const outbox: string[] = [];
   const stop = new AbortController();
+  const giveUp = new AbortController(); // For the join, which only a drop gives up.
+  // An HTTP client can send a request again when its connection dies before
+  // the answer comes. Numbered sends let the server take each once, and a
+  // count of the poll answers that held messages tells it if one went missing.
+  let sends = 0;
+  let answers = 0;
 
-  function request(kind: string, init: RequestInit) {
+  function request(kind: string, init: RequestInit, counts: Record<string, number> = {}) {
     const url = new URL(base);
     url.searchParams.set("jorn", kind);
     if (link) url.searchParams.set("link", link);
     else url.searchParams.set("transport", transport);
+    for (const [name, count] of Object.entries(counts)) url.searchParams.set(name, String(count));
     // A page on another site that the server lets in sends its cookies, as
     // it would with a websocket.
     return fetch(url.href, { credentials: "include", cache: "no-store", ...init });
@@ -1901,7 +1924,7 @@ function overHttp(fetch: typeof globalThis.fetch, address: URL, transport: "sse"
   }
 
   function goodbye() {
-    return request("send", { method: "POST", body: JSON.stringify([{ bye: true }] satisfies FromPage[]), keepalive: true }).catch(() => {});
+    return request("send", { method: "POST", body: JSON.stringify([{ bye: true }] satisfies FromPage[]), keepalive: true }, { n: ++sends }).catch(() => {});
   }
 
   // A message for the page, or the server's word that this link is closed.
@@ -1913,9 +1936,9 @@ function overHttp(fetch: typeof globalThis.fetch, address: URL, transport: "sse"
   }
 
   async function run() {
-    // Not aborted by close, so that a page that leaves while it joins can
-    // still say goodbye.
-    const joining = await request("join", { method: "POST", body: hello });
+    // A page that leaves while it joins still says goodbye once it has its
+    // link, so only a drop gives the join up.
+    const joining = await request("join", { method: "POST", body: hello, signal: giveUp.signal });
     const answer = await joining.json().catch(() => null);
     if (!joining.ok || typeof answer?.link !== "string") {
       receive(answer?.closed ? answer : { closed: { code: 1006, reason: `the server answered ${joining.status}` } });
@@ -1959,10 +1982,12 @@ function overHttp(fetch: typeof globalThis.fetch, address: URL, transport: "sse"
   }
 
   async function poll() {
-    const response = await request("poll", { signal: stop.signal });
+    const response = await request("poll", { signal: stop.signal }, { got: answers });
     if (!response.ok) return end(1006, `the server answered ${response.status}`);
     const messages = await response.json();
-    if (Array.isArray(messages)) for (const message of messages) receive(message);
+    if (!Array.isArray(messages)) return;
+    if (messages.length > 0) answers++;
+    for (const message of messages) receive(message);
   }
 
   async function flush() {
@@ -1973,7 +1998,7 @@ function overHttp(fetch: typeof globalThis.fetch, address: URL, transport: "sse"
     let count = 1;
     for (let size = outbox[0].length; count < outbox.length && size + outbox[count].length <= 16_384; count++) size += outbox[count].length;
     const body = `[${outbox.splice(0, count).join(",")}]`;
-    const response = await request("send", { method: "POST", body, signal: stop.signal }).catch(() => null);
+    const response = await request("send", { method: "POST", body, signal: stop.signal }, { n: ++sends }).catch(() => null);
     // Gone: the server is done with this link, and its event stream or poll
     // says why.
     if (response?.status === 410) return;
@@ -1997,6 +2022,7 @@ function overHttp(fetch: typeof globalThis.fetch, address: URL, transport: "sse"
       if (closed) return;
       closed = true;
       leaving = code === 1000;
+      if (!leaving) giveUp.abort();
       // The goodbye goes first. A server that saw the event stream or poll
       // end before it would wait for the page to come back.
       if (link && leaving) goodbye().finally(() => stop.abort());

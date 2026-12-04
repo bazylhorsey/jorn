@@ -73,11 +73,13 @@ app.close(); // disconnect and empty the container
 
 A relative address is resolved against the page, and `http` becomes `ws`. `csrfToken` goes to the server's `authorize` check.
 
-If the connection drops, the page reconnects, backing off up to five seconds between tries, and picks up its session where it left off: the server sends what it missed, or the whole view if that's too much. If a patch doesn't fit the page, because something else changed the DOM, the page asks for the whole view, and if that doesn't fit either, it waits for the next one rather than asking again, until it reconnects. Clicks and other events during a disconnect are lost, but anything typed stays in its field. If the page has to start a new session, for example because the server restarted, it sends its flags again. Pass `flags` as a function to send what's current rather than what was there when the page loaded. Style the waiting state with the container's `data-jorn-connection` attribute, which is `connecting`, `open`, `reconnecting` or `closed`:
+If the connection drops, or doesn't open within two heartbeats, the page reconnects, backing off up to five seconds between tries, and picks up its session where it left off: the server sends what it missed, or the whole view if that's too much. A message that goes missing on the way brings the page back the same way. If a patch doesn't fit the page, because something else changed the DOM, the page asks for the whole view, and if that doesn't fit either, it waits for the next one rather than asking again, until it reconnects. Clicks and other events during a disconnect are lost, but anything typed stays in its field. If the page has to start a new session, for example because the server restarted, it sends its flags again. Pass `flags` as a function to send what's current rather than what was there when the page loaded. Style the waiting state with the container's `data-jorn-connection` attribute, which is `connecting`, `open`, `reconnecting` or `closed`:
 
 ```css
 [data-jorn-connection="reconnecting"] { opacity: 0.5; pointer-events: none; }
-``` The page only applies patches and sends events back: `update`, `view` and commands run on the server, and focus, scrolling and `Effect.client` run here.
+```
+
+The page only applies patches and sends events back: `update`, `view` and commands run on the server, and focus, scrolling and `Effect.client` run here.
 
 ## Server components as elements
 

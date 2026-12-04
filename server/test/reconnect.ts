@@ -9,7 +9,7 @@ import { JSDOM } from "jsdom";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import net, { type AddressInfo } from "node:net";
-import { WebSocket } from "ws";
+import { WebSocket, WebSocketServer } from "ws";
 import { stream } from "../../client/jorn.ts";
 import { attach } from "../jorn.ts";
 import { wire } from "./wire.ts";
@@ -57,17 +57,20 @@ const closing = attach(server, { ...common, path: "/closing" });
 
 // A TCP proxy between the pages and the server. `silence` stops bytes in
 // one or both directions without closing anything, `cut` kills every
-// connection, and `refuse` turns new ones away.
+// connection, `refuse` turns new ones away, and `hold` lets new ones in but
+// passes nothing through them, like a connection the network dropped
+// without a word.
 function proxy() {
   const pairs = new Set<{ page: net.Socket; upstream: net.Socket; up: boolean; down: boolean }>();
   let refusing = false;
+  let holding = false;
   const relay = net.createServer((page) => {
     if (refusing) {
       page.destroy();
       return;
     }
     const upstream = net.connect(port, "127.0.0.1");
-    const pair = { page, upstream, up: true, down: true };
+    const pair = { page, upstream, up: !holding, down: !holding };
     pairs.add(pair);
     page.on("data", (data) => pair.up && upstream.write(data));
     upstream.on("data", (data) => pair.down && page.write(data));
@@ -100,6 +103,9 @@ function proxy() {
     },
     set refusing(value) {
       refusing = value;
+    },
+    set holding(value) {
+      holding = value;
     },
     close: () => new Promise((resolve) => relay.close(resolve)),
   };
@@ -316,6 +322,61 @@ function deferred() {
   );
   check(back.frames[0]?.session === session, "the same session", { frames: back.frames.slice(0, 2) });
   back.close();
+}
+
+// ---- A connection that never opens is given up -----------------------------------
+
+{
+  network.holding = true;
+  const p = page("/app");
+  await wait(450);
+  check(p.$("increment") === null && p.status() !== "open", "a connection that passes nothing doesn't open", { status: p.status() });
+  network.holding = false;
+  await until(() => p.$("increment")?.textContent === "3", "the page gives it up after two heartbeats and connects again");
+  check(app.sessions === 1, "in one session", { sessions: app.sessions });
+  p.app.close();
+  await until(() => app.sessions === 0, "which ends when the page closes");
+  p.window.close();
+  network.cut();
+}
+
+// ---- A page that misses a message comes back for it --------------------------------
+
+{
+  // A server that skips a number, as when a message goes missing on the way.
+  const fake = createServer();
+  const sockets = new WebSocketServer({ server: fake });
+  const joins = [];
+  sockets.on("connection", (socket) => {
+    socket.on("message", (data) => {
+      const message = JSON.parse(data.toString());
+      if (!message.join) return;
+      joins.push(message.join);
+      socket.send(JSON.stringify({ session: "kept" }));
+      if (joins.length === 1) {
+        socket.send(JSON.stringify({ seq: 1, mount: { tag: "p", attrs: { id: "said" }, children: [{ text: "one" }] } }));
+        socket.send(JSON.stringify({ seq: 3, patches: [{ op: "set-text", path: [0], text: "three" }], instructions: [] }));
+      } else {
+        socket.send(JSON.stringify({ seq: 2, patches: [{ op: "set-text", path: [0], text: "two" }], instructions: [] }));
+      }
+    });
+  });
+  await new Promise<void>((resolve) => fake.listen(0, "127.0.0.1", resolve));
+  const { window } = new JSDOM("<!doctype html><html><body><div id=app></div></body></html>", {
+    url: `http://127.0.0.1:${(fake.address() as AddressInfo).port}/`,
+  });
+  const warn = console.warn;
+  console.warn = () => {};
+  const gapped = stream(window.document.getElementById("app"), "/", { heartbeat: 100 });
+  await until(() => joins.length === 2, "a page that gets a message past the next one comes back");
+  console.warn = warn;
+  check(joins[1]?.session === "kept" && joins[1]?.seen === 1, "for what came after the last one it applied", { join: joins[1] });
+  await until(() => window.document.getElementById("said")?.textContent === "two", "and applies it");
+  gapped.close();
+  window.close();
+  sockets.close();
+  fake.closeAllConnections();
+  await new Promise((resolve) => fake.close(resolve));
 }
 
 // ---- A page that loses track asks for the whole view -------------------------------
