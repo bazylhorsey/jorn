@@ -25,6 +25,7 @@ import { connect } from "../jorn.ts";
 const CASES = Number(process.argv[2] ?? 2000);
 const SEED = Number(process.argv[3] ?? 42);
 const XHTML = "http://www.w3.org/1999/xhtml";
+const SVG = "http://www.w3.org/2000/svg";
 
 const { window } = new JSDOM("<!doctype html><html><body></body></html>");
 const { document } = window;
@@ -385,6 +386,77 @@ unit("names that lead to a prototype are ignored", () => {
   div.dispatchEvent(new window.MouseEvent("click", { bubbles: true }));
   check(JSON.stringify(sent.map((e) => Object.keys(e.event))) === '[["type"]]', "event fields through a prototype are dropped", { sent });
   check(!("NONE" in {}) && !("polluted" in {}), "Object.prototype is untouched");
+});
+
+unit("attributes and properties that run JavaScript are left out", () => {
+  const { container, jorn } = setup();
+  jorn.mount(
+    el("div", {}, [
+      el("a", { attrs: { href: " JavaScript:alert(1)", onclick: "alert(2)", title: "javascript: a primer" } }),
+      el("iframe", { attrs: { src: "data:text/html,<script>alert(3)</script>" } }),
+      el("button", { attrs: { formaction: "java\tscript:alert(4)", OnMouseOver: "alert(5)" } }),
+      el("p", { props: { innerHTML: "<img src=x onerror=alert(6)>", outerHTML: "<b>x</b>", onclick: "alert(7)" } }),
+      el("a", { props: { href: "\u0001javascript:alert(8)" } }),
+      el("a", { attrs: { href: "/javascript:notes" } }),
+      el("svg", { namespace: SVG }, [
+        el("set", { namespace: SVG, attrs: { attributeName: "href", to: "javascript:alert(9)" } }),
+        el("animate", { namespace: SVG, attrs: { attributeName: "href", values: "/home; javascript:alert(10)" } }),
+        el("set", { namespace: SVG, attrs: { attributeName: "onclick", to: "alert(11)" } }),
+        el("animate", { namespace: SVG, attrs: { attributeName: "href", values: "/home;/about" } }),
+      ]),
+    ]),
+  );
+  const [a, iframe, button, p, byProperty, fine, svg] = container.firstChild.children;
+  check(a.getAttribute("href") === "" && !a.hasAttribute("onclick") && a.getAttribute("title") === "javascript: a primer", "a javascript: href is emptied and onclick dropped", { html: a.outerHTML });
+  check(iframe.getAttribute("src") === "", "a data:text/html src is emptied", { html: iframe.outerHTML });
+  check(button.getAttribute("formaction") === "" && button.attributes.length === 1, "whatever the case and spacing", { html: button.outerHTML });
+  check(p.innerHTML === "" && p.parentNode === container.firstChild, "innerHTML and outerHTML are dropped", { html: p.outerHTML });
+  check(p.onclick === null, "an on... property is set, and a string is no handler");
+  check(byProperty.getAttribute("href") === "", "a URL property is emptied too", { html: byProperty.outerHTML });
+  check(fine.getAttribute("href") === "/javascript:notes", "other URLs stay");
+  const [set, animate, handler, animateFine] = svg.children;
+  check(set.getAttribute("to") === "" && animate.getAttribute("values") === "" && handler.getAttribute("attributeName") === "", "SVG animations can't set them", { html: svg.outerHTML });
+  check(animateFine.getAttribute("values") === "/home;/about", "but animate other values", { html: animateFine.outerHTML });
+  jorn.patch([
+    { op: "set-attr", path: [0], name: "onfocus", value: "alert(12)" },
+    { op: "set-attr", path: [0], name: "href", value: "javascript:alert(13)" },
+    { op: "set-prop", path: [3], name: "innerHTML", value: "<b>bold</b>" },
+    { op: "remove-prop", path: [3], name: "outerHTML" },
+  ]);
+  check(!a.hasAttribute("onfocus") && a.getAttribute("href") === "" && p.innerHTML === "" && p.parentNode === container.firstChild, "patches can't set them either", { html: container.innerHTML });
+});
+
+unit("adopting HTML drops them too", () => {
+  const { container, jorn } = setup();
+  container.innerHTML = '<a href="javascript:alert(1)" onclick="alert(2)">x</a>';
+  const a = container.firstChild;
+  jorn.mount(el("a", { attrs: { href: "javascript:alert(1)", onclick: "alert(2)" } }, [text("x")]));
+  check(container.firstChild === a && a.getAttribute("href") === "" && !a.hasAttribute("onclick"), "the link is kept, without them", { html: container.innerHTML });
+});
+
+unit("scripts a view adds never run", () => {
+  const { window: page } = new JSDOM("<!doctype html><html><body><div id=app></div></body></html>", { runScripts: "dangerously" });
+  const container = page.document.getElementById("app");
+  const jorn = connect(container, { send: () => {} });
+  jorn.mount(
+    el("div", {}, [
+      el("script", {}, [text("window.ran = (window.ran || []).concat('mount')")]),
+      el("svg", { namespace: SVG }, [el("script", { namespace: SVG }, [text("window.ran = (window.ran || []).concat('svg')")])]),
+    ]),
+  );
+  jorn.patch([
+    { op: "append", path: [], nodes: [el("script", {}, [text("window.ran = (window.ran || []).concat('append')")])] },
+    { op: "insert", path: [], index: 0, node: el("SCRIPT", {}, [text("window.ran = (window.ran || []).concat('insert')")]) },
+    { op: "set-text", path: [1, 0], text: "window.ran = (window.ran || []).concat('text')" },
+    { op: "append", path: [1], nodes: [text("window.ran = (window.ran || []).concat('more')")] },
+  ]);
+  check(page.ran === undefined, "no script ran", { ran: page.ran });
+  check(container.querySelectorAll("script").length === 4, "but they're in the page, as the view says", { html: container.innerHTML });
+  const control = page.document.createElement("script");
+  control.textContent = "window.control = true";
+  page.document.body.appendChild(control);
+  check(page.control === true, "while a script added the usual way does run in this page");
+  page.close();
 });
 
 const rawEl = (tag, options, html) => {

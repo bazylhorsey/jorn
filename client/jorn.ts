@@ -194,6 +194,7 @@ const LIVE: Record<string, Set<string>> = {
 };
 
 const XHTML = "http://www.w3.org/1999/xhtml";
+const SVG = "http://www.w3.org/2000/svg";
 
 // The version of the server mode messages in PROTOCOL.md.
 const PROTOCOL = 1;
@@ -256,8 +257,8 @@ export function connect(
   function create(node: Node): Text | Element {
     if ("text" in node) return doc.createTextNode(node.text);
 
-    const el = node.namespace ? doc.createElementNS(node.namespace, node.tag) : doc.createElement(node.tag);
-    for (const [name, value] of Object.entries(node.attrs)) el.setAttribute(name, value);
+    const el = isScript(node) ? inertScript(node.namespace) : node.namespace ? doc.createElementNS(node.namespace, node.tag) : doc.createElement(node.tag);
+    for (const [name, value] of Object.entries(node.attrs)) if (!runsScript(name)) el.setAttribute(name, safeAttribute(name, value));
     // Children before live state and properties, so a <select> has its
     // options by the time its value is set.
     if (typeof node.html === "string") {
@@ -270,6 +271,18 @@ export function connect(
     for (const [name, value] of Object.entries(node.props)) setProperty(el, name, value);
     for (const [name, options] of Object.entries(node.events)) setEvent(el, name, options);
     return el;
+  }
+
+  // A script the page makes from a view never runs, wherever its view came
+  // from. One made by parsing HTML into an element outside the document is
+  // marked as already started, so adding it to the page, giving it a `src`
+  // or changing its text doesn't run it either.
+  function inertScript(namespace: string) {
+    const holder = doc.createElement("div");
+    holder.innerHTML = namespace === SVG ? "<svg><script></script></svg>" : "<script></script>";
+    const script = holder.getElementsByTagName("script")[0];
+    script.remove();
+    return script;
   }
 
   // `value`, `checked` and `selected` are sent as attributes so they show up
@@ -318,7 +331,8 @@ export function connect(
   }
 
   function setProperty(el: Element, name: string, value: unknown) {
-    if (isPrototypeKey(name)) return;
+    if (isPrototypeKey(name) || setsHtml(name)) return;
+    value = safeProperty(name, value);
     let names = assigned.get(el);
     if (!names) assigned.set(el, (names = new Set()));
     names.add(name);
@@ -329,7 +343,7 @@ export function connect(
   // A removed property goes back to what a fresh element would have, unless
   // an attribute of the same name now says otherwise.
   function resetProperty(el: Element, name: string) {
-    if (isPrototypeKey(name)) return;
+    if (isPrototypeKey(name) || setsHtml(name)) return;
     assigned.get(el)?.delete(name);
     const fresh = el.localName.includes("-") ? null : defaultsFor(el);
     if (fresh && name in fresh) {
@@ -409,14 +423,16 @@ export function connect(
 
     // Attributes. HTML elements' attribute names are case-insensitive.
     const html = namespace === XHTML;
-    const wanted = new Set(Object.keys(node.attrs).map((name) => (html ? name.toLowerCase() : name)));
+    const attrs = Object.entries(node.attrs).filter(([name]) => !runsScript(name));
+    const wanted = new Set(attrs.map(([name]) => (html ? name.toLowerCase() : name)));
     const live = new Set<string>();
     for (const { name } of [...dom.attributes]) {
       if (wanted.has(html ? name.toLowerCase() : name)) continue;
       dom.removeAttribute(name);
       live.add(name);
     }
-    for (const [name, value] of Object.entries(node.attrs)) {
+    for (const [name, given] of attrs) {
+      const value = safeAttribute(name, given);
       if (attributeIs(dom, name, value)) continue;
       dom.setAttribute(name, value);
       live.add(name);
@@ -676,7 +692,8 @@ export function connect(
       }
       case "set-attr": {
         const el = elementAt(patch.path);
-        el.setAttribute(patch.name, patch.value);
+        if (runsScript(patch.name)) break;
+        el.setAttribute(patch.name, safeAttribute(patch.name, patch.value));
         syncLive(el, patch.name);
         break;
       }
@@ -1346,6 +1363,60 @@ function isTextOrElement(node: ChildNode) {
 
 function isBlank(node: ChildNode) {
   return isTextNode(node) && !/[^ \t\n\f\r]/.test(node.data);
+}
+
+// Nothing a view sets runs JavaScript, whoever built it: the program leaves
+// these out too (Jorn.Internal.Vdom), and this follows the same rules.
+// Attributes named `on...` hold script, and so will any handler a browser adds
+// later. Properties named `on...` are fine, since JSON can't be a function.
+function runsScript(name: string) {
+  return name.slice(0, 2).toLowerCase() === "on";
+}
+
+// These put HTML on the page unchecked, which only a raw element does.
+function setsHtml(name: string) {
+  return name === "innerHTML" || name === "outerHTML";
+}
+
+// Attributes that take a URL the browser can follow or load, and the SVG
+// animation attributes `from`, `to` and `by`, which can set one.
+const URL_NAMES = new Set([
+  "action", "background", "by", "cite", "codebase", "data", "dynsrc", "formaction", "from", "href",
+  "icon", "longdesc", "lowsrc", "manifest", "ping", "poster", "src", "to", "xlink:href",
+]);
+
+// A `javascript:` or `data:text/html` URL runs script where it's followed.
+// Browsers ignore control characters and case in a URL's scheme, so this does
+// too, and spaces with them. 15 characters are enough to tell.
+function isScriptUrl(url: string) {
+  let scheme = "";
+  for (let i = 0; i < url.length && scheme.length < 15; i++) if (url.charCodeAt(i) > 0x20) scheme += url[i];
+  scheme = scheme.toLowerCase();
+  return scheme.startsWith("javascript:") || scheme.startsWith("data:text/html");
+}
+
+// A value that would run script becomes "". An SVG animation's `values` is a
+// list separated by semicolons, any of which it can set, and its
+// `attributeName` mustn't animate a handler.
+function safeAttribute(name: string, value: string) {
+  const lower = name.toLowerCase();
+  const runs =
+    lower === "values" ? value.split(";").some(isScriptUrl)
+    : lower === "attributename" ? runsScript(value.trim())
+    : URL_NAMES.has(lower) && isScriptUrl(value);
+  return runs ? "" : value;
+}
+
+// Elements have properties for the URL attributes, like an `a`'s `href`.
+function safeProperty(name: string, value: unknown) {
+  return typeof value === "string" && URL_NAMES.has(name.toLowerCase()) && isScriptUrl(value) ? "" : value;
+}
+
+// An HTML `script`, whatever the case of its tag when it's made the way
+// `createElement` makes it, or an SVG one.
+function isScript(node: NodeElement) {
+  if (!node.namespace) return node.tag.toLowerCase() === "script";
+  return (node.namespace === XHTML || node.namespace === SVG) && node.tag === "script";
 }
 
 // Property names and event fields come off the wire. These would lead to an

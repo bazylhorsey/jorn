@@ -46,6 +46,13 @@ Attributes are strings and show up in server-rendered HTML. Properties are
 JSON values set directly on the DOM object, which is what you want for live
 state like an input's `value`.
 
+None of them runs JavaScript, as with elm/html, so a URL or a name that comes
+from outside, like a link a user posted, is safe to use. Attributes named
+`on...` are left out, since they hold script: handlers come from
+`Jorn.Event`. A `javascript:` URL, or a `data:text/html` one, becomes `""`
+wherever the browser would follow or load it. To put HTML in an element, use
+`Element.unsafeRawHtml`.
+
 
 # Types
 
@@ -196,6 +203,14 @@ type alias Attribute msg =
 {-| Any HTML attribute. Within one element the last attribute with a name
 wins, except `class` and `style`, which accumulate: several `class` attributes
 are joined with spaces and several `style` attributes with semicolons.
+
+An attribute whose name starts with `on`, in any case, is left out, since the
+browser would run its value as JavaScript. So is any value that would run
+script: a `javascript:` or `data:text/html` URL becomes `""` in an attribute
+that takes a URL, like `href`, `src`, `action` or `formaction`, and in an SVG
+animation's `from`, `to`, `by` and `values`, and so does an SVG animation's
+`attributeName` when it names an `on...` attribute.
+
 -}
 attribute : String -> String -> Attribute msg
 attribute =
@@ -203,6 +218,13 @@ attribute =
 
 
 {-| Any DOM property, as JSON. Useful for custom elements that take objects.
+
+`innerHTML` and `outerHTML` are left out, since they put HTML on the page
+unchecked; `Element.unsafeRawHtml` is the way to do that. A property that
+takes a URL, like an `a`'s `href`, follows the same rule as the attribute: a
+`javascript:` or `data:text/html` URL becomes `""`. A property named `on...`
+is set, since JSON can't be a function, so it never runs.
+
 -}
 property : String -> Value -> Attribute msg
 property =
