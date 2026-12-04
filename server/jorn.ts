@@ -2,8 +2,9 @@
 //
 // Runs a compiled Jorn program (Jorn.simple, Jorn.application or
 // Jorn.component) on the server, one instance per connected page, and streams
-// it to the page over a websocket in the wire format of PROTOCOL.md. The page
-// side is `stream` in client/jorn.ts.
+// it to the page in the wire format of PROTOCOL.md, over a websocket, or with
+// server-sent events or long polling where websockets aren't allowed. The
+// page side is `stream` in client/jorn.ts.
 //
 //   import { createServer } from "node:http";
 //   import { attach } from "jorn/server";
@@ -26,7 +27,7 @@
 // http.ts globally if the process has none.
 
 import { randomUUID } from "node:crypto";
-import type { IncomingMessage, Server } from "node:http";
+import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { Answer, FromPage, FromProgram, Ports, Program, Resumed, ToPage, ToProgram } from "../client/jorn.ts";
@@ -290,21 +291,37 @@ export type AttachOptions = {
   heartbeat?: number;
   linger?: number;
   replay?: number;
+  poll?: number;
   maxSessions?: number;
   maxMessagesPerSecond?: number;
   maxPayload?: number;
   log?: Log;
 };
 
-// A page's socket, and what the runtime notes about it.
-type PageSocket = WebSocket & { missedPing?: boolean; reason?: string; refused?: boolean };
+// A page's connection as its session sees it: a websocket, or a series of
+// HTTP requests for server-sent events or polling. And what the runtime
+// notes about it.
+type Link = {
+  /** Whether a message can be sent. One over HTTP waits for the page's next request. */
+  readonly open: boolean;
+  send(text: string): void;
+  /** Turn the page away, or let it go, with a websocket close code it understands. */
+  close(code: number, reason: string): void;
+  /** Drop it without a word. */
+  terminate(): void;
+  reason?: string; // Why it closed, for the log.
+  refused?: boolean; // Turned away on purpose, so there's nothing to wait for.
+};
+
+// A page's websocket, and whether it answered the last ping.
+type PageSocket = WebSocket & { missedPing?: boolean; link?: Link };
 
 /**
  * Serve `program` to pages that connect to `path` on `server`, one session
  * per page.
  *
  * `flags` decides what each session's `init` gets. It's given the HTTP
- * request that opened the socket and whatever flags the page passed to
+ * request that opened the connection and whatever flags the page passed to
  * `stream`, and can return a promise. The page's flags are untrusted input:
  * anyone can send anything. Without `flags`, `init` gets none.
  *
@@ -314,6 +331,15 @@ type PageSocket = WebSocket & { missedPing?: boolean; reason?: string; refused?:
  * the request and the page's `csrfToken` before anything starts, and turns the
  * page away if it returns false.
  *
+ * Pages connect with a websocket, or, where a host or proxy doesn't allow
+ * those, with server-sent events or long polling, as `stream`'s `transport`
+ * says. Those are HTTP requests to `path` with a `jorn` parameter, which
+ * `attach` answers before the server's own request handlers see them, so
+ * attach it once they're in place, as `createServer(handler)` does. A poll
+ * waits up to `poll` milliseconds for something to send. Browsers open only
+ * six HTTP/1.1 connections to a server, and an event stream or a waiting poll
+ * holds one, so serve them over HTTP/2 if people open many pages at once.
+ *
  * A page whose connection drops keeps its session for `linger` milliseconds.
  * If it comes back in time, it gets the messages it missed, or the whole view
  * when it missed too many to replay. A page that closes on purpose ends its
@@ -322,8 +348,8 @@ type PageSocket = WebSocket & { missedPing?: boolean; reason?: string; refused?:
  * `onSession` is how server code reaches the sessions. It's called as each
  * session starts, with the program's ports other than `toJorn` and
  * `fromJorn`, the flags its `init` got, and the request that opened the
- * socket. It can return a function, which is called when the session ends. If
- * it throws, the session doesn't start.
+ * connection. It can return a function, which is called when the session
+ * ends. If it throws, the session doesn't start.
  */
 export function attach(
   server: Server,
@@ -338,6 +364,7 @@ export function attach(
     heartbeat = 30_000,
     linger = 30_000,
     replay = 256,
+    poll = 25_000,
     maxSessions = Infinity,
     maxMessagesPerSecond = 100,
     maxPayload = 1 << 20,
@@ -350,14 +377,23 @@ export function attach(
   const sockets = new WebSocketServer({ noServer: true, maxPayload });
   const allowed = new Set(origins);
   const live = new Map<string, Live>(); // session id -> Live, connected or waiting for its page
+  const links = new Map<string, HttpLink>(); // link id -> a page's connection over HTTP
   const info = (line: string) => log.info?.(line);
   let counter = 0;
+  let stopped = false;
+
+  // A browser says where a page is from. Only this server's pages, and the
+  // ones `origins` lists, get in.
+  function foreign(request: IncomingMessage) {
+    const origin = request.headers.origin;
+    if (origin === undefined || allowed.has(origin) || sameOrigin(origin, request)) return false;
+    log.warn(`Jorn: refused a connection from ${origin}`);
+    return true;
+  }
 
   function upgrade(request: IncomingMessage, socket: Duplex, head: Buffer) {
-    if (new URL(request.url ?? "/", "http://localhost").pathname !== path) return; // Someone else's.
-    const origin = request.headers.origin;
-    if (origin !== undefined && !allowed.has(origin) && !sameOrigin(origin, request)) {
-      log.warn(`Jorn: refused a connection from ${origin}`);
+    if (stopped || new URL(request.url ?? "/", "http://localhost").pathname !== path) return; // Someone else's.
+    if (foreign(request)) {
       socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       return;
     }
@@ -365,47 +401,87 @@ export function attach(
   }
   server.on("upgrade", upgrade);
 
+  // Server-sent events and polling come as requests to `path` with a `jorn`
+  // parameter. Everything else goes to the server's own handlers, as before.
+  const handlers = server.listeners("request") as ((request: IncomingMessage, response: ServerResponse) => void)[];
+  server.removeAllListeners("request");
+  server.on("request", (request: IncomingMessage, response: ServerResponse) => {
+    const url = new URL(request.url ?? "/", "http://localhost");
+    if (!stopped && url.pathname === path && url.searchParams.has("jorn")) {
+      overHttp(request, response, url).catch((error) => {
+        log.error(`Jorn: ${(error as Error)?.message ?? error}`);
+        answer(response, 500, { error: "Something went wrong" });
+      });
+      return;
+    }
+    for (const handler of handlers) handler.call(server, request, response);
+  });
+
   // Dead connections don't always say so. Browsers answer pings on their
-  // own, so a socket that missed one is gone.
+  // own, so a socket that missed one is gone. Proxies close connections
+  // that go quiet, so event streams get a comment now and then.
   const pulse = setInterval(() => {
     for (const socket of sockets.clients as Set<PageSocket>) {
       if (socket.missedPing) {
-        socket.reason = "it stopped answering";
+        if (socket.link) socket.link.reason = "it stopped answering";
         socket.terminate();
       } else {
         socket.missedPing = true;
         socket.ping();
       }
     }
+    for (const link of links.values()) link.keepAlive();
   }, heartbeat);
   pulse.unref?.();
+
+  // A token bucket for one page's messages: bursts of up to twice the rate
+  // are fine.
+  function limiter() {
+    let tokens = 2 * maxMessagesPerSecond;
+    let last = performance.now();
+    return () => {
+      const now = performance.now();
+      tokens = Math.min(2 * maxMessagesPerSecond, tokens + ((now - last) * maxMessagesPerSecond) / 1000);
+      last = now;
+      if (tokens < 1) return false;
+      tokens -= 1;
+      return true;
+    };
+  }
+
+  // Turned away on purpose, so there's nothing to wait for.
+  function refuse(link: Link, code: number, reason: string) {
+    link.reason = reason;
+    link.refused = true;
+    link.close(code, reason);
+  }
 
   // One running program and the page it's drawing, if any. Its id is the
   // page's key to it when it reconnects, so it's random and never logged.
   class Live {
     id = randomUUID();
     name = `session ${++counter}`;
-    socket: PageSocket | null;
-    joining: PageSocket | null = null; // A page that's back, waiting for what it missed.
+    socket: Link | null;
+    joining: Link | null = null; // A page that's back, waiting for what it missed.
     expiry: ReturnType<typeof setTimeout> | undefined = undefined;
     program: Session | null = null;
     ended: (() => void) | null = null; // What onSession asked to have called at the end.
     url: string | undefined = undefined; // Where the page last said it was.
 
-    constructor(socket: PageSocket) {
+    constructor(socket: Link) {
       this.socket = socket;
       live.set(this.id, this);
     }
 
     // While the page is away, the program keeps what it sends, to replay.
     send(message: ToPage) {
-      if (this.socket && this.socket.readyState === this.socket.OPEN) this.socket.send(JSON.stringify(message));
+      if (this.socket?.open) this.socket.send(JSON.stringify(message));
     }
 
-    async resume(socket: PageSocket, seen: unknown, url: unknown) {
+    async resume(socket: Link, seen: unknown, url: unknown) {
       for (const old of [this.socket, this.joining]) {
-        if (old) {
-          // The page reconnected before its old socket noticed it was dead.
+        if (old && old !== socket) {
+          // The page reconnected before its old connection noticed it was dead.
           old.reason = "the page reconnected";
           old.terminate();
         }
@@ -433,8 +509,8 @@ export function attach(
       this.program?.receive({ url });
     }
 
-    // The page's socket closed. Wait for it to come back, unless it said goodbye.
-    detach(socket: PageSocket, code: number) {
+    // The page's connection closed. Wait for it to come back, unless it said goodbye.
+    detach(socket: Link, code: number) {
       if (this.socket !== socket && this.joining !== socket) return;
       this.socket = null;
       this.joining = null;
@@ -449,7 +525,7 @@ export function attach(
 
     end(reason: string) {
       clearTimeout(this.expiry);
-      this.socket = null; // So its socket closing later doesn't wait for a page.
+      this.socket = null; // So its connection closing later doesn't wait for a page.
       this.joining = null;
       live.delete(this.id);
       try {
@@ -462,105 +538,347 @@ export function attach(
     }
   }
 
+  // The page's first message says which protocol it speaks, carries its
+  // flags, and names its session if it's coming back to one. Gives the
+  // session, or null if the page was turned away.
+  async function join(link: Link, request: IncomingMessage, join: Record<string, unknown> | undefined): Promise<Live | null> {
+    if (join?.protocol !== PROTOCOL) {
+      refuse(link, 1002, `Expected a join for protocol ${PROTOCOL}`);
+      return null;
+    }
+    try {
+      const csrfToken = typeof join.csrfToken === "string" ? join.csrfToken : undefined;
+      if (authorize && !(await authorize({ request, csrfToken }))) {
+        refuse(link, 1008, "Not allowed");
+        return null;
+      }
+      if (!link.open) return null;
+
+      const known = typeof join.session === "string" ? live.get(join.session) : undefined;
+      if (known) {
+        known.resume(link, join.seen, join.url);
+        return known;
+      }
+      if (live.size >= maxSessions) {
+        log.warn(`Jorn: turned a page away, ${maxSessions} sessions is the most allowed`);
+        refuse(link, 1013, "Too many sessions");
+        return null;
+      }
+
+      const value = flags ? await flags({ request, page: join.flags }) : undefined;
+      if (!link.open) return null;
+      // A page coming back to a session that's gone gets a new one, and a
+      // fresh mount replaces whatever it was showing.
+      const started = new Live(link);
+      started.send({ session: started.id });
+      if (typeof join.url === "string") started.url = join.url;
+      try {
+        started.program = session(program, { flags: value, url: started.url, ports, replay, log, send: (out) => started.send(out) });
+        const ended = onSession?.({ ports: started.program.ports, flags: value, request });
+        if (typeof ended === "function") started.ended = ended;
+        started.program.connected(true);
+      } catch (error) {
+        started.program?.close();
+        live.delete(started.id);
+        throw error;
+      }
+      info(`Jorn: ${started.name} started${join.session ? ", in place of one that had ended" : ""}`);
+      return started;
+    } catch (error) {
+      log.error(`Jorn: couldn't start a session: ${(error as Error)?.message ?? error}`);
+      refuse(link, 1011, "The session couldn't start");
+      return null;
+    }
+  }
+
+  // What a page sends once it's joined.
+  function handle(current: Live | null, link: Link, message: Record<string, unknown> | null) {
+    if (message?.ping === true) link.send(JSON.stringify({ pong: true } satisfies ToPage));
+    else if (typeof message?.url === "string") current?.address(message.url);
+    else current?.program?.receive(message);
+  }
+
+  // ---- Websockets ----
+
   sockets.on("connection", (socket: PageSocket, request: IncomingMessage) => {
+    const link: Link = {
+      get open() {
+        return socket.readyState === socket.OPEN;
+      },
+      send: (text) => socket.send(text),
+      close: (code, reason) => socket.close(code, reason),
+      terminate: () => socket.terminate(),
+    };
+    socket.link = link;
+    const allow = limiter();
     let current: Live | null = null;
     let joined = false;
-    // A token bucket: bursts of up to twice the rate are fine.
-    let tokens = 2 * maxMessagesPerSecond;
-    let lastRefill = performance.now();
-
-    // Turned away on purpose, so there's nothing to wait for.
-    function refuse(code: number, reason: string) {
-      socket.reason = reason;
-      socket.refused = true;
-      socket.close(code, reason);
-    }
 
     socket.on("pong", () => (socket.missedPing = false));
 
     socket.on("message", async (data: Buffer | ArrayBuffer | Buffer[], isBinary: boolean) => {
       socket.missedPing = false;
-      const now = performance.now();
-      tokens = Math.min(2 * maxMessagesPerSecond, tokens + ((now - lastRefill) * maxMessagesPerSecond) / 1000);
-      lastRefill = now;
-      if (tokens < 1) {
+      if (!allow()) {
         log.warn(`Jorn: ${current?.name ?? "a page"} sent more than ${maxMessagesPerSecond} messages a second`);
-        refuse(1008, "Too many messages");
+        refuse(link, 1008, "Too many messages");
         return;
       }
-      tokens -= 1;
-
       let message: Record<string, unknown> | null;
       try {
         message = JSON.parse(isBinary ? Buffer.concat(toBuffers(data)).toString() : data.toString());
       } catch {
-        refuse(1007, "Messages must be JSON");
+        refuse(link, 1007, "Messages must be JSON");
         return;
       }
-
       if (joined) {
-        if (message?.ping === true) socket.send(JSON.stringify({ pong: true } satisfies ToPage));
-        else if (typeof message?.url === "string") current?.address(message.url);
-        else current?.program?.receive(message);
-        return;
-      }
-      // The first message says which protocol the page speaks, carries its
-      // flags, and names its session if it's coming back to one.
-      const join = message?.join as Record<string, unknown> | undefined;
-      if (join?.protocol !== PROTOCOL) {
-        refuse(1002, `Expected a join for protocol ${PROTOCOL}`);
+        handle(current, link, message);
         return;
       }
       joined = true;
-      try {
-        const csrfToken = typeof join.csrfToken === "string" ? join.csrfToken : undefined;
-        if (authorize && !(await authorize({ request, csrfToken }))) {
-          refuse(1008, "Not allowed");
-          return;
-        }
-        if (socket.readyState !== socket.OPEN) return;
-
-        const known = typeof join.session === "string" ? live.get(join.session) : undefined;
-        if (known) {
-          current = known;
-          known.resume(socket, join.seen, join.url);
-          return;
-        }
-        if (live.size >= maxSessions) {
-          log.warn(`Jorn: turned a page away, ${maxSessions} sessions is the most allowed`);
-          refuse(1013, "Too many sessions");
-          return;
-        }
-
-        const value = flags ? await flags({ request, page: join.flags }) : undefined;
-        if (socket.readyState !== socket.OPEN) return;
-        // A page coming back to a session that's gone gets a new one, and a
-        // fresh mount replaces whatever it was showing.
-        const started = new Live(socket);
-        current = started;
-        started.send({ session: started.id });
-        if (typeof join.url === "string") started.url = join.url;
-        try {
-          started.program = session(program, { flags: value, url: started.url, ports, replay, log, send: (out) => started.send(out) });
-          const ended = onSession?.({ ports: started.program.ports, flags: value, request });
-          if (typeof ended === "function") started.ended = ended;
-          started.program.connected(true);
-        } catch (error) {
-          started.program?.close();
-          live.delete(started.id);
-          current = null;
-          throw error;
-        }
-        info(`Jorn: ${started.name} started${join.session ? ", in place of one that had ended" : ""}`);
-      } catch (error) {
-        log.error(`Jorn: couldn't start a session: ${(error as Error)?.message ?? error}`);
-        refuse(1011, "The session couldn't start");
-      }
+      current = await join(link, request, message?.join as Record<string, unknown> | undefined);
+      // It closed while it joined.
+      if (current && !link.open) current.detach(link, 1006);
     });
 
-    socket.on("close", (code: number) => current?.detach(socket, code));
+    socket.on("close", (code: number) => current?.detach(link, code));
     socket.on("error", (error: Error) => log.warn(`Jorn: ${error.message}`));
   });
+
+  // ---- Server-sent events and polling ----
+  //
+  // The page joins with a POST of what would be its first websocket message,
+  // and gets a link: a random name for this connection. Messages to the page
+  // go down an event stream, or wait for its next poll, and its own come up
+  // in POSTs. A link is gone when its event stream closes or the page stops
+  // polling. One that's turned away tells the page why, with a websocket
+  // close code, as `{"closed": {"code": 1008, "reason": "..."}}`. PROTOCOL.md
+  // has the requests.
+
+  class HttpLink implements Link {
+    id = randomUUID();
+    reason?: string;
+    refused?: boolean;
+    closed = false;
+    ending: { code: number; reason: string } | null = null;
+    live: Live | null = null;
+    allow = limiter();
+    queue: string[] = [];
+    events: ServerResponse | null = null;
+    waiting: ServerResponse | null = null; // A poll, held until there's something to send.
+    held: ReturnType<typeof setTimeout> | undefined = undefined;
+    gone: ReturnType<typeof setTimeout> | undefined = undefined;
+    readonly kind: "sse" | "polling";
+
+    constructor(kind: "sse" | "polling") {
+      this.kind = kind;
+      links.set(this.id, this);
+      this.expect();
+    }
+
+    get open() {
+      return !this.closed;
+    }
+
+    send(text: string) {
+      if (this.closed) return;
+      if (this.events) this.events.write(`data: ${text}\n\n`);
+      else {
+        this.queue.push(text);
+        this.flush();
+      }
+    }
+
+    // Answer a held poll with what's waiting.
+    flush() {
+      const response = this.waiting;
+      if (!response || this.queue.length === 0) return;
+      this.waiting = null;
+      clearTimeout(this.held);
+      answer(response, 200, `[${this.queue.splice(0).join(",")}]`);
+      if (this.closed) this.forget();
+      else this.expect();
+    }
+
+    // The page asks again as soon as it has an answer. One that doesn't is
+    // gone, as a socket that stops answering pings is.
+    expect() {
+      clearTimeout(this.gone);
+      this.gone = setTimeout(() => this.drop("it stopped asking"), heartbeat);
+      this.gone.unref?.();
+    }
+
+    stream(response: ServerResponse) {
+      if (this.kind !== "sse" || this.events) return answer(response, 409, { error: "Not an event stream" });
+      clearTimeout(this.gone);
+      response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" });
+      response.write(": open\n\n");
+      for (const text of this.queue.splice(0)) response.write(`data: ${text}\n\n`);
+      if (this.closed) {
+        // Turned away before its stream opened: it gets the reason, and that's all.
+        response.end();
+        this.forget();
+        return;
+      }
+      this.events = response;
+      response.on("close", () => {
+        if (this.events !== response) return;
+        this.events = null;
+        this.drop("its event stream closed");
+      });
+    }
+
+    poll(response: ServerResponse) {
+      if (this.kind !== "polling") return answer(response, 409, { error: "Not polling" });
+      if (this.closed && this.queue.length === 0) return answer(response, 410, { gone: true });
+      clearTimeout(this.gone);
+      if (this.waiting) answer(this.waiting, 200, "[]"); // One poll at a time: the older one gives way.
+      clearTimeout(this.held);
+      this.waiting = response;
+      response.on("close", () => {
+        if (this.waiting !== response) return;
+        this.waiting = null;
+        clearTimeout(this.held);
+        if (!this.closed) this.expect();
+      });
+      if (this.queue.length) {
+        this.flush();
+        return;
+      }
+      this.held = setTimeout(() => {
+        if (this.waiting !== response) return;
+        this.waiting = null;
+        answer(response, 200, "[]");
+        this.expect();
+      }, poll);
+    }
+
+    keepAlive() {
+      this.events?.write(": ping\n\n");
+    }
+
+    close(code: number, reason: string) {
+      if (this.closed) return;
+      this.send(JSON.stringify({ closed: { code, reason } }));
+      this.closed = true;
+      this.ending = { code, reason };
+      if (this.events) {
+        const events = this.events;
+        this.events = null;
+        events.end();
+        this.forget();
+      }
+      // A poll takes the news with it. Without one, the next poll does.
+    }
+
+    terminate() {
+      this.closed = true;
+      this.queue = [];
+      const { events, waiting } = this;
+      this.events = null;
+      this.waiting = null;
+      events?.end();
+      // As a socket that's cut, without the console error a 410 would cause.
+      if (waiting) answer(waiting, 200, [{ closed: { code: 1006, reason: "" } }]);
+      this.forget();
+    }
+
+    // Its page's connection is gone, without a goodbye.
+    drop(reason: string) {
+      if (this.closed) {
+        this.forget();
+        return;
+      }
+      this.reason ??= reason;
+      this.terminate();
+      this.live?.detach(this, 1006);
+    }
+
+    forget() {
+      clearTimeout(this.held);
+      clearTimeout(this.gone);
+      links.delete(this.id);
+    }
+  }
+
+  async function overHttp(request: IncomingMessage, response: ServerResponse, url: URL) {
+    if (foreign(request)) return answer(response, 403, { error: "Not allowed" });
+    // A page on another site that `origins` lets in can read the answers.
+    const origin = request.headers.origin;
+    // Their requests carry cookies, as websockets do.
+    if (origin !== undefined && allowed.has(origin)) {
+      response.setHeader("access-control-allow-origin", origin);
+      response.setHeader("access-control-allow-credentials", "true");
+      response.setHeader("vary", "origin");
+    }
+    const kind = url.searchParams.get("jorn");
+    const link = links.get(url.searchParams.get("link") ?? "");
+
+    if (kind === "join" && request.method === "POST") {
+      const transport = url.searchParams.get("transport");
+      if (transport !== "sse" && transport !== "polling") {
+        return answer(response, 400, { closed: { code: 1002, reason: "Expected a transport, sse or polling" } });
+      }
+      const body = await readBody(request, maxPayload);
+      if (body === null) return tooBig(response);
+      let message: Record<string, unknown> | null = null;
+      try {
+        message = JSON.parse(body);
+      } catch {
+        // Not JSON, so not a join, and join says so.
+      }
+      const fresh = new HttpLink(transport);
+      const current = await join(fresh, request, message?.join as Record<string, unknown> | undefined);
+      if (!current || !fresh.open) {
+        // Turned away, or replaced while it joined by another of the page's connections.
+        const { code, reason } = fresh.ending ?? { code: 1006, reason: "The connection closed" };
+        fresh.terminate();
+        current?.detach(fresh, 1006);
+        return answer(response, STATUS[code] ?? 410, { closed: { code, reason } });
+      }
+      fresh.live = current;
+      return answer(response, 200, { link: fresh.id });
+    }
+    if (!link) return answer(response, 410, { gone: true });
+    if (kind === "events" && request.method === "GET") return link.stream(response);
+    if (kind === "poll" && request.method === "GET") return link.poll(response);
+    if (kind === "send" && request.method === "POST") {
+      const body = await readBody(request, maxPayload);
+      if (body === null) {
+        refuse(link, 1009, "Message too big");
+        link.live?.detach(link, 1009);
+        return tooBig(response);
+      }
+      let messages: unknown = null;
+      try {
+        messages = JSON.parse(body);
+      } catch {
+        // Handled below.
+      }
+      let left = false;
+      if (!Array.isArray(messages)) refuse(link, 1007, "Messages must be JSON");
+      else {
+        for (const message of messages as (Record<string, unknown> | null)[]) {
+          if (link.closed) break;
+          if (!link.allow()) {
+            log.warn(`Jorn: ${link.live?.name ?? "a page"} sent more than ${maxMessagesPerSecond} messages a second`);
+            refuse(link, 1008, "Too many messages");
+            break;
+          }
+          if (message?.bye === true) {
+            // It closed on purpose.
+            left = true;
+            link.terminate();
+            link.live?.detach(link, 1000);
+            break;
+          }
+          handle(link.live, link, message);
+        }
+      }
+      if (link.refused) link.live?.detach(link, 1008);
+      return link.closed && !left ? answer(response, 410, { gone: true }) : answer(response, 204, null);
+    }
+    answer(response, 400, { error: "Unknown request" });
+  }
 
   return {
     /** How many sessions are running, counting ones waiting for their page to come back. */
@@ -570,13 +888,52 @@ export function attach(
 
     /** Stop accepting pages, and end every session. */
     close() {
+      stopped = true;
       server.off("upgrade", upgrade);
       clearInterval(pulse);
       for (const current of [...live.values()]) current.end("the server is closing");
+      for (const link of [...links.values()]) link.terminate();
       for (const socket of sockets.clients) socket.terminate();
       return new Promise((resolve) => sockets.close(() => resolve()));
     },
   };
+}
+
+// The HTTP status for a join that's turned away, by its websocket close code.
+const STATUS: Record<number, number> = { 1002: 400, 1007: 400, 1008: 403, 1009: 413, 1011: 500, 1013: 503 };
+
+// Answer an HTTP request with JSON, unless the page already gave up on it.
+function answer(response: ServerResponse, status: number, body: unknown) {
+  if (response.headersSent || response.destroyed) return;
+  if (body === null) {
+    response.writeHead(status, { "cache-control": "no-store" }).end();
+    return;
+  }
+  const text = typeof body === "string" ? body : JSON.stringify(body);
+  response.writeHead(status, { "content-type": "application/json", "cache-control": "no-store" }).end(text);
+}
+
+// A request's body as text, or null if it's longer than `limit` bytes, or
+// broke off.
+function readBody(request: IncomingMessage, limit: number): Promise<string | null> {
+  return new Promise((resolve) => {
+    const chunks: Buffer[] = [];
+    let size = 0;
+    request.on("data", (chunk: Buffer) => {
+      size += chunk.length;
+      if (size > limit) resolve(null);
+      else chunks.push(chunk);
+    });
+    request.on("end", () => resolve(size > limit ? null : Buffer.concat(chunks).toString("utf8")));
+    request.on("error", () => resolve(null));
+  });
+}
+
+// Turn away a body that's too big, and close the connection rather than
+// read the rest of it.
+function tooBig(response: ServerResponse) {
+  response.setHeader("connection", "close");
+  answer(response, 413, { closed: { code: 1009, reason: "Message too big" } });
 }
 
 // A program's ports apart from the two Jorn talks to it on.

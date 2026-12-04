@@ -50,6 +50,15 @@ suite =
                         ]
                         |> encode
                         |> Expect.equal """{"tag":"jorn-server-component","attrs":{"csrf-token":"abc","flags":"{\\"room\\":\\"elm\\"}","route":"/chat"}}"""
+            , test "says how it reaches its server" <|
+                \_ ->
+                    [ ServerComponent.WebSocket, ServerComponent.ServerSentEvents, ServerComponent.Polling ]
+                        |> List.map (\transport -> ServerComponent.element [ ServerComponent.transport transport ] |> encode)
+                        |> Expect.equal
+                            [ """{"tag":"jorn-server-component","attrs":{"transport":"websocket"}}"""
+                            , """{"tag":"jorn-server-component","attrs":{"transport":"sse"}}"""
+                            , """{"tag":"jorn-server-component","attrs":{"transport":"polling"}}"""
+                            ]
             , test "script imports the client and defines the element" <|
                 \_ ->
                     ServerComponent.script "/jorn.js"

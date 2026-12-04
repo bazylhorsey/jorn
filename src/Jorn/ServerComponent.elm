@@ -1,5 +1,5 @@
 module Jorn.ServerComponent exposing
-    ( element, route, flags, csrfToken, script
+    ( element, route, flags, csrfToken, transport, Transport(..), script
     , decodeEvent, Error(..), errorToString
     )
 
@@ -38,7 +38,7 @@ shadow root and no part in forms.
 
 # Embedding
 
-@docs element, route, flags, csrfToken, script
+@docs element, route, flags, csrfToken, transport, Transport, script
 
 
 # Hosting
@@ -89,6 +89,41 @@ a session, for when the origin check isn't enough.
 csrfToken : String -> Attribute msg
 csrfToken =
     Attribute.attribute "csrf-token"
+
+
+{-| How the component reaches its server. Changing it reconnects, which
+starts a new session.
+
+    ServerComponent.element
+        [ ServerComponent.route "/chat"
+        , ServerComponent.transport ServerComponent.ServerSentEvents
+        ]
+
+-}
+transport : Transport -> Attribute msg
+transport value =
+    Attribute.attribute "transport" <|
+        case value of
+            WebSocket ->
+                "websocket"
+
+            ServerSentEvents ->
+                "sse"
+
+            Polling ->
+                "polling"
+
+
+{-| A websocket, the default, carries messages both ways. Where a host or
+proxy doesn't allow websockets, `ServerSentEvents` brings the server's
+messages down an event stream and sends the page's in POSTs, and `Polling`
+asks for news in requests the server holds until there is some, which works
+wherever HTTP does. `attach` serves all three.
+-}
+type Transport
+    = WebSocket
+    | ServerSentEvents
+    | Polling
 
 
 {-| A script that loads `jorn.js` from the given address and defines

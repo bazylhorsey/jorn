@@ -203,7 +203,7 @@ A navigation the browser refuses, such as pushing an address on another site, is
 
 ## Server mode
 
-The same program can run on a server instead, in Jorn's server runtime, with `stream` from `jorn.js` on the page, or a `<jorn-server-component>` element, which calls `stream` for itself. The program's messages are the ones above. The server answers `frame` itself, at most once every 16 ms, and logs `error`, so neither goes over the wire. Everything else travels as one JSON text message per websocket message.
+The same program can run on a server instead, in Jorn's server runtime, with `stream` from `jorn.js` on the page, or a `<jorn-server-component>` element, which calls `stream` for itself. The program's messages are the ones above. The server answers `frame` itself, at most once every 16 ms, and logs `error`, so neither goes over the wire. Everything else travels as one JSON text message per websocket message, or over HTTP, as [below](#server-sent-events-and-polling).
 
 Page to server:
 
@@ -239,7 +239,22 @@ The program sends `mount` with `painted` when it answers `remount`, so `afterPai
 
 **Heartbeats.** The server pings every socket (with websocket ping frames, every 30 seconds by default) and drops one that hasn't answered the last ping. The page sends `{ "ping": true }` when it hasn't heard from the server for a while, and reconnects if no answer comes.
 
-The server closes the socket with 1002 if the first message isn't a `join` for a protocol it speaks, 1007 if a message isn't JSON, 1008 if it won't let the page in or the page sends too many messages, 1013 if it's running as many sessions as it allows, and 1011 if the session can't start. A page doesn't reconnect after 1002, 1007 or 1008.
+The server closes the socket with 1002 if the first message isn't a `join` for a protocol it speaks, 1007 if a message isn't JSON, 1008 if it won't let the page in or the page sends too many messages, 1009 if a message is too big, 1013 if it's running as many sessions as it allows, and 1011 if the session can't start. A page doesn't reconnect after 1002, 1007 or 1008.
+
+### Server-sent events and polling
+
+Where websockets can't go, a page can make HTTP requests to the same path instead, each with a `jorn` parameter. The messages are the same.
+
+| Request | Server behavior |
+|---|---|
+| `POST ?jorn=join&transport=sse` or `transport=polling`, with the `join` message as its body | Join, as a websocket's first message does, and answer `{ "link": "..." }`. The link names this connection, and the page's other requests carry it as `link`. A page that's turned away gets `{ "closed": { "code": n, "reason": "..." } }` instead, with the code a socket would close with and an HTTP status for it: 400 for 1002, 403 for 1008, 413 for 1009, 500 for 1011 and 503 for 1013 |
+| `GET ?jorn=events&link=...` | For `sse`, an event stream of the server's messages, one per event, in its `data` line. Comments keep it open: `: open` first, so proxies pass it on, and `: ping` every heartbeat |
+| `GET ?jorn=poll&link=...` | For `polling`, a JSON array of the server's messages, answered as soon as there are any, or empty after 25 seconds. The page asks again straight away |
+| `POST ?jorn=send&link=...`, with a JSON array of messages as its body | Take the page's messages, in order, and answer 204, or 410 once the link is closed. A body over the size limit gets 413 and closes the link with 1009. The page sends one of these at a time, so its messages arrive in order, and puts up to 16 KiB of messages in each, or one bigger message |
+
+A link the server closes gets `{ "closed": { "code": n, "reason": "..." } }` as its last message, with the code it would close a socket with, and its requests get 410 from then on, as an unknown link's do. A link is lost, as a socket that drops is, when its event stream closes or no poll comes for a heartbeat. Closing a connection over HTTP says nothing, so a page that leaves on purpose sends `{ "bye": true }` first, which ends its session straight away, as closing a socket with 1000 does.
+
+Bodies go as `text/plain`, and the requests have no headers of their own, so a page on another site that the server allows makes them without a preflight. Its requests carry cookies, as a websocket's do.
 
 ## Components
 

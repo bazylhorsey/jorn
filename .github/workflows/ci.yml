@@ -122,6 +122,9 @@ jobs:
       - name: Reconnects, heartbeats and limits
         run: node reconnect.ts
         working-directory: server/test
+      - name: Server-sent events and polling
+        run: node transports.ts
+        working-directory: server/test
       - name: XMLHttpRequest for elm/http
         run: node http.ts
         working-directory: server/test
@@ -150,7 +153,9 @@ jobs:
         run: npm install --no-save playwright@1.63.0 && npx playwright install --with-deps chromium
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/ComponentSpec.elm src/ThemeSpec.elm src/PlainSpec.elm src/PrerenderSpec.elm --output=build/components.js
         working-directory: client/test/elm
-      - name: Components in Chromium
+      - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/RuntimeSpec.elm --output=build/runtime.js
+        working-directory: client/test/elm
+      - name: Components and transports in Chromium
         run: node browser.ts
         working-directory: client/test
 

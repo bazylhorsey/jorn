@@ -93,7 +93,7 @@ If the connection drops, the page reconnects, backing off up to five seconds bet
 </script>
 ```
 
-It disconnects when it's removed, and moving it, for example in a keyed list, keeps the connection. Changing its `route`, `flags` or `csrf-token` reconnects. Events from `Effect.event` bubble out of it, so the page or an enclosing Jorn app can listen for them.
+It disconnects when it's removed, and moving it, for example in a keyed list, keeps the connection. Its `transport` attribute is `websocket`, the default, `sse` or `polling`, as for `stream`. Changing its `route`, `flags`, `csrf-token` or `transport` reconnects. Events from `Effect.event` bubble out of it, so the page or an enclosing Jorn app can listen for them.
 
 ## Hosting a program yourself
 
@@ -122,7 +122,7 @@ jorn.patch(patches); // after every update, with the output of Jorn.Patch.encode
 | | |
 |---|---|
 | `start(program, container, { flags, effects, ports, strict })` | Run a compiled Jorn program in `container`. Returns `{ ports, shutdown() }`, where `ports` are the program's own ports. With `strict: true`, handlers get only the event fields they include, as on a server. |
-| `stream(container, url, { flags, csrfToken, effects, heartbeat })` | Show a program running on a server in `container`, over a websocket. Sends the page's address when it connects. Returns `{ close() }`. |
+| `stream(container, url, { flags, csrfToken, effects, heartbeat, transport })` | Show a program running on a server in `container`, over a websocket, or with `transport: "sse"` or `"polling"` where websockets can't go. Sends the page's address when it connects. Returns `{ close() }`. |
 | `defineServerComponent({ effects })` | Define `<jorn-server-component>`. Only the first call counts. |
 | `connect(container, { send, decide, raw, effects, answer })` | Take over `container`. Its only child is the root of your view from here on, and the first mount adopts what it holds. `effects` maps names to the functions `Effect.client` and `Effect.call` can call, and `answer` gets each call's answer for the program, as `{ call, value }`, `{ call, error }` or `{ call, missing }`. `decide`, for a program in the same page, answers handlers made with `Event.advanced` with `{ preventDefault, stopPropagation }`, before it returns. |
 | `.mount(node)` | Render a whole tree. Whatever the container holds, like server-rendered HTML or an earlier mount, is adopted: nodes that fit the view are kept, and the rest is made to match. |
