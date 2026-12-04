@@ -51,6 +51,7 @@ import Jorn.Internal.Vdom as Vdom
 import Jorn.Patch
 import Json.Decode as Decode
 import Json.Encode as Encode exposing (Value)
+import Task
 
 
 type alias Ports msg =
@@ -104,6 +105,16 @@ has moved past are let go as soon as an event says so.
 maxViews : Int
 maxViews =
     32
+
+
+{-| How many calls can wait for an answer at once. Making one more gives up
+on the oldest, which gets `Failed` as its answer, so a page that never
+answers can't make a session keep calls without end. The server has the same
+limit on the calls a page may answer.
+-}
+maxCalls : Int
+maxCalls =
+    1024
 
 
 type Message msg
@@ -919,13 +930,36 @@ perform config (Effect.Effect items) live =
                                         , ( "name", Encode.string name )
                                         , ( "payload", payload )
                                         ]
+
+                                stale =
+                                    number - maxCalls
+
+                                ( calls, givenUp ) =
+                                    case Dict.get stale acc.calls of
+                                        Just pending ->
+                                            ( Dict.remove stale acc.calls
+                                            , [ Task.perform Got
+                                                    (Task.succeed
+                                                        (pending.answer
+                                                            (Encode.object
+                                                                [ ( "call", Encode.int stale )
+                                                                , ( "error", Encode.string ("no answer came before " ++ String.fromInt maxCalls ++ " more calls") )
+                                                                ]
+                                                            )
+                                                        )
+                                                    )
+                                              ]
+                                            )
+
+                                        Nothing ->
+                                            ( acc.calls, [] )
                             in
                             ( { acc
                                 | instructions = instruction :: acc.instructions
                                 , callCount = number
-                                , calls = Dict.insert number { answer = toMsg, instruction = instruction, sentIn = 0 } acc.calls
+                                , calls = Dict.insert number { answer = toMsg, instruction = instruction, sentIn = 0 } calls
                               }
-                            , cs
+                            , givenUp ++ cs
                             , True
                             )
 
@@ -1080,7 +1114,7 @@ replaceNewest seq view views =
                 ( seq, view ) :: older
 
             else
-                ( seq, view ) :: views
+                List.take maxViews (( seq, view ) :: views)
 
         [] ->
             [ ( seq, view ) ]

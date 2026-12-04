@@ -32,7 +32,7 @@ import { randomUUID } from "node:crypto";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
-import type { Answer, FromPage, FromProgram, Instruction, Port, Ports, Program, Resumed, ToPage, ToProgram } from "../client/jorn.ts";
+import type { Answer, FromPage, FromProgram, Instruction, Port, Ports, Program, Resumed, ToPage, ToProgram, Transport } from "../client/jorn.ts";
 import { XMLHttpRequest } from "./http.ts";
 
 export { XMLHttpRequest };
@@ -122,7 +122,7 @@ export function render(
     };
     const timer = setTimeout(() => finish(() => reject(new Error(`Jorn: the program had no view within ${timeout} ms`))), timeout);
     function listen(message: FromProgram) {
-      if ("error" in message && message.error) log.warn(`Jorn: ${message.error}`);
+      if ("error" in message && message.error) log.warn(`Jorn: ${clip(message.error)}`);
       if (!("html" in message) || typeof message.html !== "string") return;
       const { html } = message;
       const title = typeof message.title === "string" ? { title: message.title } : {};
@@ -162,7 +162,8 @@ export function render(
  *
  * Every message for the page has a `seq`, counting up from 1. With `replay`,
  * the program keeps that many of the last ones, so `resume` can catch up a
- * page that reconnects.
+ * page that reconnects, but no more than `maxReplayBytes` of them together:
+ * past that, the oldest go. `send` gets each message as JSON too.
  *
  * A program can throw, with `modBy 0` or a recursion too deep for the
  * stack. Then this session stops, as if closed, and `onCrash` gets the error.
@@ -176,15 +177,17 @@ export function session(
     url,
     ports = {},
     replay = 0,
+    maxReplayBytes = 1 << 20,
     effects = {},
     log = console,
     onCrash,
   }: {
-    send: (message: ToPage) => void;
+    send: (message: ToPage, json: string) => void;
     flags?: unknown;
     url?: string;
     ports?: PortNames;
     replay?: number;
+    maxReplayBytes?: number;
     effects?: Record<string, ServerEffect>;
     log?: Pick<Console, "warn">;
     onCrash?: (error: unknown) => void;
@@ -311,15 +314,39 @@ export function session(
     if (!running) return;
     try {
       if ("frame" in message) requestFrame();
-      if ("error" in message && message.error) log.warn(`Jorn: ${message.error}`);
+      if ("error" in message && message.error) log.warn(`Jorn: ${clip(message.error)}`);
       if ("resumed" in message) {
         const { messages, remounted } = message.resumed;
+        // A remount is new: the whole view, and the calls again.
+        if (remounted) for (const each of messages) kept(JSON.stringify(each));
         resuming.shift()?.({ messages: messages.map(serverSide), remounted });
       }
-      if ("seq" in message && Number.isInteger(message.seq)) send(serverSide(message as ToPage));
+      if ("seq" in message && Number.isInteger(message.seq)) {
+        const page = serverSide(message as ToPage);
+        const json = JSON.stringify(page);
+        kept(json);
+        send(page, json);
+      }
     } catch (error) {
       crash(error);
     }
+  }
+
+  // The sizes of the messages the program keeps to replay, oldest first. If
+  // together they come to more than `maxReplayBytes`, the program lets the
+  // oldest go: a page that missed that much gets the whole view instead.
+  const sizes: number[] = [];
+  let keptBytes = 0;
+  function kept(json: string) {
+    if (replay <= 0) return;
+    const size = Buffer.byteLength(json);
+    sizes.push(size);
+    keptBytes += size;
+    while (sizes.length > replay) keptBytes -= sizes.shift()!;
+    if (keptBytes <= maxReplayBytes) return;
+    while (sizes.length && keptBytes > maxReplayBytes) keptBytes -= sizes.shift()!;
+    tell({ keep: sizes.length });
+    tell({ keep: replay });
   }
 
   // Calls and client effects that name one of `effects` run here, the first
@@ -438,6 +465,12 @@ function returned(call: number, name: string, value: unknown): Record<string, un
   }
 }
 
+// What a log line quotes, which the page may have sent, cut to a length
+// that can't fill the log.
+function clip(text: string, length = 1000): string {
+  return text.length > length ? `${text.slice(0, length)}… (${text.length - length} more characters)` : text;
+}
+
 // An error's message, or whatever was thrown, as text.
 function messageOf(error: unknown): string {
   if (typeof error === "string") return error;
@@ -470,10 +503,13 @@ export type AttachOptions = {
   heartbeat?: number;
   linger?: number;
   replay?: number;
+  maxReplayBytes?: number;
   poll?: number;
+  transports?: Transport[];
   maxSessions?: number;
   maxMessagesPerSecond?: number;
   maxPayload?: number;
+  maxBuffered?: number;
   log?: Log;
 };
 
@@ -519,10 +555,21 @@ type PageSocket = WebSocket & { missedPing?: boolean; link?: Link };
  * six HTTP/1.1 connections to a server, and an event stream or a waiting poll
  * holds one, so serve them over HTTP/2 if people open many pages at once.
  *
+ * `transports` lists the ways pages may connect, all three by default. A
+ * page that asks for another is turned away.
+ *
  * A page whose connection drops keeps its session for `linger` milliseconds.
  * If it comes back in time, it gets the messages it missed, or the whole view
- * when it missed too many to replay. A page that closes on purpose ends its
- * session straight away.
+ * when it missed more than the last `replay` messages, or more than
+ * `maxReplayBytes` of them. A page that closes on purpose ends its session
+ * straight away.
+ *
+ * There are limits, so one page can't use up the server: `maxSessions`
+ * running at once (10,000, counting ones waiting for their page),
+ * `maxMessagesPerSecond` from a page (100, in bursts of up to twice that),
+ * `maxPayload` bytes in a message from a page (1 MB), and `maxBuffered` bytes
+ * waiting to go to a page that isn't reading them (16 MB). A page past that
+ * is taken for gone, and gets what it missed when it reconnects.
  *
  * `onSession` is how server code reaches the sessions. It's called as each
  * session starts, with the program's ports other than `toJorn` and
@@ -550,10 +597,13 @@ export function attach(
     heartbeat = 30_000,
     linger = 30_000,
     replay = 256,
+    maxReplayBytes = 1 << 20,
     poll = 25_000,
-    maxSessions = Infinity,
+    transports = ["websocket", "sse", "polling"],
+    maxSessions = 10_000,
     maxMessagesPerSecond = 100,
     maxPayload = 1 << 20,
+    maxBuffered = 16 << 20,
     log = console,
   }: AttachOptions,
 ): { readonly sessions: number; close: () => Promise<void> } {
@@ -573,12 +623,16 @@ export function attach(
   function foreign(request: IncomingMessage) {
     const origin = request.headers.origin;
     if (origin === undefined || allowed.has(origin) || sameOrigin(origin, request)) return false;
-    log.warn(`Jorn: refused a connection from ${origin}`);
+    log.warn(`Jorn: refused a connection from ${clip(origin)}`);
     return true;
   }
 
   function upgrade(request: IncomingMessage, socket: Duplex, head: Buffer) {
     if (stopped || new URL(request.url ?? "/", "http://localhost").pathname !== path) return; // Someone else's.
+    if (!transports.includes("websocket")) {
+      socket.end("HTTP/1.1 404 Not Found\r\nConnection: close\r\n\r\n");
+      return;
+    }
     if (foreign(request)) {
       socket.end("HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n");
       return;
@@ -660,8 +714,8 @@ export function attach(
     }
 
     // While the page is away, the program keeps what it sends, to replay.
-    send(message: ToPage) {
-      if (this.socket?.open) this.socket.send(JSON.stringify(message));
+    send(message: ToPage, json = JSON.stringify(message)) {
+      if (this.socket?.open) this.socket.send(json);
     }
 
     async resume(socket: Link, seen: unknown, url: unknown) {
@@ -777,7 +831,8 @@ export function attach(
           replay,
           effects: own,
           log,
-          send: (out) => started.send(out),
+          maxReplayBytes,
+          send: (out, json) => started.send(out, json),
           onCrash: () => started.crashed(),
         });
         const ended = onSession?.({ ports: started.program.ports, flags: value, request });
@@ -811,7 +866,15 @@ export function attach(
       get open() {
         return socket.readyState === socket.OPEN;
       },
-      send: (text) => socket.send(text),
+      send: (text) => {
+        socket.send(text);
+        // A page that doesn't read what it's sent would have the server
+        // hold it all.
+        if (socket.bufferedAmount > maxBuffered) {
+          link.reason = "it stopped reading";
+          socket.terminate();
+        }
+      },
       close: (code, reason) => socket.close(code, reason),
       terminate: () => socket.terminate(),
     };
@@ -871,6 +934,7 @@ export function attach(
     live: Live | null = null;
     allow = limiter();
     queue: string[] = [];
+    queued = 0; // The length of what's in the queue.
     events: ServerResponse | null = null;
     waiting: ServerResponse | null = null; // A poll, held until there's something to send.
     held: ReturnType<typeof setTimeout> | undefined = undefined;
@@ -889,11 +953,26 @@ export function attach(
 
     send(text: string) {
       if (this.closed) return;
-      if (this.events) this.events.write(`data: ${text}\n\n`);
-      else {
+      if (this.events) {
+        this.events.write(`data: ${text}\n\n`);
+        if (this.events.writableLength > maxBuffered) this.overflow();
+      } else {
         this.queue.push(text);
+        this.queued += text.length;
         this.flush();
+        if (this.queued > maxBuffered) this.overflow();
       }
+    }
+
+    // A page that doesn't read what it's sent would have the server hold it
+    // all, so it's taken for gone, and what's waiting goes.
+    overflow() {
+      const { events, waiting } = this;
+      this.events = null;
+      this.waiting = null;
+      events?.destroy();
+      waiting?.destroy();
+      this.drop("it stopped reading");
     }
 
     // Answer a held poll with what's waiting.
@@ -903,6 +982,7 @@ export function attach(
       this.waiting = null;
       clearTimeout(this.held);
       answer(response, 200, `[${this.queue.splice(0).join(",")}]`);
+      this.queued = 0;
       if (this.closed) this.forget();
       else this.expect();
     }
@@ -921,6 +1001,7 @@ export function attach(
       response.writeHead(200, { "content-type": "text/event-stream", "cache-control": "no-store", "x-accel-buffering": "no" });
       response.write(": open\n\n");
       for (const text of this.queue.splice(0)) response.write(`data: ${text}\n\n`);
+      this.queued = 0;
       if (this.closed) {
         // Turned away before its stream opened: it gets the reason, and that's all.
         response.end();
@@ -981,6 +1062,7 @@ export function attach(
     terminate() {
       this.closed = true;
       this.queue = [];
+      this.queued = 0;
       const { events, waiting } = this;
       this.events = null;
       this.waiting = null;
@@ -1025,6 +1107,9 @@ export function attach(
       const transport = url.searchParams.get("transport");
       if (transport !== "sse" && transport !== "polling") {
         return answer(response, 400, { closed: { code: 1002, reason: "Expected a transport, sse or polling" } });
+      }
+      if (!transports.includes(transport)) {
+        return answer(response, 400, { closed: { code: 1002, reason: `This server doesn't take ${transport}` } });
       }
       const body = await readBody(request, maxPayload);
       if (body === null) return tooBig(response);

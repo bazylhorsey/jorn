@@ -7,9 +7,10 @@
 // Build first: cd client/test/elm && elm make src/RuntimeSpec.elm --output=build/runtime.js
 
 import { JSDOM } from "jsdom";
-import { createServer } from "node:http";
+import { createServer, get, type IncomingMessage } from "node:http";
 import { createRequire } from "node:module";
 import net, { type AddressInfo } from "node:net";
+import { WebSocket } from "ws";
 import { defineServerComponent, stream } from "../../client/jorn.ts";
 import { attach } from "../jorn.ts";
 
@@ -58,6 +59,11 @@ const guarded = attach(server, {
   origins: ["https://friend.example"],
   authorize: ({ csrfToken }) => csrfToken === "secret",
 });
+// It only notices a page that stops asking after a minute, so the one that
+// notices a page that stops reading is maxBuffered.
+const tight = attach(server, { ...common, path: "/tight", heartbeat: 60_000, maxBuffered: 512 * 1024 });
+const websocketsOnly = attach(server, { ...common, path: "/websockets-only", transports: ["websocket"] });
+const httpOnly = attach(server, { ...common, path: "/http-only", transports: ["sse", "polling"] });
 const closers = {
   sse: attach(server, { ...common, path: "/closing-sse" }),
   polling: attach(server, { ...common, path: "/closing-polling" }),
@@ -396,6 +402,70 @@ for (const transport of ["sse", "polling"]) {
   check(hugeJoin.status === 413, "and so is a join that big", { status: hugeJoin.status });
 }
 
+{
+  // Only the transports the server offers.
+  const sse = await join("/websockets-only", "sse");
+  const refused = await sse.json();
+  check(sse.status === 400 && refused.closed?.code === 1002, "a server that only takes websockets turns an event stream away", { status: sse.status, refused });
+  check(refused.closed?.reason === "This server doesn't take sse", "and says so", { refused });
+
+  const upgrade = await new Promise<number | string>((resolve) => {
+    const socket = new WebSocket(`ws://127.0.0.1:${port}/http-only`);
+    socket.on("unexpected-response", (request, response) => {
+      resolve(response.statusCode ?? 0);
+      socket.terminate();
+    });
+    socket.on("open", () => {
+      resolve("open");
+      socket.terminate();
+    });
+    socket.on("error", () => {});
+  });
+  check(upgrade === 404, "one that doesn't take websockets turns a websocket away", { upgrade });
+  const polled = await join("/http-only", "polling");
+  const { link } = await polled.json();
+  check(polled.status === 200 && typeof link === "string", "and takes the ones it offers", { status: polled.status });
+  await send("/http-only", link, [{ bye: true }]);
+  await until(() => httpOnly.sessions === 0, "and its session ends with a goodbye");
+}
+
+// ---- A page that doesn't read what it's sent ------------------------------------------
+
+{
+  // Each name the page sends comes back to it as a 200 KB patch.
+  const name = (i) => ({ event: { path: [2], name: "input", event: { target: { value: String(i % 10).repeat(200_000) } } } });
+  const open = { event: { path: [1], name: "click", event: {} } };
+
+  // Over server-sent events, its stream stops being read.
+  const { link } = await (await join("/tight", "sse")).json();
+  const stalled = await new Promise<IncomingMessage>((resolve, reject) => get(at("/tight", { jorn: "events", link }), resolve).on("error", reject));
+  stalled.pause();
+  stalled.on("error", () => {});
+  await wait(50);
+  const before = lines.length;
+  const stoppedReading = () => lines.slice(before).some((line) => line.includes("lost its page (it stopped reading)"));
+  await send("/tight", link, [open]);
+  for (let i = 0; i < 200 && !stoppedReading(); i++) {
+    await send("/tight", link, [name(i)]);
+    await wait(20);
+  }
+  check(stoppedReading(), "the server lets go of an event stream nobody reads", { lines: lines.slice(before) });
+  check((await send("/tight", link, [{ ping: true }])).status === 410, "and of its link");
+  stalled.destroy();
+
+  // Polling, it stops asking, and what it hasn't asked for can't pile up.
+  const polling = (await (await join("/tight", "polling")).json()).link;
+  const mark = lines.length;
+  await send("/tight", polling, [open]);
+  const stoppedPolling = () => lines.slice(mark).some((line) => line.includes("lost its page (it stopped reading)"));
+  for (let i = 0; i < 200 && !stoppedPolling(); i++) {
+    await send("/tight", polling, [name(i)]);
+    await wait(20);
+  }
+  check(stoppedPolling(), "the server lets go of a page that stops polling, before what it holds for it gets big", { lines: lines.slice(mark) });
+  check((await poll("/tight", polling)).status === 410, "and of its link");
+}
+
 // ---- The element ---------------------------------------------------------------------
 
 {
@@ -456,7 +526,7 @@ for (const transport of ["sse", "polling"]) {
   p.window.close();
 }
 
-await Promise.all([app.close(), brief.close(), limited.close(), guarded.close()]);
+await Promise.all([app.close(), brief.close(), limited.close(), guarded.close(), tight.close(), websocketsOnly.close(), httpOnly.close()]);
 await network.close();
 server.closeAllConnections();
 await new Promise((resolve) => server.close(resolve));

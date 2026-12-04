@@ -205,6 +205,47 @@ function quietLog() {
   s.close();
 }
 
+// ---- Replay is bounded by size as well as by count ----------------------------
+
+{
+  const sent = [];
+  const s = session(Elm.RuntimeSpec, { flags: 0, replay: 100, maxReplayBytes: 10_000, send: (message) => sent.push(message), log: quietLog() });
+  await wait(1);
+  s.receive({ event: { path: [1], name: "click", event: {} } });
+  await until(() => sent.length >= 2, "opens");
+  // Each name makes a message of about 3 KB, so only the last three fit.
+  for (const letter of "abcdef") {
+    s.receive({ event: { path: [2], name: "input", event: { target: { value: letter.repeat(3000) } } } });
+    await until(() => JSON.stringify(sent.at(-1)?.patches ?? []).includes(letter.repeat(3000)), `the name made of ${letter}`);
+  }
+  const last = sent.at(-1).seq;
+  const recent = await s.resume(last - 2);
+  check(!recent.remounted && recent.messages.length === 2, "a page that missed what fits gets it again", { remounted: recent.remounted, count: recent.messages.length });
+  const older = await s.resume(last - 4);
+  check(older.remounted, "one that missed more than fits gets the whole view", { remounted: older.remounted });
+  s.close();
+}
+
+// ---- A page that never answers can't pile up calls ---------------------------
+
+{
+  const sent = [];
+  const log = quietLog();
+  const s = session(Elm.RuntimeSpec, { flags: 0, send: (message) => sent.push(message), log });
+  await wait(1);
+  // Ask makes 8 calls. After 129, the first 8 have waited through 1,024 more.
+  for (let i = 0; i < 129; i++) s.receive({ event: { path: [6], name: "click", event: {} } });
+  const given = () => (JSON.stringify(sent).match(/failed: no answer came before 1024 more calls/g) ?? []).length;
+  await until(() => given() > 0, "the oldest calls are given up on");
+  check(JSON.stringify(sent).includes("measure: failed: no answer came before 1024 more calls"), "and update hears so, as a failure", { given: given() });
+  // A long line from the page is cut short in the log.
+  s.receive({ event: { path: [0], name: "x".repeat(100_000), event: {} } });
+  await until(() => log.lines.some((line) => line.includes("xxxx")), "a bad event is logged");
+  const line = log.lines.find((each) => each.includes("xxxx"));
+  check(line.length < 1200 && line.includes("more characters"), "with what the page sent cut short", { length: line.length });
+  s.close();
+}
+
 // ---- Server effects ----------------------------------------------------------------
 
 {
@@ -643,6 +684,37 @@ for (const transport of ["websocket", "polling"] as const) {
   await until(() => later.querySelector("#increment")?.textContent === "1", "the csrf token reaches authorize");
   later.remove();
   window.close();
+}
+
+// ---- A page that doesn't read what it's sent ---------------------------------
+
+{
+  const lines = [];
+  const tight = attach(server, {
+    path: "/tight",
+    program: Elm.RuntimeSpec,
+    flags: () => 0,
+    maxBuffered: 256 * 1024,
+    log: { info: (line) => lines.push(line), warn: (line) => lines.push(line), error: (line) => lines.push(line) },
+  });
+  const reader = connectRaw("/tight", { origin });
+  await new Promise((resolve) => reader.on("open", resolve));
+  const frames = [];
+  reader.on("message", (data) => frames.push(JSON.parse(data.toString())));
+  reader.on("error", () => {});
+  reader.send(JSON.stringify({ join: { protocol: 2 } }));
+  await until(() => frames.some((frame) => "mount" in frame), "it joins");
+  reader.send(JSON.stringify({ event: { path: [1], name: "click", event: {} } }));
+  await until(() => frames.some((frame) => "patches" in frame), "it opens the field");
+  // From here on it reads nothing, and each name is a 200 KB patch.
+  (reader as unknown as { _socket: { pause(): void } })._socket.pause();
+  for (let i = 0; i < 100 && !lines.some((line) => line.includes("it stopped reading")); i++) {
+    reader.send(JSON.stringify({ event: { path: [2], name: "input", event: { target: { value: String(i % 10).repeat(200_000) } } } }));
+    await wait(20);
+  }
+  check(lines.some((line) => line.includes("lost its page (it stopped reading)")), "the server lets go of a page that doesn't read, and waits for it to come back", { lines });
+  reader.terminate();
+  await tight.close();
 }
 
 // ---- Refusals ----------------------------------------------------------------------
