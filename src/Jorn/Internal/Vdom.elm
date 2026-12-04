@@ -16,6 +16,7 @@ module Jorn.Internal.Vdom exposing
     , keys
     , map
     , mapAttribute
+    , retag
     , root
     , toNode
     , unkey
@@ -40,9 +41,9 @@ import Set exposing (Set)
 
 
 type Element msg
-    = Element String String Closing (List (Attribute msg)) (List (Element msg))
+    = Element String String Closing (List (Attribute () msg)) (List (Element msg))
       -- namespace, tag, how it closes, attributes, children
-    | Raw String String (List (Attribute msg)) String
+    | Raw String String (List (Attribute () msg)) String
       -- namespace, tag, attributes, inner HTML
     | Text String
     | Fragment (List (Element msg))
@@ -59,12 +60,40 @@ type Closing
     | SelfClosing
 
 
-type Attribute msg
+{-| An attribute, property or handler. `kind` is only for the compiler, to
+keep options on handlers: an attribute in an element's list is `()`, an
+option only takes `Never`, and a handler leaves it open, so it fits both.
+Everything else is made `()`, so an option can't wrap it.
+-}
+type Attribute kind msg
     = Attr String String
     | Prop String Value
     | On String (Decoder (Handler msg))
-    | Options EventOptions (Attribute msg)
+    | Options EventOptions (Attribute kind msg)
     | NoAttribute
+
+
+{-| The same attribute, of any kind. An option takes a handler as `Never`,
+and gives it back open, so it fits in an element's list and inside another
+option.
+-}
+retag : Attribute a msg -> Attribute b msg
+retag attribute =
+    case attribute of
+        Attr name value ->
+            Attr name value
+
+        Prop name value ->
+            Prop name value
+
+        On name decoder ->
+            On name decoder
+
+        Options options wrapped ->
+            Options options (retag wrapped)
+
+        NoAttribute ->
+            NoAttribute
 
 
 {-| What a handler makes of one event: its message, and whether to call
@@ -144,12 +173,12 @@ type alias Facts msg =
     }
 
 
-facts : List (Attribute msg) -> Facts msg
+facts : List (Attribute kind msg) -> Facts msg
 facts attributes =
     List.foldl addFact { attrs = Dict.empty, props = Dict.empty, events = Dict.empty } attributes
 
 
-addFact : Attribute msg -> Facts msg -> Facts msg
+addFact : Attribute kind msg -> Facts msg -> Facts msg
 addFact attribute acc =
     let
         ( options, bare ) =
@@ -287,7 +316,7 @@ schemeOf rest kept =
 underneath, merging any nesting. Options around anything that isn't a handler
 are simply dropped, leaving the attribute itself untouched.
 -}
-splitOptions : Attribute msg -> ( EventOptions, Attribute msg )
+splitOptions : Attribute kind msg -> ( EventOptions, Attribute kind msg )
 splitOptions attribute =
     case attribute of
         Options added wrapped ->
@@ -701,7 +730,7 @@ map f html =
             Memo key (\() -> map f (view ()))
 
 
-mapAttribute : (a -> b) -> Attribute a -> Attribute b
+mapAttribute : (a -> b) -> Attribute kind a -> Attribute kind b
 mapAttribute f attribute =
     case attribute of
         Attr name value ->

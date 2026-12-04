@@ -201,7 +201,7 @@ stampRawText stamp element missing =
             stampElement stamp element missing
 
 
-stampAttribute : Stamp -> Vdom.Attribute msg -> List String -> ( Vdom.Attribute msg, List String )
+stampAttribute : Stamp -> Vdom.Attribute kind msg -> List String -> ( Vdom.Attribute kind msg, List String )
 stampAttribute stamp attribute missing =
     case attribute of
         Vdom.Attr name value ->

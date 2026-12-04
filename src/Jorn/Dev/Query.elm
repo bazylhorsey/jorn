@@ -546,7 +546,7 @@ textContent inline node content =
                 content
 
 
-displayedInline : List (Vdom.Attribute msg) -> Bool
+displayedInline : List (Vdom.Attribute kind msg) -> Bool
 displayedInline attributes =
     styles (Vdom.facts attributes).attrs
         |> List.any (\( property, value ) -> property == "display" && String.startsWith "inline" value)

@@ -1,6 +1,7 @@
 module EventTest exposing (suite)
 
 import Expect
+import Jorn.Attribute as Attribute exposing (Attr)
 import Jorn.Element as Element exposing (Element)
 import Jorn.Element.Html as Html
 import Jorn.Element.Keyed as Keyed
@@ -181,6 +182,26 @@ suite =
                     |> Jorn.Patch.encodeHtml
                     |> Encode.encode 0
                     |> Expect.equal """{"tag":"input","namespace":"","attrs":{},"props":{},"events":{"keydown":{"preventDefault":true,"stopPropagation":false,"include":["key"],"advanced":true}},"children":[]}"""
+        , test "options wrap a handler of your own, and the result goes in an element's list" <|
+            \_ ->
+                Html.input
+                    [ Attribute.id "name"
+                    , Events.stopPropagation (Events.debounce 50 (onEnter Clicked))
+                    , Events.custom "blur" (Events.preventDefault << Events.throttle 10) (Decode.succeed Clicked)
+                    , if True then
+                        Events.onFocus Clicked
+
+                      else
+                        Attribute.none
+                    ]
+                    |> Jorn.Patch.encodeHtml
+                    |> Encode.encode 0
+                    |> Expect.equal
+                        ("{\"tag\":\"input\",\"namespace\":\"\",\"attrs\":{\"id\":\"name\"},\"props\":{},\"events\":{"
+                            ++ "\"blur\":{\"preventDefault\":true,\"stopPropagation\":false,\"include\":[],\"throttle\":10},"
+                            ++ "\"focus\":{\"preventDefault\":false,\"stopPropagation\":false,\"include\":[]},"
+                            ++ "\"keydown\":{\"preventDefault\":false,\"stopPropagation\":true,\"include\":[\"key\"],\"debounce\":50}},\"children\":[]}"
+                        )
         , test "routes through a memo to what it built" <|
             \_ ->
                 Event.route (incoming [ 1, 0 ] "click" noPayload)
@@ -231,6 +252,24 @@ suite =
                         |> Expect.equal "{}"
             ]
         ]
+
+
+{-| A handler of your own, typed so options can wrap it.
+-}
+onEnter : msg -> Attr listener msg
+onEnter msg =
+    Events.custom "keydown"
+        (Events.include [ "key" ])
+        (Events.key
+            |> Decode.andThen
+                (\key ->
+                    if key == "Enter" then
+                        Decode.succeed msg
+
+                    else
+                        Decode.fail "not Enter"
+                )
+        )
 
 
 enterOrEscape : Element Msg

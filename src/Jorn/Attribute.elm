@@ -1,5 +1,5 @@
 module Jorn.Attribute exposing
-    ( Attribute
+    ( Attribute, Attr
     , attribute, property, none
     , class, classes, id, style, styles, title, lang, dir, data, tabindex, hidden, inert
     , accesskey, autocapitalize, autocorrect, autofocus, contenteditable, draggable
@@ -56,7 +56,7 @@ wherever the browser would follow or load it. To put HTML in an element, use
 
 # Types
 
-@docs Attribute
+@docs Attribute, Attr
 
 
 # Primitives
@@ -197,7 +197,17 @@ import Json.Encode as Encode exposing (Value)
 {-| An attribute, property, or event handler on an element.
 -}
 type alias Attribute msg =
-    Vdom.Attribute msg
+    Attr () msg
+
+
+{-| What every attribute is underneath. Its first type is only there so the
+options in `Jorn.Event` take nothing but event handlers: a handler is an
+`Attr` of any kind, so it fits both an option and an element's list, and
+everything in this module is an `Attribute`, which an option won't take. See
+`Jorn.Event.Listener`.
+-}
+type alias Attr kind msg =
+    Vdom.Attribute kind msg
 
 
 {-| Any HTML attribute. Within one element the last attribute with a name

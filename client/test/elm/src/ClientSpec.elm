@@ -349,7 +349,7 @@ element depth =
             )
 
 
-attribute : Generator (Vdom.Attribute ())
+attribute : Generator (Vdom.Attribute () ())
 attribute =
     Random.uniform (Random.map Attr.class (Random.uniform "" [ "x", "y" ]))
         [ Random.map (Attr.attribute "title") (Random.uniform "" [ "x", "y", "\"&\u{00A0}" ])
@@ -361,20 +361,21 @@ attribute =
         , Random.map (\n -> Attr.property "config" (Encode.list Encode.int (List.range 0 n))) (Random.int 0 2)
         , Random.map3
             (\name prevent advanced ->
-                (if prevent then
-                    Events.preventDefault
+                let
+                    handler =
+                        if advanced then
+                            -- No page asks it here, as in server mode, so only
+                            -- its options apply, whatever it answers.
+                            Events.advanced name (Decode.succeed { message = (), preventDefault = True, stopPropagation = True })
 
-                 else
-                    identity
-                )
-                    (if advanced then
-                        -- No page asks it here, as in server mode, so only
-                        -- its options apply, whatever it answers.
-                        Events.advanced name (Decode.succeed { message = (), preventDefault = True, stopPropagation = True })
+                        else
+                            Events.on name (Decode.succeed ())
+                in
+                if prevent then
+                    Events.preventDefault handler
 
-                     else
-                        Events.on name (Decode.succeed ())
-                    )
+                else
+                    handler
             )
             (Random.uniform "click" [ "input", "mouseover" ])
             (Random.uniform True [ False ])
@@ -386,7 +387,7 @@ attribute =
 {-| One attribute per name, so the comparison isn't muddied by an element
 carrying, say, both an attribute and a property called `checked`.
 -}
-dedupe : List (Vdom.Attribute msg) -> List (Vdom.Attribute msg)
+dedupe : List (Vdom.Attribute kind msg) -> List (Vdom.Attribute kind msg)
 dedupe attributes =
     List.foldl
         (\attr ( seen, acc ) ->
@@ -405,7 +406,7 @@ dedupe attributes =
         |> Tuple.second
 
 
-attrName : Vdom.Attribute msg -> String
+attrName : Vdom.Attribute kind msg -> String
 attrName attr =
     case attr of
         Vdom.Attr n _ ->
@@ -501,7 +502,7 @@ labelChildren kids next =
         kids
 
 
-relabel : String -> Vdom.Attribute () -> Vdom.Attribute String
+relabel : String -> Vdom.Attribute kind () -> Vdom.Attribute kind String
 relabel id attr =
     case attr of
         Vdom.Attr n v ->
