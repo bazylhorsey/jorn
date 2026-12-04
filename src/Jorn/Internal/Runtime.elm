@@ -271,7 +271,7 @@ mount config painted live =
 mountMessage : Config flags model msg -> Bool -> Live model msg -> ( Live model msg, Value )
 mountMessage config painted live =
     numbered
-        (( "mount", Jorn.Patch.encodeHtml live.screen )
+        (( "mount", Jorn.Patch.encodeElement live.screen )
             :: List.filterMap identity
                 [ ifTrue painted ( "painted", Encode.bool True )
                 , Maybe.map (\_ -> ( "routing", Encode.bool True )) config.routing

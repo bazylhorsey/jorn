@@ -50,7 +50,7 @@ Statuses: **done** is available today. **partial** is available with a stated di
 
 | Feature | Status | Notes |
 |---|---|---|
-| Mount (encode a whole tree) | done | `Jorn.Patch.encodeHtml` |
+| Mount (encode a whole tree) | done | `Jorn.Patch.encodeElement` |
 | Diff and patch encoding | done | `Jorn.Patch`, specified in [PROTOCOL.md](PROTOCOL.md) |
 | Event decoding and routing | done | Built into the runtime, in both modes, and public as `Jorn.ServerComponent.decodeEvent` for hosts that route events themselves. |
 

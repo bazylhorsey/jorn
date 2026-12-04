@@ -152,7 +152,7 @@ suite =
         , test "onSubmitFields prevents default and asks the page for the fields" <|
             \_ ->
                 Html.form [ Events.onSubmitFields Submitted ] []
-                    |> Jorn.Patch.encodeHtml
+                    |> Jorn.Patch.encodeElement
                     |> Encode.encode 0
                     |> Expect.equal """{"tag":"form","events":{"submit":{"preventDefault":true,"include":["formFields"]}}}"""
         , test "an advanced handler answers with its message and what to prevent" <|
@@ -179,7 +179,7 @@ suite =
         , test "an advanced handler tells the page to ask, and options still apply" <|
             \_ ->
                 Html.input [ Events.include [ "key" ] (Events.preventDefault (Events.advanced "keydown" (Decode.map (\k -> { message = Typed k, preventDefault = False, stopPropagation = False }) Events.key))) ]
-                    |> Jorn.Patch.encodeHtml
+                    |> Jorn.Patch.encodeElement
                     |> Encode.encode 0
                     |> Expect.equal """{"tag":"input","events":{"keydown":{"preventDefault":true,"include":["key"],"advanced":true}}}"""
         , test "options wrap a handler of your own, and the result goes in an element's list" <|
@@ -194,7 +194,7 @@ suite =
                       else
                         Attribute.none
                     ]
-                    |> Jorn.Patch.encodeHtml
+                    |> Jorn.Patch.encodeElement
                     |> Encode.encode 0
                     |> Expect.equal
                         ("{\"tag\":\"input\",\"attrs\":{\"id\":\"name\"},\"events\":{"

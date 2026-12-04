@@ -744,14 +744,14 @@ wire =
         , test "golden mount encoding" <|
             \_ ->
                 Html.button [ Attr.disabled True, Events.onClick () ] [ Element.text "go" ]
-                    |> Jorn.Patch.encodeHtml
+                    |> Jorn.Patch.encodeElement
                     |> Encode.encode 0
                     |> Expect.equal
                         """{"tag":"button","attrs":{"disabled":""},"events":{"click":{}},"children":[{"text":"go"}]}"""
         , test "golden SVG encoding: a namespace is there when it isn't HTML's" <|
             \_ ->
                 Element.namespaced "http://www.w3.org/2000/svg" "svg" [ Attr.attribute "viewBox" "0 0 1 1" ] []
-                    |> Jorn.Patch.encodeHtml
+                    |> Jorn.Patch.encodeElement
                     |> Encode.encode 0
                     |> Expect.equal
                         """{"tag":"svg","namespace":"http://www.w3.org/2000/svg","attrs":{"viewBox":"0 0 1 1"}}"""
@@ -771,7 +771,7 @@ wire =
         , test "golden debounce and throttle encoding" <|
             \_ ->
                 Html.input [ Events.debounce 300 (Events.onInput identity), Events.throttle 100 (Events.on "scroll" (Decode.succeed "")) ]
-                    |> Jorn.Patch.encodeHtml
+                    |> Jorn.Patch.encodeElement
                     |> Encode.encode 0
                     |> Expect.equal
                         """{"tag":"input","events":{"input":{"include":["target.value"],"debounce":300},"scroll":{"throttle":100}}}"""
@@ -861,7 +861,7 @@ so the same subtree in the same place in both trees is skipped.
 -}
 memoOf : Element msg -> Element msg
 memoOf content =
-    Element.memo [ Jorn.Patch.encodeHtml content ] (\() -> content)
+    Element.memo [ Jorn.Patch.encodeElement content ] (\() -> content)
 
 
 {-| Mostly keyed, from a small alphabet so keys repeat and lists overlap, with

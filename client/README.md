@@ -106,7 +106,7 @@ const jorn = connect(document.getElementById("app"), {
   send: (event) => socket.send(JSON.stringify(event)),
 });
 
-jorn.mount(tree);    // once, with the output of Jorn.Patch.encodeHtml
+jorn.mount(tree);    // once, with the output of Jorn.Patch.encodeElement
 jorn.patch(patches); // after every update, with the output of Jorn.Patch.encode
 ```
 

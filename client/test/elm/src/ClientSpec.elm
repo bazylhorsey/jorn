@@ -70,9 +70,9 @@ update msg model =
                                 Jorn.Internal.Patch.diffKeeping a b
                         in
                         Encode.object
-                            [ ( "a", Jorn.Patch.encodeHtml a )
-                            , ( "b", Jorn.Patch.encodeHtml b )
-                            , ( "c", Jorn.Patch.encodeHtml c )
+                            [ ( "a", Jorn.Patch.encodeElement a )
+                            , ( "b", Jorn.Patch.encodeElement b )
+                            , ( "c", Jorn.Patch.encodeElement c )
                             , ( "html", Encode.list (Encode.string << Jorn.Element.toString) [ a, b, c ] )
                             , ( "ab", Jorn.Patch.encode ab )
                             , ( "bc", Jorn.Patch.encode (Jorn.Patch.diff keptB c) )
@@ -305,7 +305,7 @@ memo depth =
 
 memoOf : Vdom.Element () -> Vdom.Element ()
 memoOf content =
-    Jorn.Element.memo [ Jorn.Patch.encodeHtml content ] (\() -> content)
+    Jorn.Element.memo [ Jorn.Patch.encodeElement content ] (\() -> content)
 
 
 {-| Raw HTML, with and without elements inside, so the test also checks that
