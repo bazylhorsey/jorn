@@ -38,7 +38,9 @@ effect:
 In client mode all three run in the browser. In server mode, commands and
 paint timing run on the server, and patcher instructions go to the page over
 the socket. Commands then use the server's clock, time zone and network, so
-HTTP requests need absolute URLs and carry no cookies.
+HTTP requests need absolute URLs and carry no cookies. A `client` or `call`
+that names one of the server's own effects runs on the server instead, so
+`update` can reach a database or anything else only the server can.
 
 
 # Effects
@@ -191,6 +193,9 @@ event name detail =
 This is how to reach browser APIs that Elm doesn't cover. Nothing comes
 back: to get a result, use `call`.
 
+In server mode, the page runs it, unless `attach` has a server effect by
+that name, which runs on the server instead.
+
 -}
 client : String -> Value -> Effect msg
 client name payload =
@@ -221,6 +226,24 @@ the page to reconnect to its session, and a call in patches the page never
 applied is sent again with the whole view, so every call is answered once,
 unless the session ends first.
 
+Server code is called the same way. When `attach` has an effect by the
+call's name, the server runs it instead of the page, with the payload and the
+session's flags, so `update` can query a database:
+
+    -- Elm
+    Effect.call "posts" (Encode.int page) (Decode.list post) GotPosts
+
+    // JavaScript, on the server
+    attach(server, {
+      path: "/app",
+      program: Elm.Main,
+      effects: { posts: (page, { flags }) => db.posts(flags.user, page) },
+    });
+
+It runs once, and isn't sent to the page. An app that runs in the page has
+no server, so its page's `effects` answer the same call, for example with a
+`fetch` to an API.
+
 -}
 call : String -> Value -> Decoder a -> (Result CallError a -> msg) -> Effect msg
 call name payload decoder toMsg =
@@ -229,7 +252,8 @@ call name payload decoder toMsg =
 
 {-| Why a `call` gave no value.
 
-  - `NotRegistered`: the page has no function by that name.
+  - `NotRegistered`: there's no function by that name, in the page or, in
+    server mode, on the server.
   - `Failed`: the function threw, or its promise rejected. This is the
     error's message.
   - `BadValue`: what it gave back didn't decode.
