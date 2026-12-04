@@ -577,14 +577,14 @@ type PageSocket = WebSocket & { missedPing?: boolean; link?: Link };
  * `maxReplayBytes` of them. A page that closes on purpose ends its session
  * straight away.
  *
- * There are limits, so one page can't use up the server: `maxSessions`
- * running at once (4,000, counting ones waiting for their page),
+ * There are limits, so one page can't use up the server:
  * `maxMessagesPerSecond` from a page (1,000, in bursts of up to twice that,
  * not counting the `painted` messages the server asks for), `maxPayload`
  * bytes in a message from a page (1 MB), and `maxBuffered` bytes waiting to
  * go to a page that isn't reading them (16 MB). A page past that is taken
- * for gone, and gets what it missed when it reconnects. server/README.md
- * has what a session costs, to set them by.
+ * for gone, and gets what it missed when it reconnects. `maxSessions` limits
+ * the sessions running at once, counting ones waiting for their page, only
+ * when you set it. server/README.md has what a session costs, to set it by.
  *
  * `onSession` is how server code reaches the sessions. It's called as each
  * session starts, with the program's ports other than `toJorn` and
@@ -615,7 +615,7 @@ export function attach(
     maxReplayBytes = 1 << 20,
     poll = 25_000,
     transports = ["websocket", "sse", "polling"],
-    maxSessions = 4_000,
+    maxSessions = Infinity,
     maxMessagesPerSecond = 1_000,
     maxPayload = 1 << 20,
     maxBuffered = 16 << 20,

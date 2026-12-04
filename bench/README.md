@@ -111,5 +111,6 @@ A session renders at most one frame every 16 ms, and frames cost more than
 the events that cause them, so a page sending 1,000 events a second costs
 about what one sending 250 does. That's why `maxMessagesPerSecond` is 1,000:
 well above what pages send, and low enough that the events cost no more than
-the frames. `maxSessions` is 4,000, which take under 1 GiB of memory when
-they're as busy as these.
+the frames. `maxSessions` has no default, since what a server holds depends
+on its memory and on the program, but 4,000 sessions as busy as these take
+under 1 GiB.
