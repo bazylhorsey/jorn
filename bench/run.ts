@@ -143,7 +143,7 @@ const cases = [
 
 // ---- Measuring --------------------------------------------------------------
 
-const browser = await playwright.chromium.launch();
+const browser = await playwright.chromium.launch(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {});
 
 // The page's main thread time, in milliseconds, for one click and the
 // rendering it causes.
