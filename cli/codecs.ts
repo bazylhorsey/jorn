@@ -118,7 +118,8 @@ async function writeAll(out: string, cwd: string, answer: Exclude<Answer, { need
   for (const { name, text } of answer.modules) wanted.set(join(out, ...name.split(".")) + ".elm", text);
   wanted.set(join(out, "codecs.d.ts"), answer.typescript);
 
-  const stale = (await ours(join(out, "Codecs"))).filter((path) => !wanted.has(path));
+  // Sorted, since runtimes list a folder in different orders.
+  const stale = (await ours(join(out, "Codecs"))).filter((path) => !wanted.has(path)).sort();
   const changed: string[] = [];
   for (const [path, text] of wanted) {
     if ((await readFile(path, "utf8").catch(() => null)) !== text) changed.push(path);
