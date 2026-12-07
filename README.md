@@ -133,7 +133,7 @@ It's not a good choice, yet or at all, for:
 
 **On a server, a few things change.** Commands use the server's clock, time zone and network, so `Time.here` gives the server's zone and HTTP URLs must be absolute. `Browser.Dom`, `Browser.Events` and `elm/file` need a page: `Browser.Events` subscriptions never fire there, and `Browser.Dom` and `elm/file` stop the server's process. Jorn's own effects do those jobs from the page: `Effect.focus`, `Effect.scrollIntoView`, and `Effect.call` for anything else. [server/README.md](https://github.com/bazylhorsey/jorn/blob/main/server/README.md#commands-on-the-server) has the whole list.
 
-After 1.0, Jorn widens this (see the [roadmap](#roadmap)): generated encoders for apps in the browser that talk to a server, sessions that survive a deploy, and typed SQL.
+After 1.0, Jorn widens this (see the [roadmap](#roadmap)). `jorn codecs` writes JSON encoders and decoders for your own types, with TypeScript types for the server code on the other end ([cli/README.md](https://github.com/bazylhorsey/jorn/blob/main/cli/README.md#codecs-for-your-types)). Next come sessions that survive a deploy.
 
 ## The problem, in plain terms
 
@@ -213,9 +213,10 @@ On the server, a small JavaScript runtime runs each connected user's session as 
 | v0.4 | URL routing, static site builds, and messaging a running app from JavaScript | **Done** |
 | v0.5 | Static sites: server-side rendering with hydration, minified builds, a dev server that reloads the page, and querying and simulating apps in tests | **Done** |
 | v1.0 | The full feature set: components as custom elements (shadow DOM, slots, forms, lifecycle and contexts), calling server code from `update`, server components over server-sent events and polling, the server on Deno and Bun as well as Node, a dev server for apps on a server with Tailwind CSS in builds, the JavaScript written in TypeScript, and the Elm package registry | **Done** |
-| After 1.0 | Generated encoders for types shared by the browser and the server, sessions kept across deploys with typed migrations, and typed SQL queries | Future work |
+| v1.1 | Codecs generated from your types, and sessions kept across deploys with typed migrations | In progress |
+| After 1.1 | Typed SQL queries | Future work |
 
-Server components already need no API layer: `update` runs on the server, and only events and patches cross the network. After 1.0, generated encoders bring the same to apps running in the browser, and typed migrations let a deploy keep every session. Those finish the "no API layer" and "deploys that don't drop anyone" parts of the claim above, once the full feature set is done. Throughout, the aim is for Jorn to be as fast as Elm allows, and [`bench/`](https://github.com/bazylhorsey/jorn/blob/main/bench/README.md) measures how close it is to elm/html. Feature-by-feature status is in [ROADMAP.md](https://github.com/bazylhorsey/jorn/blob/main/ROADMAP.md).
+Server components already need no API layer: `update` runs on the server, and only events and patches cross the network. Generated codecs give apps running in the browser the next best thing: the JSON they send and get back is checked against your Elm types on both ends. In 1.1, typed migrations let a deploy keep every session. Those finish the "no API layer" and "deploys that don't drop anyone" parts of the claim above, once the full feature set is done. Throughout, the aim is for Jorn to be as fast as Elm allows, and [`bench/`](https://github.com/bazylhorsey/jorn/blob/main/bench/README.md) measures how close it is to elm/html. Feature-by-feature status is in [ROADMAP.md](https://github.com/bazylhorsey/jorn/blob/main/ROADMAP.md).
 
 ## Standing on shoulders
 

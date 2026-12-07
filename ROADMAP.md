@@ -86,10 +86,10 @@ The full feature set comes first. These build on it, and start once 1.0 is out.
 
 | Feature | Status | Notes |
 |---|---|---|
-| Generated encoders for types shared by the browser and the server | todo | For apps running in the browser that talk to a server. Server components don't need them: only events and patches cross the network. |
+| Generated encoders for types shared by the browser and the server | done | `jorn codecs` reads your types and writes JSON encoders and decoders for them as plain Elm, and TypeScript types for the same JSON, for server code that `Effect.call` runs. It stops at anything that isn't data, like a function in the model, and says where it is. `--check` keeps them up to date in CI. |
 | Keeping sessions across a deploy | todo | Reattach each page to its session when the new version starts. |
 | Session snapshots and typed migrations across deploys | todo | |
-| Typed SQL queries | todo | Elm functions and decoders generated from `.sql` files and the types the database reports for them, running through server effects. |
+| Typed SQL queries | todo | Elm functions and decoders generated from `.sql` files and the types the database reports for them, running through server effects. Until then, a TypeScript SQL tool in a server effect, typed with the types `jorn codecs` writes, checks both ends ([cli/README.md](cli/README.md#server-code-typed)). |
 
 ## Performance
 

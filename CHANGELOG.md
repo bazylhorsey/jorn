@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `jorn codecs` writes JSON encoders and decoders for your own types, as plain Elm in `generated/Codecs/`, and TypeScript types for the same JSON in `generated/codecs.d.ts` (#56). It reads your Elm with elm-syntax, so there's nothing to annotate: give it types like `Main.Model`, or modules, and it covers everything they refer to, packages' types included. Anything that can't be encoded, like a function, a command or an opaque type, stops it with the path to the field that holds it, and a module can supply its own `encodeX` and `xDecoder` for a type. `--check` fails when the files are out of date, for CI. Types listed under `codecs` in `package.json` are written by `jorn build` and `jorn dev` before they build. The package has it as `jorn/codecs`. cli/README.md has the JSON for each kind of type, and how a server effect's function takes the TypeScript types.
+
 ## 1.0.2 (2026-12-04)
 
 The `jorn` command gets smaller output and moves its logic into Elm. The Elm package is the same as 1.0.1's apart from the README, whose links now point at this release's files.
