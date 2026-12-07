@@ -39,8 +39,16 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
+      # elm publish compares the code with the object GitHub's API names for
+      # the tag. For an annotated tag that is the tag object, not its commit,
+      # and checkout fetches only the commit, so the check fails as "local
+      # changes". Fetching the tag brings the tag object along.
+      - name: Fetch the tag object
+        run: git fetch --depth=1 origin "+refs/tags/$TAG:refs/tags/$TAG"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
