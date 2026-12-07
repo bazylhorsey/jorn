@@ -4,7 +4,7 @@
 
 Jorn is an attempt to build the web framework that doesn't make you choose. Today every serious option wins on one axis by giving up another. Jorn's bet is that with the right language, you can have all of them at once.
 
-> **Status: 1.0.** Jorn has the feature set it set out to have: every HTML, SVG and MathML element and attribute, keyed lists, fragments, memoized subtrees, effects, an app runtime with URL routing, server-side rendering and hydration, static site builds, a dev server, and tests that query views and simulate apps without a browser. Apps run in the browser, as static sites, or on a server, in Node, Deno or Bun, that streams them to the page over websockets, server-sent events or polling, reconnects, catches up, and lets `update` call your server code. Components package an app as a custom element any page or framework can use. All of it is a pure Elm virtual DOM with a tested wire protocol and patcher. The rest of this page describes where it's going. See the [roadmap](https://github.com/bazylhorsey/jorn/blob/main/ROADMAP.md).
+> **Status: 2.0.** Jorn has the feature set it set out to have: every HTML, SVG and MathML element and attribute, keyed lists, fragments, memoized subtrees, effects, an app runtime with URL routing, server-side rendering and hydration, static site builds, a dev server, and tests that query views and simulate apps without a browser. Apps run in the browser, as static sites, or on a server, in Node, Deno or Bun, that streams them to the page over websockets, server-sent events or polling, reconnects, catches up, and lets `update` call your server code. Components package an app as a custom element any page or framework can use. All of it is a pure Elm virtual DOM with a tested wire protocol and patcher. The rest of this page describes where it's going. See the [roadmap](https://github.com/bazylhorsey/jorn/blob/main/ROADMAP.md).
 
 ## What it looks like
 
@@ -50,7 +50,7 @@ import { start } from "./jorn.js";
 start(Elm.Main, document.getElementById("app"));
 ```
 
-Each click runs `update`, diffs the new view against the old one in Elm, and sends the page one patch: set the button's text.
+Each click runs `update`, and Elm's own virtual DOM, `elm/virtual-dom`, sets the button's text, as in any Elm app: a Jorn program is a `Browser.element` underneath.
 
 The same program runs on a server without changes, in Node, Deno or Bun. `attach` from [Jorn's server runtime](https://github.com/bazylhorsey/jorn/tree/main/server) runs one instance of it for each page, and `stream` shows it in the page over a websocket, or server-sent events or polling where websockets can't go:
 
@@ -73,11 +73,11 @@ stream(document.getElementById("app"), "/app");
 | `Jorn.ServerComponent` | Put a server component anywhere in a page, as an element. |
 | `Jorn.Static` | Describe a static site in Elm: pages from your views, and the files that go with them. |
 | `Jorn.Dev.Query`, `Jorn.Dev.Simulate` | Test views and apps with `elm-test`: find elements, then click, type and submit, without a browser. |
-| [`jorn.js`](https://github.com/bazylhorsey/jorn/tree/main/client) | The browser side: apply patches to the DOM and report events back. No dependencies. |
+| [`jorn.js`](https://github.com/bazylhorsey/jorn/tree/main/client) | The browser side: start apps and components in the page, and show server components, applying their patches to the DOM and reporting events back. No dependencies. |
 | [`jorn/server`](https://github.com/bazylhorsey/jorn/tree/main/server) | The server side: run a program on Node, Deno or Bun, one session per page, over a websocket, server-sent events or polling. |
 | [`jorn`](https://github.com/bazylhorsey/jorn/tree/main/cli) | `jorn build`: write a `Jorn.Static` site to a folder that any static host serves. `jorn dev`: serve it while you work, rebuilt and reloaded on every change. |
 
-[examples/todos](https://github.com/bazylhorsey/jorn/tree/main/examples/todos) is a complete app, written the way Jorn apps are meant to be. Underneath, the page and the program only exchange JSON: events go in, and only what changed comes back out. A click and a keystroke look like this:
+[examples/todos](https://github.com/bazylhorsey/jorn/tree/main/examples/todos) is a complete app, written the way Jorn apps are meant to be. On a server, the page and the program only exchange JSON: events go in, and only what changed comes back out. A click and a keystroke look like this:
 
 ```
 page -> app {"path":[4],"name":"click","event":{}}
@@ -102,10 +102,10 @@ elm install elm/json
 
 URL routing with `Jorn.Navigation` also needs `elm/url`.
 
-The JavaScript side comes with each [release](https://github.com/bazylhorsey/jorn/releases). `jorn.js` is the script for the page, with its types in `jorn.d.ts`. `jorn-1.0.2.tgz` is a package with that script as `jorn/client`, the server runtime as `jorn/server`, and the `jorn` command, for Node 22.18 or newer, Deno and Bun:
+The JavaScript side comes with each [release](https://github.com/bazylhorsey/jorn/releases). `jorn.js` is the script for the page, with its types in `jorn.d.ts`. `jorn-2.0.0.tgz` is a package with that script as `jorn/client`, the server runtime as `jorn/server`, and the `jorn` command, for Node 22.18 or newer, Deno and Bun:
 
 ```
-npm install https://github.com/bazylhorsey/jorn/releases/download/1.0.2/jorn-1.0.2.tgz
+npm install https://github.com/bazylhorsey/jorn/releases/download/2.0.0/jorn-2.0.0.tgz
 ```
 
 Bun installs it with `bun add` and the same address. Deno runs it once npm has installed it, since Deno can't install a package from an address.
@@ -195,9 +195,9 @@ flowchart LR
     P --> DOM["The page"]
 ```
 
-Your component's `view` produces a tree of plain Elm data. When state changes, Jorn compares the old tree with the new one and produces a small list of patches ("set this text," "add this attribute," "append these children"). A tiny script in the browser applies them to the page and reports user events back.
+Your component's `view` produces a tree of plain Elm data. On a server, when state changes, Jorn compares the old tree with the new one and produces a small list of patches ("set this text," "add this attribute," "append these children"). A tiny script in the browser applies them to the page and reports user events back.
 
-The important part: **the browser runs the exact same pipeline.** In client mode, the component runs in the browser and sends patches to the same patcher, locally. One rendering path, one protocol, everywhere. That's what makes moving a component between server and client a configuration change.
+In the browser, the same program is a `Browser.element`. Its view goes through Elm's own virtual DOM, `elm/virtual-dom`, which diffs and draws it in the page and handles its events there, about as fast as an `elm/html` app. Until 2.0 the page ran the server's pipeline locally, diffing in Elm and patching through `jorn.js`, which spent 1.7 to 3.7 times as long running script as `elm/html` (see [bench](https://github.com/bazylhorsey/jorn/tree/main/bench)). The program, its view and its effects are the same in both places, so moving a component between server and client is still a configuration change.
 
 On the server, a small JavaScript runtime runs each connected user's session as its own instance of your Elm program. A session whose program throws stops without taking the others with it. After 1.0 the runtime will snapshot session state, which is plain data, and migrate it across deploys, so a lost session can start again from its last snapshot.
 

@@ -39,7 +39,7 @@ Or put it anywhere in a page, or in a Jorn app's view, as an element, with `Jorn
 It's `jorn/server` in the package each release attaches, which brings its one dependency, [ws](https://github.com/websockets/ws). It needs Node 22.18 or newer, Deno or Bun:
 
 ```
-npm install https://github.com/bazylhorsey/jorn/releases/download/1.0.2/jorn-1.0.2.tgz
+npm install https://github.com/bazylhorsey/jorn/releases/download/2.0.0/jorn-2.0.0.tgz
 ```
 
 From a clone of this repository, run `npm install` at its root, and import this file, which Node runs as it is.

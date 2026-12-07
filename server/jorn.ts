@@ -35,6 +35,11 @@ import { WebSocketServer, type WebSocket } from "ws";
 import type { Answer, FromPage, FromProgram, Instruction, Port, Ports, Program, Resumed, ToPage, ToProgram, Transport } from "../client/jorn.ts";
 import { XMLHttpRequest } from "./http.ts";
 
+// What a program starts on here: an empty text node, which is what its view
+// always is off the page, so it never draws. Its start-up details, the first
+// of the pair its flags come in, say nothing, which means it sends patches.
+const NOWHERE = Object.freeze({ nodeType: 3, textContent: "" });
+
 export { XMLHttpRequest };
 export type { FromPage, Ports, Program, Resumed, ToPage };
 
@@ -130,7 +135,7 @@ export function render(
     }
     try {
       globalThis.XMLHttpRequest ??= XMLHttpRequest as unknown as typeof globalThis.XMLHttpRequest;
-      const app = program.init(flags === undefined ? {} : { flags });
+      const app = program.init({ node: NOWHERE, flags: [{}, flags ?? null] });
       out = app.ports?.[toJorn] ?? null;
       into = app.ports?.[fromJorn] ?? null;
       if (!out?.subscribe || !into?.send) {
@@ -200,7 +205,7 @@ export function session(
   }
   const { toJorn = "toJorn", fromJorn = "fromJorn" } = ports;
   globalThis.XMLHttpRequest ??= XMLHttpRequest as unknown as typeof globalThis.XMLHttpRequest;
-  const app = program.init(flags === undefined ? {} : { flags });
+  const app = program.init({ node: NOWHERE, flags: [{}, flags ?? null] });
   const out = app.ports?.[toJorn];
   const into = app.ports?.[fromJorn];
   if (!out?.subscribe || !into?.send) {

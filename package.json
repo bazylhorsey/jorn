@@ -1,6 +1,6 @@
 {
   "name": "jorn",
-  "version": "1.0.2",
+  "version": "2.0.0",
   "description": "The JavaScript side of Jorn: the browser patcher, the server runtime and the jorn command.",
   "license": "BSD-3-Clause",
   "private": true,

@@ -14,13 +14,18 @@ module Jorn.Internal.Vdom exposing
     , facts
     , flatten
     , handler
+    , isHandlerName
     , isScriptUrl
+    , keep
     , keys
     , map
     , mapAttribute
     , rawKeys
     , retag
     , root
+    , safeAttribute
+    , safeProperty
+    , splitOptions
     , toNode
     , unkey
     , validAttributeName
@@ -768,6 +773,124 @@ build html =
 
         Raw _ _ _ _ ->
             Nothing
+
+
+{-| Build a new tree's memos, keeping those of the last tree in the same
+place with the same dependencies: the very same values, so whatever draws
+the tree can tell they're unchanged without looking inside. Children are in
+the same place when they're at the same position, or, in a list with keys,
+have the same key.
+-}
+keep : Element msg -> Element msg -> Element msg
+keep old new =
+    let
+        newRoot =
+            root new
+    in
+    Maybe.withDefault newRoot (keepHelp (root old) newRoot)
+
+
+keepHelp : Element msg -> Element msg -> Maybe (Element msg)
+keepHelp old new =
+    case ( old, new ) of
+        ( Memo oldKey oldView, Memo newKey newView ) ->
+            if oldKey == newKey then
+                Just old
+
+            else
+                Just (keepMemo (root (oldView ())) newKey newView)
+
+        ( Memo _ oldView, _ ) ->
+            keepHelp (root (oldView ())) new
+
+        ( _, Memo newKey newView ) ->
+            Just (keepMemo old newKey newView)
+
+        ( Element oldNamespace oldTag _ _ oldChildren, Element namespace tag closing attributes children ) ->
+            if oldNamespace == namespace && oldTag == tag then
+                keepChildren (flatten oldChildren) (flatten children)
+                    |> Maybe.map (Element namespace tag closing attributes)
+
+            else
+                build new
+
+        _ ->
+            build new
+
+
+keepMemo : Element msg -> String -> (() -> Element msg) -> Element msg
+keepMemo old key view =
+    let
+        built =
+            root (view ())
+
+        content =
+            Maybe.withDefault built (keepHelp old built)
+    in
+    Memo key (\() -> content)
+
+
+keepChildren : List (Element msg) -> List (Element msg) -> Maybe (List (Element msg))
+keepChildren old new =
+    if List.any isKeyed new then
+        let
+            byKey =
+                Dict.fromList (rawKeys old)
+        in
+        mergeKept
+            (List.map2
+                (\( key, _ ) child ->
+                    keepKeyed (Dict.get key byKey |> Maybe.withDefault (Text "")) child
+                )
+                (rawKeys new)
+                new
+            )
+            new
+
+    else
+        mergeKept (keepPairs old new []) new
+
+
+keepKeyed : Element msg -> Element msg -> Maybe (Element msg)
+keepKeyed before child =
+    case child of
+        Keyed key wrapped ->
+            keepHelp before wrapped |> Maybe.map (Keyed key)
+
+        _ ->
+            keepHelp before child
+
+
+keepPairs : List (Element msg) -> List (Element msg) -> List (Maybe (Element msg)) -> List (Maybe (Element msg))
+keepPairs old new acc =
+    case ( old, new ) of
+        ( o :: os, n :: ns ) ->
+            keepPairs os ns (keepHelp o n :: acc)
+
+        ( [], n :: ns ) ->
+            keepPairs [] ns (build n :: acc)
+
+        ( _, [] ) ->
+            List.reverse acc
+
+
+mergeKept : List (Maybe (Element msg)) -> List (Element msg) -> Maybe (List (Element msg))
+mergeKept kept children =
+    if List.any (\k -> k /= Nothing) (List.map (Maybe.map (\_ -> ())) kept) then
+        Just (List.map2 Maybe.withDefault children kept)
+
+    else
+        Nothing
+
+
+isKeyed : Element msg -> Bool
+isKeyed element =
+    case element of
+        Keyed _ _ ->
+            True
+
+        _ ->
+            False
 
 
 buildAll : List (Element msg) -> Maybe (List (Element msg))

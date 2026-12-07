@@ -4,10 +4,10 @@ The `jorn` command, for static sites: `jorn build` writes one, and `jorn dev` se
 
 ## Building a site
 
-Each release has the command in its package, `jorn-1.0.2.tgz`. Install it once in the folder with your app's `elm.json`, giving `npm install` the package's address on the release, and run it there:
+Each release has the command in its package, `jorn-2.0.0.tgz`. Install it once in the folder with your app's `elm.json`, giving `npm install` the package's address on the release, and run it there:
 
 ```
-npm install --save-dev https://github.com/bazylhorsey/jorn/releases/download/1.0.2/jorn-1.0.2.tgz
+npm install --save-dev https://github.com/bazylhorsey/jorn/releases/download/2.0.0/jorn-2.0.0.tgz
 npx jorn build
 ```
 

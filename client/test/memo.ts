@@ -5,8 +5,8 @@
 // Build first: cd client/test/elm && elm make src/MemoSpec.elm --output=build/memo.js
 
 import { JSDOM } from "jsdom";
-import { createRequire } from "node:module";
 import { start } from "../jorn.ts";
+import { loadElm } from "./elm.ts";
 
 const { window } = new JSDOM("<!doctype html><html><body></body></html>");
 const { document } = window;
@@ -22,8 +22,7 @@ console.log = (line, ...rest) => {
   else log(line, ...rest);
 };
 
-const require = createRequire(import.meta.url);
-const { Elm } = require("./elm/build/memo.js");
+const Elm = loadElm(new URL("./elm/build/memo.js", import.meta.url), window);
 
 let failed = 0;
 function check(condition, what, detail = {}) {

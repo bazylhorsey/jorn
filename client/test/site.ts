@@ -10,15 +10,13 @@
 import { JSDOM } from "jsdom";
 import { createHash } from "node:crypto";
 import { existsSync, readFileSync } from "node:fs";
-import { createRequire } from "node:module";
 import { patcher } from "../../cli/build.ts";
 import { start } from "../jorn.ts";
+import { loadElm } from "./elm.ts";
 
 const out = new URL("../../examples/site/build/", import.meta.url);
 const read = (path) => readFileSync(new URL(path, out), "utf8");
 
-const require = createRequire(import.meta.url);
-const { Elm } = require("../../examples/site/build/main.js");
 
 let failed = 0;
 function check(condition, what, detail = {}) {
@@ -31,14 +29,15 @@ function check(condition, what, detail = {}) {
 const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 // The app, with a way to tell when it has sent its first view.
-function program() {
+function program(window) {
+  const Elm = loadElm(new URL("../../examples/site/build/main.js", import.meta.url), window);
   const state = { mounted: false };
   return {
     state,
     init(options) {
       const app = Elm.Main.init(options);
       app.ports.toJorn.subscribe((message) => {
-        if (message.mount) state.mounted = true;
+        if ("mount" in message) state.mounted = true;
       });
       return app;
     },
@@ -115,7 +114,7 @@ for (const page of pages) {
   if (page.h1) check(document.querySelector("h1")?.textContent === page.h1, `${page.file} shows ${page.h1} before the app starts`);
   if (page.title) check(title === page.title, `${page.file} has its title`, { title });
 
-  const main = program();
+  const main = program(window);
   const app = start(main, container);
   await until(() => main.state.mounted, `the app mounts over ${page.file}`);
   await wait(0);
@@ -137,7 +136,7 @@ for (const page of pages) {
   const { window } = new JSDOM(read("index.html"), { url: "https://example.com/" });
   const { document } = window;
   const container = document.getElementById("app");
-  const main = program();
+  const main = program(window);
   start(main, container);
   await until(() => main.state.mounted, "the app mounts over the front page");
   await wait(0);

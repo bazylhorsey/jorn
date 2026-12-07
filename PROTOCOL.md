@@ -129,7 +129,7 @@ An `id` that matches nothing, or a `client` name nobody registered, is reported 
 { "path": [1, 0], "name": "input", "event": { "target": { "value": "hi" } } }
 ```
 
-The client applies `preventDefault` and `stopPropagation` synchronously from the listener's options, then builds `event` from the dotted paths in `include`, skipping any path that goes through `__proto__`, `constructor` or `prototype`. When Elm runs in the same page (client mode), the client can pass the live event object instead, and `include` doesn't matter. Events the browser fires as a result of applying patches, like the `blur` some browsers send when a patch removes the focused element, are not reported. In client mode, `Jorn.application` routes each event to the handler that produced it. Hosts that route events themselves can use `Jorn.ServerComponent.decodeEvent`.
+The client applies `preventDefault` and `stopPropagation` synchronously from the listener's options, then builds `event` from the dotted paths in `include`, skipping any path that goes through `__proto__`, `constructor` or `prototype`. When Elm runs in the same page (client mode), its handlers get the live event object, and `include` doesn't matter unless the page started it with `strict`. Events the browser fires as a result of applying patches, like the `blur` some browsers send when a patch removes the focused element, are not reported. In client mode, `Jorn.application` routes each event to the handler that produced it. Hosts that route events themselves can use `Jorn.ServerComponent.decodeEvent`.
 
 **Form fields.** `formFields` in `include` isn't a field of the event: the client builds it. It finds the form, which is the event's target or the form the target belongs to, and sends the fields that form would submit as a list of `[name, value]` pairs, in order, with the button that submitted it last. Fields that are disabled, unchecked or have no name are left out, the way the browser leaves them out of a submission, and so are file inputs, since their contents can't be sent as text. An event with no form gets an empty list. In client mode the client adds `formFields` to the live event object, so the same decoder works in both modes.
 
@@ -139,11 +139,23 @@ The client applies `preventDefault` and `stopPropagation` synchronously from the
 
 **Deciding per event.** A handler made with `Event.advanced` has `"advanced": true` in its options: its decoder decides, for each event, whether to call `preventDefault` and `stopPropagation`, on top of what the options say. The browser needs to know before the listener returns, so the client can only ask when the program runs in the same page. In client mode it asks right after the static options, before the event is sent or held (see the client mode runtime, below), and applies a yes at once. If the handler's decoder fails, the answer is no. In server mode the answer would arrive after the browser has acted on the event, so the client doesn't ask: only the static options apply, and the event is sent as usual. A server never sees the question.
 
-**Debounce and throttle.** They run in the client, after `preventDefault` and `stopPropagation`, which still apply to every event. With `debounce`, the client holds the latest event back until none has fired for that long, then sends it. With `throttle`, it sends the first event straight away and holds the latest of the rest until the interval ends, which starts the next interval. With both, `throttle` caps how long `debounce` holds an event. A held event's fields are copied when it fires and its path is worked out when it's sent, and it's dropped if its element or handler is gone by then. Any event the client sends goes after the held events that fired before it, so a submit never overtakes debounced typing.
+**Debounce and throttle.** In client mode the program holds events itself, the same way. In server mode they run in the client, after `preventDefault` and `stopPropagation`, which still apply to every event. With `debounce`, the client holds the latest event back until none has fired for that long, then sends it. With `throttle`, it sends the first event straight away and holds the latest of the rest until the interval ends, which starts the next interval. With both, `throttle` caps how long `debounce` holds an event. A held event's fields are copied when it fires and its path is worked out when it's sent, and it's dropped if its element or handler is gone by then. Any event the client sends goes after the held events that fired before it, so a submit never overtakes debounced typing.
 
 ## Client mode runtime
 
-A `Jorn.simple`, `Jorn.application` or `Jorn.Navigation.application` program running in the page talks to `start` in `jorn.js` through its two ports. Apps never see these messages. They're listed here for anyone hosting a program some other way.
+A Jorn program is an `elm/browser` `Browser.element` whose flags are a pair: what the host tells the runtime, then the app's own flags. `start` in `jorn.js` passes the container's root node and
+
+```json
+[{ "direct": true, "strict": false, "url": "https://...", "early": [ ... ] }, flags]
+```
+
+`direct` says the program is in the page. It then draws its views itself with `elm/virtual-dom`, taking over the root node's HTML where it fits the first view, and its handlers are `elm/virtual-dom`'s, so no `patches` or `event` messages cross the ports: every `mount` is `null`, and every `patches` list is empty. `strict` makes handlers see only the event fields their `include` names, as on a server. `url` is the page's address, and `early` holds `fromJorn` messages, like a component's attributes, to apply before `init`. Every field can be left out. A host that runs the program anywhere else, like the server runtime or `register` asking a component to describe itself, passes `{}` and a stand-in node, `{ "nodeType": 3, "textContent": "" }`, which the program never draws into, and the program sends patches as below.
+
+`jorn.js` defines two properties on `Element.prototype` for what `elm/virtual-dom` can't set: `jornProperties`, an object of DOM properties to set, which puts back defaults for the names it no longer has and compares `value`, `checked` and `selected` with the live element, and `jornRawHtml`, the element's raw HTML.
+
+When something else changes the nodes the program drew, `elm/virtual-dom`'s next drawing can throw. `jorn.js` then sends `{ "redraw": true }`, at most once a second, and the program draws its whole view again.
+
+Apps never see these messages. They're listed here for anyone hosting a program some other way.
 
 Program to page, on `toJorn`:
 
@@ -151,7 +163,7 @@ Program to page, on `toJorn`:
 |---|---|
 | `{ "seq": n, "mount": node }` | Render the first view |
 | `{ "frame": true }` | Send `{ "frame": true }` back on the next animation frame |
-| `{ "seq": n, "patches": [...], "instructions": [...], "painted": bool }` | Apply the patches, then run the instructions. If `painted` is `true`, send `{ "painted": true }` back once both are done |
+| `{ "seq": n, "patches": [...], "instructions": [...], "painted": bool }` | Apply the patches, then run the instructions. If `painted` is `true`, send `{ "painted": true }` back once both are done. In the page, the patches are empty and the program has drawn the view itself, so instructions that need it, like `focus`, wait for the animation frame it draws in. `form-value`, `state` and the context instructions run straight away |
 | `{ "seq": n, "mount": node, "painted": bool }` | The answer to `remount`. Render the view, and send `{ "painted": true }` back if `painted` is `true` |
 | `{ "seq": n, "navigate": instruction }` | Change the address (see [URL routing](#url-routing)) |
 | `{ "html": "...", "title": "..." }` | The answer to `html`: the view as HTML, written by `Element.toString`, with the title if the program sets one |
@@ -188,6 +200,7 @@ Page to program, on `fromJorn`:
 | `{ "resume": n }` | A page that applied everything up to `seq` `n` is back. Answer with `resumed` (see [Server mode](#server-mode)) |
 | `{ "ping": true }` | Answer with `pong`, in any state. After a program throws, the server sends it to check that the Elm runtime still runs: a throw while Elm ran a command leaves the runtime stuck for every program in the same compiled file, and then nothing answers |
 | `{ "shutdown": true }` | Stop, and ignore everything after except `ping` |
+| `{ "redraw": true }` | Draw the whole view again, in the page |
 
 The program asks for a frame only when something changed, and every message that arrives before the frame is handled before its one diff, so a burst of events costs one render.
 
