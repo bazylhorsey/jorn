@@ -136,6 +136,7 @@ type alias Live model msg =
     , timers : Int
     , redraws : Int
     , html : VirtualDom.Node (Message msg)
+    , memos : Jorn.Internal.Browser.Memos msg
     }
 
 
@@ -277,6 +278,9 @@ begin config page url keep ( model, Effect.Effect items ) =
         screen =
             Maybe.withDefault view.body (Vdom.build view.body)
 
+        ( html, memos ) =
+            drawn page Jorn.Internal.Browser.noMemos screen
+
         initial =
             { page = page
             , model = model
@@ -304,7 +308,8 @@ begin config page url keep ( model, Effect.Effect items ) =
             , holding = Dict.empty
             , timers = 0
             , redraws = 0
-            , html = drawn page screen
+            , html = html
+            , memos = memos
             }
 
         -- The contexts `init` provides and subscribes to go with the first
@@ -581,13 +586,13 @@ arrive config kind state =
                     running (receive config kind live)
 
 
-drawn : Page -> Element msg -> VirtualDom.Node (Message msg)
-drawn page screen =
+drawn : Page -> Jorn.Internal.Browser.Memos msg -> Element msg -> ( VirtualDom.Node (Message msg), Jorn.Internal.Browser.Memos msg )
+drawn page memos screen =
     if page.direct then
-        Jorn.Internal.Browser.toHtml page.strict screen
+        Jorn.Internal.Browser.toHtml page.strict memos screen
 
     else
-        VirtualDom.text ""
+        ( VirtualDom.text "", memos )
 
 
 {-| A message from a handler with a debounce or a throttle, as `jorn.js`
@@ -1374,7 +1379,7 @@ render config live =
         ( patches, next ) =
             if ready.page.direct then
                 -- elm/virtual-dom diffs it, when it next draws.
-                ( [], Vdom.keep ready.screen view.body )
+                ( [], view.body )
 
             else
                 Jorn.Internal.Patch.diffKeeping ready.screen view.body
@@ -1389,15 +1394,18 @@ render config live =
             else
                 Nothing
 
+        ( html, memos ) =
+            if ready.page.direct then
+                drawn ready.page ready.memos next
+
+            else
+                ( ready.html, ready.memos )
+
         painted =
             { ready
                 | screen = next
-                , html =
-                    if ready.page.direct then
-                        drawn ready.page next
-
-                    else
-                        ready.html
+                , html = html
+                , memos = memos
                 , title = view.title
                 , instructions = []
                 , afterPaint = []

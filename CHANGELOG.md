@@ -14,7 +14,8 @@ Apps in the page draw through Elm's own virtual DOM. A Jorn program is now a `Br
 
 - `jorn.js` defines `jornProperties` and `jornRawHtml` on `Element.prototype`, for the properties, controlled fields and raw HTML that `elm/virtual-dom` can't set.
 - Debounce and throttle run in the program in the page, the same way as before. `form-value`, `state` and context instructions run as soon as `update` returns them, and the rest after the view is drawn.
-- Script elements in a view are drawn as `p` in the page, as `elm/virtual-dom` does, and a memo's subtree is drawn fresh, rather than taken over, when a page's HTML is taken over.
+- Script elements in a view are drawn as `p` in the page, as `elm/virtual-dom` does.
+- A memo whose dependencies are the same as last time, in the same place, is the very node it drew then, so `elm/virtual-dom` skips it without diffing it, and a memo in a page's HTML is taken over like the rest. Selecting one of 1,000 memoized rows takes about half the time elm/html takes without `Html.Lazy`.
 - `bench/profile.ts` profiles where the rendering benchmarks spend their time.
 
 ## 1.0.2 (2026-12-04)

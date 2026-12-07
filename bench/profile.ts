@@ -148,6 +148,11 @@ const cases = [
 
 const browser = await playwright.chromium.launch(process.env.CHROMIUM ? { executablePath: process.env.CHROMIUM } : {});
 
+// TOP=20 also lists the 20 functions that took the most time of their own,
+// averaged over the runs, for finding what to make faster.
+const top = Number(process.env.TOP ?? 0);
+const functions = new Map<string, number>();
+
 async function profile(app: number, benchmark: (typeof cases)[number]): Promise<Map<string, number>> {
   const context = await browser.newContext();
   const tab = await context.newPage();
@@ -199,6 +204,10 @@ async function profile(app: number, benchmark: (typeof cases)[number]): Promise<
     profile.samples.forEach((sample, index) => {
       const name = bucketOf(sample);
       times.set(name, (times.get(name) ?? 0) + profile.timeDeltas[index] / 1000);
+      if (top > 0) {
+        const own = `${apps[app].name}: ${nameOf(nodes.get(sample).callFrame)}`;
+        functions.set(own, (functions.get(own) ?? 0) + profile.timeDeltas[index] / 1000 / runs);
+      }
     });
     times.delete("not script");
     const script = [...times.values()].reduce((sum, time) => sum + time, 0);
@@ -233,6 +242,11 @@ for (const benchmark of cases) {
   const medians = names.map((name) => [name, ...samples.map((times) => median(times.map((time) => time.get(name) ?? 0)))] as [string, ...number[]]);
   medians.sort((a, b) => (a[0] === "total" ? 1 : b[0] === "total" ? -1 : Math.max(...(b.slice(1) as number[])) - Math.max(...(a.slice(1) as number[]))));
   console.log(`\n### ${benchmark.name}\n`);
+  if (top > 0) {
+    for (const [name, time] of [...functions].sort((a, b) => b[1] - a[1]).slice(0, top)) console.log(`${time.toFixed(2).padStart(7)} ms  ${name}`);
+    functions.clear();
+    console.log();
+  }
   console.log(`| Where | ${apps.map((app) => app.name).join(" | ")} |`);
   console.log(`|---|${apps.map(() => "--:").join("|")}|`);
   for (const [name, ...times] of medians) {

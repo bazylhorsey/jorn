@@ -35,47 +35,37 @@ as on a real first click.
 
 ## Results
 
-Median main thread time over 10 runs, in milliseconds, in Chromium 158.0.8127.36.
+Median main thread time over 5 runs, in milliseconds, in Chromium 158.0.8127.88.
 
 | Case | Jorn | Jorn, rows in memo | elm/html | elm/html, rows in lazy |
 |---|--:|--:|--:|--:|
-| create 1,000 rows | 93.0 | 101.2 | 66.9 | 62.6 |
-| replace 1,000 rows | 92.9 | 100.1 | 62.3 | 62.2 |
-| update every 10th row | 38.0 | 33.9 | 32.1 | 21.8 |
-| select a row | 17.5 | 8.5 | 12.9 | 3.4 |
-| swap rows | 38.7 | 29.4 | 21.6 | 10.5 |
-| remove a row | 29.1 | 19.6 | 23.6 | 12.7 |
-| create 10,000 rows | 799.9 | 813.7 | 623.9 | 594.8 |
-| append 1,000 rows | 115.5 | 93.2 | 74.8 | 64.2 |
-| clear 1,000 rows | 9.5 | 11.8 | 8.4 | 8.9 |
-| reverse 1,000 rows | 92.1 | 88.5 | 68.1 | 64.4 |
-| reverse 10,000 rows | 873.5 | 768.6 | 559.4 | 513.5 |
+| create 1,000 rows | 74.9 | 88.2 | 60.9 | 61.1 |
+| replace 1,000 rows | 76.9 | 80.9 | 58.8 | 76.2 |
+| update every 10th row | 39.5 | 26.1 | 29.5 | 21.4 |
+| select a row | 20.2 | 6.5 | 14.1 | 3.3 |
+| swap rows | 27.5 | 19.7 | 18.5 | 11.6 |
+| remove a row | 36.6 | 17.6 | 22.2 | 13.1 |
+| create 10,000 rows | 679.5 | 689.9 | 585.9 | 587.9 |
+| append 1,000 rows | 140.5 | 92.9 | 87.5 | 68.3 |
+| clear 1,000 rows | 6.8 | 6.9 | 8.4 | 7.5 |
+| reverse 1,000 rows | 67.0 | 52.4 | 57.6 | 56.3 |
+| reverse 10,000 rows | 637.2 | 550.2 | 585.4 | 509.2 |
 
 ## Reading them
 
-Jorn takes between 1.1 and 1.8 times as long as elm/html. Jorn is a pure Elm
-package: its view is diffed in Elm, the patches cross a port as JSON, and a
-small patcher in the page applies them. elm/html does both in its runtime's
-JavaScript. So each change costs Jorn more, and the difference shows most where
-many elements are created: every new element is built in Elm, encoded, and then
-created in the page.
+Since 2.0, a Jorn app in the page draws with elm/virtual-dom, as elm/html does.
+Each frame, Jorn's view is turned into elm/virtual-dom's nodes, and
+elm/virtual-dom diffs those and patches the page. That turning is what Jorn
+does on top of elm/html, about 6 milliseconds for a table of 1,000 rows, and
+the garbage it leaves. So creating and reordering many rows takes 1.1 to 1.25
+times as long as elm/html, and changing a few of 1,000 rows 1.4 to 1.6 times as
+long, since the whole table is turned again.
 
-Where a change touches a few rows, Jorn is within 6 milliseconds of elm/html.
-Attributes that are the same as last time are compared one by one and skipped,
-and children whose keys didn't change at either end of a list are diffed in
-place, so selecting, updating, removing and clearing rows do little more than
-walk the table.
-
-Keyed children are matched by sorting their keys, and placed with a longest
-increasing run and a Fenwick tree, so reordering n children takes O(n log n),
-and the rows that move are the fewest there can be. Swapping two rows far apart
-still sorts and places every row between them, which is why it's the case
-furthest behind.
-
-Rows in a memo aren't built or diffed while their dependencies stay the same,
-so selecting, swapping or removing one of 1,000 rows takes between a half and
-three quarters of the time it takes without. Creating rows takes a little
-longer, since each memo encodes its dependencies to compare them next time.
+Rows in a memo aren't built or turned while their dependencies stay the same:
+the program hands elm/virtual-dom the very node it drew last time, which it
+skips without looking inside. With memos, changing a few of 1,000 rows takes
+about as long as elm/html without `Html.Lazy`, or less, and 1.2 to 2 times as
+long as with it.
 
 ## Where the time goes
 
@@ -93,7 +83,8 @@ Set `CHROMIUM` to a browser's executable to use it instead of Playwright's,
 with this and with `run.ts`. The profiler adds a cost of its own, so its
 totals run higher than `run.ts`'s.
 
-Median of 5 runs, in milliseconds, of script time only:
+Before 2.0, Jorn diffed its views in Elm and patched the page from
+`jorn.js`. Median of 5 runs then, in milliseconds, of script time only:
 
 | Case | Where Jorn's time goes | Jorn's script | elm/html's script |
 |---|---|--:|--:|
@@ -107,7 +98,7 @@ Passing the patches through the port costs next to nothing: a port takes a
 work twice in two forms. On creation, Jorn builds its nodes, encodes them and
 then builds the DOM from the encoding, where elm/html builds the DOM from its
 nodes. On a change, Jorn's diff in Elm takes three to nine times as long as
-elm/virtual-dom's in JavaScript.
+elm/virtual-dom's in JavaScript. That's why 2.0 draws with elm/virtual-dom.
 
 ## The server
 

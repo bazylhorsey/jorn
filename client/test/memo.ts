@@ -84,6 +84,24 @@ check(built.length === 0, "reordering builds no row", { built });
 check(labels()[0] === "row 100" && labels()[95] === "row 5!!", "the rows moved", { labels: labels().slice(0, 3) });
 check($("row-5") === row, "keeping their DOM nodes");
 
+// A page's HTML with memoized rows in it is taken over, rows and all.
+{
+  const html = container.innerHTML;
+  const again = document.createElement("div");
+  again.innerHTML = html;
+  document.body.appendChild(again);
+  const before = [...again.querySelectorAll("*")];
+  const app = start(loadElm(new URL("./elm/build/memo.js", import.meta.url), window).MemoSpec, again);
+  await flushFrames();
+  const after = [...again.querySelectorAll("*")];
+  check(
+    after.length === before.length && after.every((node, index) => node === before[index]),
+    "a page's HTML with memoized rows is taken over without building its nodes again",
+    { before: before.length, after: after.length, kept: after.filter((node) => before.includes(node)).length },
+  );
+  app.shutdown();
+}
+
 if (failed) {
   log(`FAILED: ${failed} problems`);
   process.exit(1);
