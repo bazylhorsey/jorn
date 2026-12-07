@@ -50,6 +50,32 @@ From a clone of this repository, run `npm install` at its root, and import this 
 
 To serve pages with `Bun.serve` or `Deno.serve` instead, run each page's program with `session`, which has no transport, and move its messages over that server's websockets yourself (see [API](#api) and [PROTOCOL.md](../PROTOCOL.md#server-mode)).
 
+## Worker threads
+
+Give `attach` the file your program is compiled to, rather than the program, and it runs the sessions in worker threads, one for each of the machine's cores unless you set `workers`:
+
+```js
+attach(server, {
+  path: "/app",
+  program: new URL("./build/main.js", import.meta.url),
+  module: "Main", // the default; "Pages.Chat" for Elm.Pages.Chat
+  flags: ({ request, page }) => loadUser(request),
+});
+```
+
+Each thread loads its own copy of the program, and each session stays on one thread for as long as it runs. A new session starts a new thread until there are `workers` of them, and then goes to the one with the fewest sessions. Everything else stays on the main thread: the pages' connections, `authorize`, `flags`, the limits and heartbeats, `onSession` and `effects`. So your server code, like a database pool, runs in one place as before, and only the program runs in the threads. The ports `onSession` gets and the values server effects return cross between threads as copies, which works for anything a port takes, since Elm ports only take JSON values.
+
+That changes two things:
+
+- **A busy session holds up only the sessions on its own thread.** On one thread, every session waits while any one of them runs `update` or renders a big view. With the threads spread over the cores, the rest carry on. [`bench/server.ts`](../bench#the-server) has eight pages with 2,000 todos each typing nonstop next to one with 20 todos: on one thread, the quiet page waits 36 ms for its frame, and with four threads on a four-core machine, 6 ms, while the busy pages get twice as many frames.
+- **A thread that stops takes only its own sessions with it.** A throw that leaves the Elm runtime stuck, and `Browser.Dom` or `elm/file` called on the server, stop the process on one thread (see [When a program throws](#when-a-program-throws)). In a worker thread they stop that thread. Its pages reconnect and start over in new sessions, the next session starts a new thread, and the error is logged with `log.error`.
+
+A thread costs about 12 MB of memory on Node, 7 MB on Bun and 15 MB on Deno, and starts in about 15 ms. Each message between a page and its session takes about 35 µs longer, since it crosses from the main thread and back. For a small app with cheap updates, the main thread's work of reading the sockets is most of the cost, and threads don't add much speed. They pay off when updates or views are heavy, and keep one session's crash from reaching the rest either way.
+
+Node can't interrupt JavaScript while it runs, so a session stuck in a loop that never ends holds its thread, and every session on it, for good. Set `maxUpdateTime` to a number of milliseconds and a thread that doesn't answer within that time is stopped and replaced, as if it had crashed. It's off unless you set it, because a slow update on purpose, like a big report, looks the same from outside.
+
+`session` and `render` run the program on the thread that calls them, as before.
+
 ## HTML on first load
 
 `render` runs a program just long enough to get its first view, and gives it back as HTML, so the page shows the app before any script has loaded, and search engines read it. Give it the flags and the address the app will start with:
@@ -85,7 +111,7 @@ Commands run where the program runs, so its requests, clock and randomness are t
   - They can reach anything your server can, including addresses on your private network. Build URLs from values you trust, not from what a visitor typed.
 - **Time** is the server's. `Time.now` and `Time.every` work as usual, but `Time.here` gives the server's time zone. If your view shows local times, pass the page's offset in the flags (`-new Date().getTimezoneOffset()`, in minutes) and make a zone with `Time.customZone`.
 - **Random** works as usual, seeded from the server's clock.
-- **`Browser.Dom`, `Browser.Events` and `elm/file`** need a page. On the server, `Browser.Events` subscriptions never fire, and `Browser.Dom` tasks, `File.Select` and `File.Download` throw an error that stops the process, and every session with it (see [When a program throws](#when-a-program-throws)). Jorn's own effects do those jobs from the page: `Effect.focus`, `Effect.blur` and `Effect.scrollIntoView`, and `Effect.call` with a function the page registers for anything else, like measuring an element or picking a file.
+- **`Browser.Dom`, `Browser.Events` and `elm/file`** need a page. On the server, `Browser.Events` subscriptions never fire, and `Browser.Dom` tasks, `File.Select` and `File.Download` throw an error that stops the process, and every session with it, or with [worker threads](#worker-threads), only that thread and the sessions on it (see [When a program throws](#when-a-program-throws)). Jorn's own effects do those jobs from the page: `Effect.focus`, `Effect.blur` and `Effect.scrollIntoView`, and `Effect.call` with a function the page registers for anything else, like measuring an element or picking a file.
 - `Debug.log` prints on the server.
 
 ## URL routing
@@ -199,7 +225,7 @@ The server pings every socket every `heartbeat` milliseconds (30 seconds) and dr
 
 Each session gets a number in the logs. `attach` logs to `log.info` when a session starts, resumes or ends and why, and to `log.warn` and `log.error` when something goes wrong, quoting at most 1000 characters of what a page sent. Pass your own `log` to send these elsewhere.
 
-Every session runs on the one JavaScript thread, so a page sending nonstop slows every other session. That's the one limit `attach` sets unless you change it: a page sending more than 1,000 messages a second is disconnected. It sets none of the other three unless you do, and leaves the rest of protecting the server to you, as with a server you write yourself: one huge message also slows every session, and a server that runs out of memory stops with every session on it. A server open to anyone should set them, or limit pages in a proxy in front of it. [`bench/server.ts`](../bench#the-server) measures what sessions cost, to set them by, with the todos example holding 20 todos.
+Without [worker threads](#worker-threads), every session runs on the one JavaScript thread, so a page sending nonstop slows every other session, and with them, it slows the main thread that reads every page's messages. That's the one limit `attach` sets unless you change it: a page sending more than 1,000 messages a second is disconnected. It sets none of the other three unless you do, and leaves the rest of protecting the server to you, as with a server you write yourself: one huge message also slows every session, and a server that runs out of memory stops with every session on it. A server open to anyone should set them, or limit pages in a proxy in front of it. [`bench/server.ts`](../bench#the-server) measures what sessions cost, to set them by, with the todos example holding 20 todos.
 
 A session takes about 80 KiB of memory when it has only mounted, and about 230 KiB once it keeps as many messages to replay and views as it ever does, so 4,000 take under 1 GiB. A bigger model or view takes more, and JavaScript can't measure one session's memory, so the limit counts sessions: measure a session of your own program, and set `maxSessions` to what your server holds. Node gives its heap a share of the machine's memory: `node -p "v8.getHeapStatistics().heap_size_limit"` says how much, in bytes, and `--max-old-space-size` changes it.
 
@@ -211,13 +237,13 @@ A session's own memory stays bounded whatever you set: a page that comes back ge
 
 Elm code can throw: `modBy 0` does, and so does a recursion too deep for the stack, which a large enough message from a page can set off. When `update` or `view` throws on a page's message, on a frame, or on a message server code sends into a port, only that session stops. The error is logged, the page reconnects and starts over in a new session, and every other session carries on. `session` hands the error to `onCrash`. What a subscriber to one of the program's ports throws is logged, and the session carries on.
 
-A throw while Elm runs a command, like `update` with a task's result or an HTTP response, happens inside the Elm runtime that every session of the program shares, and leaves it stuck. Then the process stops with the error, so whatever runs it can start it again. `Browser.Dom` tasks and `elm/file` stop it the same way.
+A throw while Elm runs a command, like `update` with a task's result or an HTTP response, happens inside the Elm runtime that every session of the program on that thread shares, and leaves it stuck. On one thread, the process stops with the error, so whatever runs it can start it again. `Browser.Dom` tasks and `elm/file` stop it the same way. With [worker threads](#worker-threads), only that thread stops: its pages start over in new sessions, and every other thread's sessions carry on. `maxUpdateTime` stops a thread that's busy for too long, the same way.
 
 ## API
 
 | | |
 |---|---|
-| `attach(server, { program, path, flags, authorize, origins, ports, onSession, effects, transports, linger, replay, maxReplayBytes, heartbeat, poll, maxSessions, maxMessagesPerSecond, maxPayload, maxBuffered, log })` | Serve `program` to pages that connect to `path` on an HTTP server, over websockets, server-sent events or polling. Leaves other requests alone. Returns `{ sessions, close() }`. |
+| `attach(server, { program, module, workers, maxUpdateTime, path, flags, authorize, origins, ports, onSession, effects, transports, linger, replay, maxReplayBytes, heartbeat, poll, maxSessions, maxMessagesPerSecond, maxPayload, maxBuffered, log })` | Serve `program` to pages that connect to `path` on an HTTP server, over websockets, server-sent events or polling. Leaves other requests alone. `program` is a compiled program, like `Elm.Main`, or the file it's compiled to, as a `URL` or a path, to run the sessions in `workers` threads (one for each core), where `module` names the program in the file (`"Main"`) and `maxUpdateTime` replaces a thread that's busy for longer, in ms (off). Returns `{ sessions, close() }`. |
 | `render(program, { flags, url, ports, timeout, log })` | The program's first view as HTML: a promise of `{ html, title }`, with `title` only for an app that sets one. Rejects if the program won't start, or has no view within `timeout` milliseconds (5000). An app with URL routing needs `url`. |
 | `session(program, { send, flags, url, ports, replay, maxReplayBytes, effects, log, onCrash })` | Start one instance of `program` with no transport. `send` gets each message for the page, and the same as JSON. Hand the page's messages to `.receive(message)` and call `.close()` when it goes away. `url` is the page's address, which an app with URL routing needs to start. `.ports` are the program's own ports. Every message for the page but `handled` has a `seq`. With `replay`, the program keeps that many of the last ones, up to `maxReplayBytes` of them, and `.resume(seen)` gives a promise of what a page that comes back after applying `seen` should get before anything newer: `{ messages, remounted }`. If the program throws, the session stops and `onCrash` gets the error. For hosts that move the messages themselves. |
 | `XMLHttpRequest` | The one the first session defines for `elm/http` when the process has none. Set `globalThis.XMLHttpRequest` to it yourself if something needs it before then. |
@@ -226,4 +252,4 @@ If your program's ports aren't called `toJorn` and `fromJorn`, pass `ports: { to
 
 ## Tests
 
-`test/run.ts` runs a session on its own, then pages in jsdom against a real server over real sockets: batching, every kind of effect, separate sessions, and the refusals. `test/reconnect.ts` puts a TCP proxy between the pages and the server and silences or cuts it, including halfway through a patch, to check that pages resume, catch up, remount or start over, that heartbeats find silent connections, and that the limits hold. `test/transports.ts` does the same over server-sent events and polling, and checks what the server answers each kind of request. `test/http.ts` uses the `XMLHttpRequest` the way `elm/http` does, against a local HTTP server, and `test/http-elm.ts` runs `elm/http` itself in a server component. `test/chat.ts` runs the chat example with three pages, and `test/stuck.ts` is a program that throws while Elm runs a command, which `test/run.ts` starts to check that the process stops and says why. `client/test/example.ts server` runs the todos example on the server, and `client/test/routing.ts server` an app with URL routing. CI runs them on Node, Deno and Bun. See [CONTRIBUTING.md](../CONTRIBUTING.md) for how to run them.
+`test/run.ts` runs a session on its own, then pages in jsdom against a real server over real sockets: batching, every kind of effect, separate sessions, and the refusals. `test/reconnect.ts` puts a TCP proxy between the pages and the server and silences or cuts it, including halfway through a patch, to check that pages resume, catch up, remount or start over, that heartbeats find silent connections, and that the limits hold. `test/transports.ts` does the same over server-sent events and polling, and checks what the server answers each kind of request. `test/http.ts` uses the `XMLHttpRequest` the way `elm/http` does, against a local HTTP server, and `test/http-elm.ts` runs `elm/http` itself in a server component. `test/chat.ts` runs the chat example with three pages, `test/workers.ts` runs sessions in worker threads, with one busy, one throwing, one calling `Browser.Dom` and one in a loop that never ends, next to sessions that carry on, and `test/stuck.ts` is a program that throws while Elm runs a command, which `test/run.ts` starts to check that the process stops and says why. `client/test/example.ts server` runs the todos example on the server, and `client/test/routing.ts server` an app with URL routing. CI runs them on Node, Deno and Bun. See [CONTRIBUTING.md](../CONTRIBUTING.md) for how to run them.

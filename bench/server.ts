@@ -1,35 +1,40 @@
 // What a session on the server costs: the CPU time each event from a page
-// takes, with the renders it causes, and the memory each session holds. The
-// server runs the todos example with 20 todos, compiled with --optimize, in
-// a process of its own, so the pages' side isn't counted, and the pages talk
-// to it over real websockets. See bench/README.md.
+// takes, with the renders it causes, and the memory each session holds. Then
+// how many events pages that type nonstop get through, and how long one
+// waits for its frame, with every session on the main thread and with them
+// in worker threads. The server runs the todos example with 20 todos,
+// compiled with --optimize, in a process of its own, so the pages' side isn't
+// counted, and the pages talk to it over real websockets. See
+// bench/README.md.
 //
 // Usage: node bench/server.ts [sessions]   (1,000 idle ones by default, and a fifth as many busy)
 
 import { execFileSync, fork } from "node:child_process";
+import { availableParallelism } from "node:os";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { WebSocket } from "ws";
 import { attach } from "../server/jorn.ts";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const built = join(here, "elm", "build", "todos.js");
 
-if (process.argv[2] === "serve") serve();
+if (process.argv[2] === "serve") serve(Number(process.argv[3]) || 0);
 else await measure();
 
 // ---- The server -------------------------------------------------------------
 
-function serve() {
+// With `workers`, sessions run in that many worker threads.
+function serve(workers: number) {
   const { Elm } = createRequire(import.meta.url)(built);
   const server = createServer((request, response) => response.writeHead(404).end());
   const quiet = { info: () => {}, warn: () => {}, error: (line: string) => console.error(line) };
   // Limits high enough that they don't decide what's measured.
   const app = attach(server, {
-    program: Elm.Main,
+    ...(workers ? { program: pathToFileURL(built), workers } : { program: Elm.Main }),
     path: "/app",
     flags: ({ page }) => page,
     log: quiet,
@@ -67,8 +72,8 @@ async function measure() {
   }
 
   // A fresh server process.
-  async function start() {
-    const child = fork(fileURLToPath(import.meta.url), ["serve"], { execArgv: [...process.execArgv, "--expose-gc"] });
+  async function start(workers = 0) {
+    const child = fork(fileURLToPath(import.meta.url), ["serve", String(workers)], { execArgv: [...process.execArgv, "--expose-gc"] });
     const answers: ((value: any) => void)[] = [];
     child.on("message", (message) => answers.shift()?.(message));
     const ask = (what?: string): Promise<any> =>
@@ -89,10 +94,10 @@ async function measure() {
   const flags = Array.from({ length: 20 }, (_, i) => ({ id: i + 1, title: `Todo number ${i + 1}`, done: i % 3 === 0 }));
 
   type Page = { socket: WebSocket; seq: number; mounted: boolean; frames: number; pongs: number; field: number; path: number[] };
-  function open(port: number): Page {
+  function open(port: number, todos = flags): Page {
     const socket = new WebSocket(`ws://127.0.0.1:${port}/app`, { perMessageDeflate: false });
     const page: Page = { socket, seq: 0, mounted: false, frames: 0, pongs: 0, field: 0, path: [] };
-    socket.on("open", () => socket.send(JSON.stringify({ join: { protocol: 2, flags } })));
+    socket.on("open", () => socket.send(JSON.stringify({ join: { protocol: 2, flags: todos } })));
     socket.on("message", (data) => {
       const message = JSON.parse(data.toString());
       if (typeof message.seq === "number") page.seq = message.seq;
@@ -191,7 +196,50 @@ async function measure() {
     server.stop();
   }
 
-  console.log(`The todos example with 20 todos, on ${process.release.name} ${process.version}, ${process.arch}:\n`);
+  // Busy pages, and one that isn't: pages with 2,000 todos each, so every
+  // frame is a big diff, typing 1,000 events a second for 5 seconds, on one
+  // thread and in worker threads, one for each core. How many frames they
+  // get, and how long a page with 20 todos that types now and then waits for
+  // its frame next to them.
+  const cores = availableParallelism();
+  const busy = cores * 2;
+  const many = Array.from({ length: 2000 }, (_, i) => ({ id: i + 1, title: `Todo number ${i + 1}`, done: i % 3 === 0 }));
+  for (const workers of [0, cores]) {
+    const where = workers ? `in ${workers} worker threads` : "on the main thread";
+    const server = await start(workers);
+    const lone = open(server.port);
+    const typists = Array.from({ length: busy }, () => open(server.port, many));
+    await until(() => lone.mounted && typists.every((page) => page.mounted), "pages mount");
+    const took: number[] = [];
+    const frames = typists.reduce((sum, page) => sum + page.frames, 0);
+    const started = performance.now();
+    let sent = 0;
+    let next = started;
+    while (performance.now() - started < 5000) {
+      const due = Math.floor(performance.now() - started); // One event a millisecond.
+      for (; sent < due; sent++) for (const page of typists) type(page);
+      if (performance.now() >= next) {
+        // One event from the quiet page, timed to its frame.
+        const before = lone.frames;
+        const at = performance.now();
+        type(lone);
+        until(() => lone.frames > before, "a frame").then(() => took.push(performance.now() - at));
+        next = at + 100;
+      }
+      await wait(2);
+    }
+    const elapsed = (performance.now() - started) / 1000;
+    const got = typists.reduce((sum, page) => sum + page.frames, 0) - frames;
+    await Promise.all(typists.map((page) => settled(page)));
+    took.sort((a, b) => a - b);
+    const median = took[Math.floor(took.length / 2)];
+    const worst = took[Math.floor(took.length * 0.95)];
+    rows.push(`| ${busy} pages with 2,000 todos typing 1,000 events a second, ${where} | ${Math.round(got / elapsed).toLocaleString("en")} frames a second in all; a page with 20 todos waits ${median.toFixed(0)} ms for its frame, ${worst.toFixed(0)} ms at the 95th percentile |`);
+    for (const page of [lone, ...typists]) page.socket.terminate();
+    server.stop();
+  }
+
+  console.log(`The todos example with 20 todos, on ${process.release.name} ${process.version}, ${process.arch}, ${cores} cores:\n`);
   console.log("| What the pages do | What it costs the server |\n|---|---|");
   for (const row of rows) console.log(row);
   process.exit(0);

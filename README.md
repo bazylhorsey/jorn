@@ -62,7 +62,7 @@ attach(server, { path: "/app", program: Elm.Main });
 stream(document.getElementById("app"), "/app");
 ```
 
-[server/README.md](https://github.com/bazylhorsey/jorn/blob/main/server/README.md) covers the rest: flags, security, reconnects and limits, and what changes when commands run on the server.
+[server/README.md](https://github.com/bazylhorsey/jorn/blob/main/server/README.md) covers the rest: flags, security, reconnects and limits, sessions in worker threads, one for each core, so that one busy or crashed session doesn't hold up the rest, and what changes when commands run on the server.
 
 | Module | What it does |
 |---|---|
@@ -131,7 +131,7 @@ It's not a good choice, yet or at all, for:
 - **Debugging with Elm's time-travel debugger.** It only works with `Browser` programs, and Jorn's aren't.
 - **Offline-first apps, or users on slow or flaky connections.** In server mode, every click is a round trip.
 
-**On a server, a few things change.** Commands use the server's clock, time zone and network, so `Time.here` gives the server's zone and HTTP URLs must be absolute. `Browser.Dom`, `Browser.Events` and `elm/file` need a page: `Browser.Events` subscriptions never fire there, and `Browser.Dom` and `elm/file` stop the server's process. Jorn's own effects do those jobs from the page: `Effect.focus`, `Effect.scrollIntoView`, and `Effect.call` for anything else. [server/README.md](https://github.com/bazylhorsey/jorn/blob/main/server/README.md#commands-on-the-server) has the whole list.
+**On a server, a few things change.** Commands use the server's clock, time zone and network, so `Time.here` gives the server's zone and HTTP URLs must be absolute. `Browser.Dom`, `Browser.Events` and `elm/file` need a page: `Browser.Events` subscriptions never fire there, and `Browser.Dom` and `elm/file` stop the server's process, or with worker threads, the one thread running that session. Jorn's own effects do those jobs from the page: `Effect.focus`, `Effect.scrollIntoView`, and `Effect.call` for anything else. [server/README.md](https://github.com/bazylhorsey/jorn/blob/main/server/README.md#commands-on-the-server) has the whole list.
 
 After 1.0, Jorn widens this (see the [roadmap](#roadmap)): generated encoders for apps in the browser that talk to a server, sessions that survive a deploy, and typed SQL.
 

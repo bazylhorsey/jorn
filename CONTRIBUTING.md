@@ -54,12 +54,13 @@ If you touch `cli/`, `Jorn.Static` or the site example, build the example site w
 (cd cli/elm && ../../node_modules/.bin/elm-test --compiler ../../node_modules/.bin/elm)
 ```
 
-If you touch `server/` or `stream`, build `RuntimeSpec.elm`, `RouterSpec.elm` and the todos example as above, and the server's HTTP test app and the chat example, then run the server's tests, and the todos example and the routing test in server mode:
+If you touch `server/` or `stream`, build `RuntimeSpec.elm`, `RouterSpec.elm` and the todos example as above, and the server's two test apps and the chat example, then run the server's tests, and the todos example and the routing test in server mode:
 
 ```
 (cd server/test/elm && ../../../node_modules/.bin/elm make src/HttpSpec.elm --optimize --output=build/http.js)
+(cd server/test/elm && ../../../node_modules/.bin/elm make src/IsolationSpec.elm --optimize --output=build/isolation.js)
 (cd examples/chat && ../../node_modules/.bin/elm make src/Main.elm --output=build/main.js)
-(cd server/test && node run.ts && node reconnect.ts && node transports.ts && node http.ts && node http-elm.ts && node chat.ts)
+(cd server/test && node run.ts && node reconnect.ts && node transports.ts && node http.ts && node http-elm.ts && node chat.ts && node workers.ts)
 (cd client/test && node example.ts server && node routing.ts server)
 ```
 

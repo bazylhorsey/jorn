@@ -162,6 +162,8 @@ jobs:
         working-directory: examples/chat
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/HttpSpec.elm --optimize --output=build/http.js
         working-directory: server/test/elm
+      - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/IsolationSpec.elm --optimize --output=build/isolation.js
+        working-directory: server/test/elm
       - name: Server runtime
         run: node run.ts
         working-directory: server/test
@@ -179,6 +181,9 @@ jobs:
         working-directory: server/test
       - name: Chat example
         run: node chat.ts
+        working-directory: server/test
+      - name: Sessions in worker threads
+        run: node workers.ts
         working-directory: server/test
       - name: Todos example on a server
         run: node example.ts server
@@ -270,6 +275,8 @@ jobs:
         working-directory: examples/chat
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/HttpSpec.elm --optimize --output=build/http.js
         working-directory: server/test/elm
+      - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/IsolationSpec.elm --optimize --output=build/isolation.js
+        working-directory: server/test/elm
       - name: Server runtime
         run: ${{ matrix.run }} run.ts
         working-directory: server/test
@@ -287,6 +294,9 @@ jobs:
         working-directory: server/test
       - name: Chat example
         run: ${{ matrix.run }} chat.ts
+        working-directory: server/test
+      - name: Sessions in worker threads
+        run: ${{ matrix.run }} workers.ts
         working-directory: server/test
       - name: Todos example on a server
         run: ${{ matrix.run }} example.ts server

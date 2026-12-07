@@ -96,16 +96,30 @@ sessions have only mounted. Busy ones have each been sent 300 frames, so they
 keep as many messages to replay (256) and views to route events with (32) as
 they ever do.
 
-Node 22.23.5 on Linux, on a 2.1 GHz Xeon:
+Last, twice as many pages as the machine has cores join with 2,000 todos
+each, so every frame is a big diff, and type 1,000 events a second for five
+seconds, next to a page with 20 todos that types once every 100 ms. That runs
+with every session on the main thread, and then in worker threads, one for
+each core. The frames the busy pages get are the server's throughput, and
+how long the quiet page waits for each of its frames is what a busy session
+costs the others.
+
+Node 22.23.5 on Linux, with 4 cores of a 2.1 GHz Xeon:
 
 | What the pages do | What it costs the server |
 |---|---|
-| 20,000 input events, as fast as they come | 18 µs each |
-| 60 input events a second | 5.2% of a core, with 59 frames a second |
-| 250 input events a second | 8.0% of a core, with 63 frames a second |
-| 1,000 input events a second | 8.9% of a core, with 63 frames a second |
-| 1,000 sessions, idle | 80 KiB each, 79 KiB of it in the JavaScript heap |
+| 20,000 input events, as fast as they come | 17 µs each |
+| 60 input events a second | 3.6% of a core, with 59 frames a second |
+| 250 input events a second | 5.7% of a core, with 63 frames a second |
+| 1,000 input events a second | 6.3% of a core, with 63 frames a second |
+| 1,000 sessions, idle | 79 KiB each, 79 KiB of it in the JavaScript heap |
 | 200 sessions, busy, after 300 frames each | 227 KiB each, 227 KiB of it in the JavaScript heap |
+| 8 pages with 2,000 todos typing 1,000 events a second, on the main thread | 234 frames a second in all; a page with 20 todos waits 36 ms for its frame, 57 ms at the 95th percentile |
+| 8 pages with 2,000 todos typing 1,000 events a second, in 4 worker threads | 488 frames a second in all; a page with 20 todos waits 6 ms for its frame, 21 ms at the 95th percentile |
+
+The pages run on the same four cores as the server. Eight pages at one frame
+every 16 ms come to about 500 frames a second, so the worker threads give
+them nearly all they ask for, and on one thread they get half.
 
 A session renders at most one frame every 16 ms, and frames cost more than
 the events that cause them, so a page sending 1,000 events a second costs

@@ -29,11 +29,14 @@
 // http.ts globally if the process has none.
 
 import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
 import type { Duplex } from "node:stream";
+import { fileURLToPath } from "node:url";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { Answer, FromPage, FromProgram, Instruction, Port, Ports, Program, Resumed, ToPage, ToProgram, Transport } from "../client/jorn.ts";
 import { XMLHttpRequest } from "./http.ts";
+import { cores, pool } from "./pool.ts";
 
 export { XMLHttpRequest };
 export type { FromPage, Ports, Program, Resumed, ToPage };
@@ -230,7 +233,7 @@ export function session(
     // stopped program hears nothing.
     stuck().then((yes) => {
       if (!yes) return;
-      log.warn("Jorn: the Elm runtime every session shares is stuck after that throw, so the process has to stop");
+      log.warn("Jorn: the Elm runtime its sessions share is stuck after that throw, so the thread running it has to stop");
       setImmediate(() => {
         throw error;
       });
@@ -501,7 +504,10 @@ function answerOf(message: Record<string, unknown>): Answer {
 
 /** What `attach` is given. See `attach`. */
 export type AttachOptions = {
-  program: Program;
+  program: Program | URL | string;
+  module?: string;
+  workers?: number;
+  maxUpdateTime?: number;
   path?: string;
   flags?: (context: { request: IncomingMessage; page: unknown }) => unknown;
   authorize?: (context: { request: IncomingMessage; csrfToken: string | undefined }) => boolean | Promise<boolean>;
@@ -548,6 +554,19 @@ type PageSocket = WebSocket & { missedPing?: boolean; link?: Link };
  * Serve `program` to pages that connect to `path` on `server`, one session
  * per page.
  *
+ * `program` is a compiled program, like `Elm.Main`, whose sessions all run
+ * on this thread, or the file it's compiled to, as a URL or a path, whose
+ * sessions run in `workers` worker threads, one for each core unless you say.
+ * `module` names the program in the file, `"Main"` unless you say. Each
+ * thread loads its own copy of the program, so a busy session holds up only
+ * the sessions on its own thread, and a throw that leaves the Elm runtime
+ * stuck, or `Browser.Dom` or elm/file called on the server, stops only that
+ * thread and its sessions rather than the process. Their pages start over in
+ * new sessions. `flags`, `authorize`, `onSession` and `effects` run on this
+ * thread either way. JavaScript can't be interrupted, so a session in a loop
+ * that never ends holds its thread for good, unless you set `maxUpdateTime`:
+ * a thread that doesn't answer within that many milliseconds is replaced.
+ *
  * `flags` decides what each session's `init` gets. It's given the HTTP
  * request that opened the connection and whatever flags the page passed to
  * `stream`, and can return a promise. The page's flags are untrusted input:
@@ -577,8 +596,8 @@ type PageSocket = WebSocket & { missedPing?: boolean; link?: Link };
  * `maxReplayBytes` of them. A page that closes on purpose ends its session
  * straight away.
  *
- * Every session runs on one thread, and a page sending nonstop would slow
- * every other one, so `attach` closes a page that sends more than
+ * A page sending nonstop would slow every session on its thread, and the
+ * main thread, which reads every page's messages, so `attach` closes a page that sends more than
  * `maxMessagesPerSecond` messages a second: 1,000 unless you set it, with
  * bursts of up to twice that. The `painted` messages the server asks for
  * don't count, and `Infinity` turns the limit off. The other limits are off
@@ -606,6 +625,9 @@ export function attach(
   server: Server,
   {
     program,
+    module = "Main",
+    workers,
+    maxUpdateTime = Infinity,
     path = "/",
     flags,
     authorize,
@@ -626,9 +648,21 @@ export function attach(
     log = console,
   }: AttachOptions,
 ): { readonly sessions: number; close: () => Promise<void> } {
-  if (!program || typeof program.init !== "function") {
-    throw new TypeError("Jorn: attach needs a compiled program, like Elm.Main");
+  const file = program instanceof URL ? program.href : typeof program === "string" ? program : null;
+  if (file === null && (!program || typeof (program as Program).init !== "function")) {
+    throw new TypeError("Jorn: attach needs a compiled program, like Elm.Main, or the file it's compiled to");
   }
+  if (file === null && (workers !== undefined || Number.isFinite(maxUpdateTime))) {
+    throw new TypeError("Jorn: workers and maxUpdateTime need the compiled program's file as the program, so worker threads can load it");
+  }
+  if (workers !== undefined && !(Number.isInteger(workers) && workers >= 1)) {
+    throw new TypeError("Jorn: workers must be a whole number, 1 or more");
+  }
+  if (file !== null && !existsSync(file.startsWith("file:") ? fileURLToPath(file) : file)) {
+    throw new TypeError(`Jorn: there's no compiled program at ${file}`);
+  }
+  // Sessions run in worker threads when there's a file to load.
+  const threads = file === null ? null : pool({ file, module, size: workers ?? cores(), maxUpdateTime, log });
   // ws takes 0 for no limit.
   const sockets = new WebSocketServer({ noServer: true, maxPayload: Number.isFinite(maxPayload) ? maxPayload : 0 });
   const allowed = new Set(origins);
@@ -748,10 +782,14 @@ export function attach(
       live.set(this.id, this);
     }
 
-    // While the page is away, the program keeps what it sends, to replay.
     send(message: ToPage, json = JSON.stringify(message)) {
+      this.deliver(json, "painted" in message && message.painted === true);
+    }
+
+    // While the page is away, the program keeps what it sends, to replay.
+    deliver(json: string, painted: boolean) {
       if (!this.socket?.open) return;
-      if ("painted" in message && message.painted) this.socket.paints++;
+      if (painted) this.socket.paints++;
       this.socket.send(json);
     }
 
@@ -861,17 +899,29 @@ export function attach(
         const own = Object.fromEntries(
           Object.entries(effects).map(([name, effect]): [string, ServerEffect] => [name, (payload, context) => effect(payload, { ...context, request })]),
         );
-        started.program = session(program, {
-          flags: value,
-          url: started.url,
-          ports,
-          replay,
-          effects: own,
-          log,
-          maxReplayBytes,
-          send: (out, json) => started.send(out, json),
-          onCrash: () => started.crashed(),
-        });
+        const onCrash = () => started.crashed();
+        if (threads) {
+          const deliver = (json: string, painted: boolean) => started.deliver(json, painted);
+          const running = await threads.start({ flags: value, url: started.url, ports: ports ?? {}, replay, maxReplayBytes, effects: own, deliver, onCrash });
+          if (!live.has(started.id)) {
+            // It ended while its worker started it: the server closed.
+            running.close();
+            return null;
+          }
+          started.program = running;
+        } else {
+          started.program = session(program as Program, {
+            flags: value,
+            url: started.url,
+            ports,
+            replay,
+            effects: own,
+            log,
+            maxReplayBytes,
+            send: (out, json) => started.send(out, json),
+            onCrash,
+          });
+        }
         const ended = onSession?.({ ports: started.program.ports, flags: value, request });
         if (typeof ended === "function") started.ended = ended;
         started.program.connected(true);
@@ -1236,6 +1286,7 @@ export function attach(
       server.off("upgrade", upgrade);
       clearInterval(pulse);
       for (const current of [...live.values()]) current.end("the server is closing");
+      threads?.close();
       for (const link of [...links.values()]) link.terminate();
       for (const socket of sockets.clients) socket.terminate();
       return new Promise((resolve) => sockets.close(() => resolve()));

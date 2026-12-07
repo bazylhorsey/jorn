@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- `attach` runs sessions in worker threads when its `program` is the file the program is compiled to, as a `URL` or a path, rather than the program itself: one thread for each core unless you set `workers`, with `module` naming the program in the file (`"Main"` unless you say). Each thread loads its own copy of the program, and each session stays on one thread. The pages' connections, `authorize`, `flags`, the limits, `onSession` and `effects` stay on the main thread, so server code runs in one place, and the ports `onSession` gets work across threads. A busy session now holds up only the sessions on its own thread: in `bench/server.ts`, a quiet page next to eight busy ones waits 6 ms for its frame rather than 36 ms, on four cores. A throw that leaves the Elm runtime stuck, and `Browser.Dom` or elm/file called on the server, stop only that thread and its sessions instead of the process, and their pages start over in new sessions. `maxUpdateTime`, off unless you set it, replaces a thread that's busy for longer than that many milliseconds, for a session caught in a loop that never ends. A thread costs about 12 MB of memory on Node and adds about 35 µs to each message's round trip. `attach(server, { program: Elm.Main })` runs every session on the main thread, as before.
+
 ## 1.0.2 (2026-12-04)
 
 The `jorn` command gets smaller output and moves its logic into Elm. The Elm package is the same as 1.0.1's apart from the README, whose links now point at this release's files.
