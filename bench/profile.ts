@@ -171,7 +171,9 @@ async function profile(app: number, benchmark: (typeof cases)[number]): Promise<
     const { profile } = await cdp.send("Profiler.stop");
     const total = (await taskTime(cdp)) - start;
 
-    const nodes = new Map(profile.nodes.map((node) => [node.id, node]));
+    const nodes = new Map<number, { callFrame: { functionName: string; url: string; lineNumber: number } }>(
+      profile.nodes.map((node) => [node.id, node]),
+    );
     const parents = new Map<number, number>();
     for (const node of profile.nodes) for (const child of node.children ?? []) parents.set(child, node.id);
     const buckets = new Map<number, string>();
@@ -228,8 +230,8 @@ for (const benchmark of cases) {
     for (let app = 0; app < apps.length; app++) samples[app].push(await profile(app, benchmark));
   }
   const names = [...new Set(samples.flat().flatMap((times) => [...times.keys()]))];
-  const medians = names.map((name) => [name, ...samples.map((times) => median(times.map((time) => time.get(name) ?? 0)))] as const);
-  medians.sort((a, b) => (a[0] === "total" ? 1 : b[0] === "total" ? -1 : Math.max(...b.slice(1)) - Math.max(...a.slice(1))));
+  const medians = names.map((name) => [name, ...samples.map((times) => median(times.map((time) => time.get(name) ?? 0)))] as [string, ...number[]]);
+  medians.sort((a, b) => (a[0] === "total" ? 1 : b[0] === "total" ? -1 : Math.max(...(b.slice(1) as number[])) - Math.max(...(a.slice(1) as number[]))));
   console.log(`\n### ${benchmark.name}\n`);
   console.log(`| Where | ${apps.map((app) => app.name).join(" | ")} |`);
   console.log(`|---|${apps.map(() => "--:").join("|")}|`);
