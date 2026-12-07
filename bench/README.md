@@ -97,16 +97,16 @@ Median of 5 runs, in milliseconds, of script time only:
 
 | Case | Where Jorn's time goes | Jorn's script | elm/html's script |
 |---|---|--:|--:|
-| create 1,000 rows | building nodes 17, encoding 10, `jorn.js` 20, garbage collection 18 | 77 | 31 |
-| select a row | diff 13, building nodes 4, garbage collection 5 | 27 | 15 |
+| create 1,000 rows | building nodes 17, encoding 10, `jorn.js` 20, garbage collection 18 | 86 | 32 |
+| select a row | diff 13, building nodes 4, garbage collection 5 | 27 | 16 |
 | swap rows | diff 29, building nodes 6, garbage collection 7 | 49 | 17 |
-| reverse 1,000 rows | diff 45, `jorn.js` 15, building nodes 7, garbage collection 8 | 81 | 21 |
+| reverse 1,000 rows | diff 45, `jorn.js` 15, building nodes 7, garbage collection 8 | 81 | 22 |
 
 Passing the patches through the port costs next to nothing: a port takes a
 `Value` as it is, without turning it into a string. What costs is doing the
 work twice in two forms. On creation, Jorn builds its nodes, encodes them and
 then builds the DOM from the encoding, where elm/html builds the DOM from its
-nodes. On a change, Jorn's diff in Elm takes two to nine times as long as
+nodes. On a change, Jorn's diff in Elm takes three to nine times as long as
 elm/virtual-dom's in JavaScript.
 
 ## The server
