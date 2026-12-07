@@ -114,6 +114,9 @@ jobs:
         working-directory: client/test
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/Main.elm --output=build/main.js
         working-directory: examples/todos
+      - name: An app compiles with Elm's debugger
+        run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/Main.elm --debug --output=/dev/null
+        working-directory: examples/todos
       - name: Todos example
         run: node example.ts
         working-directory: client/test

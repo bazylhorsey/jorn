@@ -112,6 +112,10 @@ Bun installs it with `bun add` and the same address. Deno runs it once npm has i
 
 It's written in TypeScript that only adds types, so Node, Deno and Bun run it from a clone as it is: `node path/to/jorn/cli/jorn.ts build`, after an `npm install` at the clone's root for server mode. [examples/todos](https://github.com/bazylhorsey/jorn/tree/main/examples/todos) shows the wiring, and `examples/serve.ts` runs it both ways. To build an app as a static site, see [cli/README.md](https://github.com/bazylhorsey/jorn/blob/main/cli/README.md) and [examples/site](https://github.com/bazylhorsey/jorn/tree/main/examples/site). To test views and apps with `Jorn.Dev.Query` and `Jorn.Dev.Simulate`, add `elm-explorations/test` to your `test-dependencies` and run `elm-test` as usual.
 
+### Elm's time-travel debugger
+
+Since 2.0 a Jorn program in the page is a `Browser.element`, so `elm make --debug` gives it Elm's debugger, as for any Elm app. It lists your messages wrapped in Jorn's own: `Fired` for one from a handler, `Got` for one from an effect or subscription, and `FromClient` for what the page tells the program, like the start of each frame. The model it shows is Jorn's, with yours under `model`. Jorn draws once a frame, so going back to a message shows the view from the frame before it, and the `FromClient` after it shows its own. On a server, the program has no page, so it has no debugger.
+
 ## When to use it
 
 As of 1.0, Jorn's strength is running an app on a server, or keeping that choice open. It's a good choice for:
@@ -128,7 +132,6 @@ As of 1.0, Jorn's strength is running an app on a server, or keeping that choice
 It's not a good choice, yet or at all, for:
 
 - **Views built with elm/html libraries** like elm-ui or elm-css. They produce elm/html's `Html`, which Jorn can't render.
-- **Debugging with Elm's time-travel debugger.** It only works with `Browser` programs, and Jorn's aren't.
 - **Offline-first apps, or users on slow or flaky connections.** In server mode, every click is a round trip.
 
 **On a server, a few things change.** Commands use the server's clock, time zone and network, so `Time.here` gives the server's zone and HTTP URLs must be absolute. `Browser.Dom`, `Browser.Events` and `elm/file` need a page: `Browser.Events` subscriptions never fire there, and `Browser.Dom` and `elm/file` stop the server's process. Jorn's own effects do those jobs from the page: `Effect.focus`, `Effect.scrollIntoView`, and `Effect.call` for anything else. [server/README.md](https://github.com/bazylhorsey/jorn/blob/main/server/README.md#commands-on-the-server) has the whole list.
