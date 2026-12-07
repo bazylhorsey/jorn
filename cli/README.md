@@ -92,6 +92,76 @@ npx jorn dev --proxy /socket=http://localhost:3000/socket
 
 `--watch-path` restarts the server when a file in `src` or the server itself changes, so a server that compiles its program with `elm make` as it starts always runs the latest one. Pages reload after `jorn dev`'s next build, and reconnect to the new server. Any API the server has goes through the proxy the same way.
 
+## Codecs for your types
+
+`jorn codecs` writes JSON encoders and decoders for your own types, as plain Elm that the compiler checks, so nothing that crosses to a server or into storage needs a codec written by hand. It reads your Elm, so there's nothing to annotate:
+
+```
+npx jorn codecs Main.Model Shared
+```
+
+A name like `Main.Model` is one type, and a module, like `Shared`, stands for every type it exposes. Each type gets codecs, and so does every type it refers to, packages' types like `Url.Url` included. They go in `generated/`, which `elm.json` has to list in its `source-directories`: `Codecs.Main` has `encodeModel : Main.Model -> Value` and `modelDecoder : Decoder Main.Model`, and so on for each module. Put the types in `package.json` once, and `jorn build` and `jorn dev` write the codecs before they build:
+
+```json
+{ "jorn": { "codecs": ["Main.Model", "Shared"] } }
+```
+
+Commit `generated/`, and run `jorn codecs --check` in CI: it writes nothing, and fails if a file isn't what it would write now. Codecs it wrote for types you no longer ask for are removed, and nothing else in the folder is touched. It reads packages from Elm's package cache, so run `elm make` once in a new project first.
+
+### What it refuses
+
+Only data can be encoded, and the generator stops with the path to anything else, so you find out when you run it rather than when a value fails to come back:
+
+```
+Main.Model → .form → Form.Form → .onSave is a function, and functions can't be encoded. Keep data in the model, and make functions from it where they're needed.
+```
+
+The same goes for commands, subscriptions, tasks, decoders, views, extensible records, and types it can't see inside: an opaque type, or one its module doesn't expose. For those, expose the type and its constructors, or have its module expose an `encodeX` and an `xDecoder` of its own, which the generated code uses instead. A codec you write yourself is yours to keep right, and the compiler checks only its type.
+
+### The JSON
+
+The JSON is plain, so it reads well in logs and stores and other languages can use it:
+
+| Elm | JSON |
+|---|---|
+| `Int`, `Float` | a number. A `Float` that isn't finite is `"NaN"`, `"Infinity"` or `"-Infinity"` |
+| `String`, `Char` | a string |
+| a record | an object, by field name |
+| a custom type, `Result`, `Order` | an array: the constructor's name, then its arguments, like `["Rgb", 1, 2, 3]` |
+| a tuple, `()` | an array, and `[]` |
+| `List`, `Array`, `Set` | an array |
+| `Dict String v` | an object. Any other `Dict` is an array of `[key, value]` pairs |
+| `Maybe a` | `null` or the value. When the value can be `null` itself, as with a `Maybe`, a `Json.Encode.Value` or a type variable, it's `[]` or `[value]` |
+| `Time.Posix` | milliseconds |
+| `Json.Encode.Value` | itself |
+
+`generated/codecs.d.ts` has a TypeScript type for each, in a namespace per module, like `Shared.User`.
+
+### Server code, typed
+
+`Effect.call` sends the server a payload and decodes its answer. With codecs for both, the Elm side encodes and decodes with the generated codecs, and the server's function takes and returns the TypeScript types of the same JSON:
+
+```elm
+Effect.call "posts" (Codecs.Posts.encodeQuery query) (Decode.list Codecs.Posts.postDecoder) GotPosts
+```
+
+```ts
+import type { Posts } from "./generated/codecs.d.ts";
+
+attach(server, {
+  path: "/app",
+  program: Elm.Main,
+  effects: {
+    posts: async (query: Posts.Query): Promise<Posts.Post[]> => {
+      const { rows } = await pool.query<Posts.Post>("select id, title from posts where author = $1", [query.author]);
+      return rows;
+    },
+  },
+});
+```
+
+To check the SQL against the database too, use a TypeScript tool that does, like [PgTyped](https://pgtyped.dev), which types queries by asking Postgres, or [Kysely](https://kysely.dev), a query builder typed by the schema, in that function. Where the database's row and the Elm type don't line up, TypeScript says so.
+
 ## Settings in package.json
 
 Settings you'd otherwise give as flags each time can go in a `jorn` section of the project's `package.json`, and flags win over them:
@@ -103,12 +173,13 @@ Settings you'd otherwise give as flags each time can go in a `jorn` section of t
     "out": "build",
     "minify": true,
     "port": 8000,
-    "proxy": { "/api": "http://localhost:3000/api" }
+    "proxy": { "/api": "http://localhost:3000/api" },
+    "codecs": ["Main.Model"]
   }
 }
 ```
 
-It takes `site`, `out`, `elm`, `minify`, `host`, `port` and `proxy`. `minify` is for `jorn build`, and `host`, `port` and `proxy` are for `jorn dev`. A setting it doesn't know, or one of the wrong type, stops the command with a message.
+It takes `site`, `out`, `elm`, `minify`, `host`, `port`, `proxy` and `codecs`. `minify` is for `jorn build`, `host`, `port` and `proxy` are for `jorn dev`, and `codecs` is for all three, with types given to `jorn codecs` winning over it. A setting it doesn't know, or one of the wrong type, stops the command with a message.
 
 ## A site in a folder
 
@@ -116,22 +187,25 @@ For a site served from a folder of its domain, like a GitHub project page at `ht
 
 ## From code
 
-`build` in [build.ts](build.ts) and `dev` in [dev.ts](dev.ts) do the same things, for scripts and tests. The package has them as `jorn/build` and `jorn/dev`:
+`build` in [build.ts](build.ts), `dev` in [dev.ts](dev.ts) and `codecs` in [codecs.ts](codecs.ts) do the same things, for scripts and tests. The package has them as `jorn/build`, `jorn/dev` and `jorn/codecs`:
 
 ```js
 import { build } from "jorn/build";
+import { codecs } from "jorn/codecs";
 import { dev } from "jorn/dev";
+
+await codecs({ types: ["Main.Model"] }); // or { check: true }
 
 const { pages, files, warnings } = await build({ site: "src/Site.elm", out: "build" });
 const server = await dev({ site: "src/Site.elm", port: 1234 }); // server.url, server.close()
 ```
 
-It takes `elm`, `minify`, `terser`, `cwd` and `log` too, `dev` takes `host`, `port` and `proxy`, and both throw an `Error` whose message says what went wrong. They don't read `package.json`: the command does.
+It takes `elm`, `minify`, `terser`, `codecs`, `cwd` and `log` too, `dev` takes `host`, `port` and `proxy`, and both throw an `Error` whose message says what went wrong. They don't read `package.json`: the command does.
 
 ## How it's made
 
-The command's logic is Elm, in [elm/](elm): reading its arguments and the `jorn` section of `package.json`, the usage, checking what the site sends, finding files that would collide and planning where each goes, reading which parts of `jorn.js` the site imports, and checking `jorn dev`'s proxies. [worker.ts](worker.ts) asks it each of those by starting it with the question as its flags, and it answers through a port. A release has it compiled, as `cli/cli.js`. What's left in TypeScript is what needs a computer: reading and writing files, running `elm`, terser and Tailwind, hashing, and `jorn dev`'s server, proxy and file watching.
+The command's logic is Elm, in [elm/](elm): reading its arguments and the `jorn` section of `package.json`, the usage, checking what the site sends, finding files that would collide and planning where each goes, reading which parts of `jorn.js` the site imports, checking `jorn dev`'s proxies, and reading your types and writing their codecs, with [elm-syntax](https://package.elm-lang.org/packages/stil4m/elm-syntax/latest/). [worker.ts](worker.ts) asks it each of those by starting it with the question as its flags, and it answers through a port. A release has it compiled, as `cli/cli.js`. What's left in TypeScript is what needs a computer: reading and writing files, running `elm`, terser and Tailwind, hashing, and `jorn dev`'s server, proxy and file watching.
 
 ## Tests
 
-[test/dev.ts](test/dev.ts) runs `jorn dev` on a copy of the example site: what it serves, that it stays inside the site, requests, event streams and websockets through a proxy to a server of its own, and rebuilding and reloading after a change, and after a change that doesn't compile. Then it runs the command with a setting it doesn't know, `--help`, a command it doesn't have and a port it can't use, and with settings in `package.json` and a flag. [elm/tests](elm/tests) checks the Elm side on its own: every argument and setting, and its mistakes, the plan and its collisions, the parts of `jorn.js` a site imports, and the proxies. [test/build.ts](test/build.ts) builds small sites in a project of their own: every kind of page path and asset, hashes, a site in a folder, the mistakes `jorn build` has to stop at without touching the last build, and stylesheets built with Tailwind, whole, utilities only and minified, with no CLI and with a mistake. CI runs it, and builds [examples/site](../examples/site), which [client/test/site.ts](../client/test/site.ts) opens in jsdom. [test/package.ts](test/package.ts) installs the package a release attaches, from `npm run package`, into a copy of the example site, and builds it with the package's own command.
+[test/dev.ts](test/dev.ts) runs `jorn dev` on a copy of the example site: what it serves, that it stays inside the site, requests, event streams and websockets through a proxy to a server of its own, and rebuilding and reloading after a change, and after a change that doesn't compile. Then it runs the command with a setting it doesn't know, `--help`, a command it doesn't have and a port it can't use, and with settings in `package.json` and a flag. [elm/tests](elm/tests) checks the Elm side on its own: every argument and setting, and its mistakes, the plan and its collisions, the parts of `jorn.js` a site imports, and the proxies, and codecs for many kinds of type and every mistake they stop at. [test/codecs.ts](test/codecs.ts) runs `jorn codecs` on the app in [test/codecs](test/codecs): the code it writes compiles, is as elm-format writes it, and gives back a model with every kind of type it handles, through its JSON; the TypeScript types fit that JSON; and `--check`, removing what it no longer writes, and its mistakes. [test/build.ts](test/build.ts) builds small sites in a project of their own: every kind of page path and asset, hashes, a site in a folder, the mistakes `jorn build` has to stop at without touching the last build, and stylesheets built with Tailwind, whole, utilities only and minified, with no CLI and with a mistake. CI runs it, and builds [examples/site](../examples/site), which [client/test/site.ts](../client/test/site.ts) opens in jsdom. [test/package.ts](test/package.ts) installs the package a release attaches, from `npm run package`, into a copy of the example site, and builds it with the package's own command.

@@ -33,6 +33,7 @@ import * as nodeModule from "node:module";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { Program } from "../client/jorn.ts";
+import { codecs } from "./codecs.ts";
 import { ask, elmMake, findTool } from "./worker.ts";
 
 // The browser patcher from the same copy of Jorn, so the page and the Elm
@@ -59,6 +60,8 @@ export type BuildOptions = {
   minify?: boolean;
   terser?: string;
   tailwind?: string;
+  /** Types to write codecs for first, as `jorn codecs` would. */
+  codecs?: string[];
   cwd?: string;
   log?: Log;
 };
@@ -93,6 +96,9 @@ type Plan = { steps: Step[]; pages: string[][]; summary: string };
  * CLI, found the same way, or given as `tailwind`, and minified by it with
  * `minify`. Tailwind reads the class names in the project's files.
  *
+ * With `codecs`, it writes the codecs for those types first, as `jorn
+ * codecs` does (see codecs.ts), so the site compiles with them up to date.
+ *
  * Throws an Error that says what went wrong, for people.
  */
 export async function build({
@@ -102,6 +108,7 @@ export async function build({
   minify = false,
   terser,
   tailwind,
+  codecs: codecTypes = [],
   cwd = process.cwd(),
   log = console,
 }: BuildOptions = {}): Promise<{ pages: string[]; files: string[]; warnings: string[] }> {
@@ -118,6 +125,7 @@ export async function build({
   }
   if (!existsSync(resolve(cwd, site))) throw new Error(`There's no site at ${site}.`);
   if (inside(resolve(cwd, site), outDir)) throw new Error(`${site} is inside ${out}, which jorn build replaces.`);
+  if (codecTypes.length) await codecs({ types: codecTypes, cwd, log });
 
   const program = await compileSite(elmCommand, cwd, site, log);
   const described = await program.run(undefined);
