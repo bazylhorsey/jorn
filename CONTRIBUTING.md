@@ -54,12 +54,13 @@ If you touch `cli/`, `Jorn.Static` or the site example, build the example site w
 (cd cli/elm && ../../node_modules/.bin/elm-test --compiler ../../node_modules/.bin/elm)
 ```
 
-If you touch `server/` or `stream`, build `RuntimeSpec.elm`, `RouterSpec.elm` and the todos example as above, and the server's HTTP test app and the chat example, then run the server's tests, and the todos example and the routing test in server mode:
+If you touch `server/` or `stream`, build `RuntimeSpec.elm`, `RouterSpec.elm` and the todos example as above, and the server's test apps and the chat example, then run the server's tests, and the todos example and the routing test in server mode. The resumable test apps use codecs that `jorn codecs` writes to `server/test/elm/generated`, from the types its `package.json` lists, so run it there if you change those types:
 
 ```
 (cd server/test/elm && ../../../node_modules/.bin/elm make src/HttpSpec.elm --optimize --output=build/http.js)
+(cd server/test/elm && node ../../../cli/jorn.ts codecs --check && ../../../node_modules/.bin/elm make src/ResumableSpec.elm src/ResumableNext.elm src/ResumablePlain.elm src/ResumableChanged.elm --output=build/resumable.js)
 (cd examples/chat && ../../node_modules/.bin/elm make src/Main.elm --output=build/main.js)
-(cd server/test && node run.ts && node reconnect.ts && node transports.ts && node http.ts && node http-elm.ts && node chat.ts)
+(cd server/test && node run.ts && node reconnect.ts && node transports.ts && node http.ts && node http-elm.ts && node chat.ts && node resumable.ts)
 (cd client/test && node example.ts server && node routing.ts server)
 ```
 
@@ -117,7 +118,7 @@ A release is a tag on `main` named for its version, like `1.2.0`, with no `v`, s
 - `tests/Reference.elm` is an executable spec of the browser patcher: it applies patches to a tree in Elm, and the fuzz tests check that applying `diff a b` to `a` always gives `b`.
 - `examples/` holds runnable examples. Each is an Elm application that pulls in `../../src`, written the way an app using Jorn would be, with elm-test tests in its `tests/` folder for what its views and updates do, written with `Jorn.Dev.Simulate` and `Jorn.Dev.Query`. What needs a page or a server is tested in Node: `client/test/example.ts` uses the todos example in jsdom, `server/test/chat.ts` the chat example, and `client/test/site.ts` the pages `jorn build` makes from the site example. `examples/serve.ts` serves them, and `examples/chat.ts` is the chat example's server code.
 - `cli/` is the `jorn` command. `cli/build.ts` runs a `Jorn.Static` site in Node and writes the site it describes, and `cli/dev.ts` serves it and builds it again on every change. `cli/test/build.ts` builds small sites in a temporary project, with every kind of path and asset and the mistakes the build has to stop at, and `cli/test/dev.ts` changes a copy of the example site while `jorn dev` serves it.
-- `server/jorn.ts` is the server runtime. `server/test/run.ts` runs a session on its own, then pages in jsdom against a real server and real sockets. `server/test/reconnect.ts` breaks those connections on purpose, and `server/test/transports.ts` does it over server-sent events and polling.
+- `server/jorn.ts` is the server runtime. `server/test/run.ts` runs a session on its own, then pages in jsdom against a real server and real sockets. `server/test/reconnect.ts` breaks those connections on purpose, and `server/test/transports.ts` does it over server-sent events and polling. `server/test/resumable.ts` restarts the server under pages whose sessions it saves, onto a newer version of their program.
 - `bench/` has the benchmarks: `bench/run.ts` renders the same table with Jorn and with elm/html in Chromium, and `bench/server.ts` measures what a session of the server runtime costs, which its limits are set by.
 - `server/http.ts` is the `XMLHttpRequest` that elm/http uses on the server. `server/test/http.ts` uses it the way elm/http does, against a local HTTP server, and `server/test/http-elm.ts` runs elm/http itself in a server component.
 - `client/jorn.ts` is the browser patcher. `client/test/run.ts` checks it in jsdom: unit tests for live form state and events, then thousands of random view sequences generated in Elm, checking the DOM after every patch and routing every event back through `Jorn.Internal.Event`. `client/test/runtime.ts` runs a small app through `Jorn.application` and `start`, checking batching and every kind of effect. `client/test/memo.ts` counts how often the rows of a memoized list are built. `client/test/routing.ts` clicks every kind of link in an app with URL routing and runs every navigation effect, in the page and, with `server`, on a server.

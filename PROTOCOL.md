@@ -143,7 +143,7 @@ The client applies `preventDefault` and `stopPropagation` synchronously from the
 
 ## Client mode runtime
 
-A `Jorn.simple`, `Jorn.application` or `Jorn.Navigation.application` program running in the page talks to `start` in `jorn.js` through its two ports. Apps never see these messages. They're listed here for anyone hosting a program some other way.
+A `Jorn.simple`, `Jorn.application`, `Jorn.resumable` or `Jorn.Navigation.application` program running in the page talks to `start` in `jorn.js` through its two ports. Apps never see these messages. They're listed here for anyone hosting a program some other way.
 
 Program to page, on `toJorn`:
 
@@ -159,6 +159,8 @@ Program to page, on `toJorn`:
 | `{ "component": description }` | The answer to `describe` (see [Components](#components)): what a component's element passes on, or `null` for a program that isn't a component |
 | `{ "error": "..." }` | Log it. The program got an event or message it couldn't read |
 | `{ "handled": k }` | The program has run `update` with every field event up to `k`, and the page has the view since. Put back the fields whose changes it turned down (see [Changes turned down](#patches)) |
+| `{ "snapshot": { "model": ..., "url": "..." } }` | The answer to `snapshot`: the model, as the program's `encode` writes it, and the address the program is at. `null` for a program that isn't resumable, or hasn't started |
+| `{ "restored": bool }` | The answer to `restore`: whether the program picked up the model |
 | `{ "pong": true }` | The answer to `ping` |
 
 A program with URL routing adds `"routing": true` to every `mount`, and `"title": "..."` to a `mount` and to any `patches` message whose view changed the title. The page sets `document.title` to it.
@@ -185,9 +187,14 @@ Page to program, on `fromJorn`:
 | `{ "formReset": true }`, `{ "formRestore": "..." }`, `{ "formAutofill": "..." }`, `{ "formDisabled": bool }` | What a form-associated component's element hears from its form |
 | `{ "html": true }` | Send the view as HTML. `render` in the server runtime asks for it, for the first load of a page |
 | `{ "keep": n }` | Keep the last `n` messages for the page, so a page that reconnects can be sent what it missed. The server sends it first. Without it, none are kept |
+| `{ "fresh": true }` | Start from `init`. Every host sends it, or `restore`, when it starts a program, before anything but `keep`. A `Jorn.resumable` program waits for one of the two, and others take it as nothing new |
+| `{ "restore": { "model": ..., "url": "..." }, "url": "..." }` | Instead of `fresh`: carry on from a model a `snapshot` gave, maybe from an older version of the program. Its `decoder` reads `model`, and its `restore` gets it in place of `init`, at the address in the snapshot. The outer `url` is where the page is now, which the program then gets as it would any `url`, if it differs. Answer with `restored`. A model the decoder can't read starts the program fresh at the outer `url`, with an `error` saying where the decoder failed, and so does a program that isn't resumable |
+| `{ "snapshot": true }` | Answer with `snapshot` |
 | `{ "resume": n }` | A page that applied everything up to `seq` `n` is back. Answer with `resumed` (see [Server mode](#server-mode)) |
 | `{ "ping": true }` | Answer with `pong`, in any state. After a program throws, the server sends it to check that the Elm runtime still runs: a throw while Elm ran a command leaves the runtime stuck for every program in the same compiled file, and then nothing answers |
 | `{ "shutdown": true }` | Stop, and ignore everything after except `ping` |
+
+A `Jorn.resumable` program that hears something else first, from a host older than these messages, starts fresh, and then takes the message.
 
 The program asks for a frame only when something changed, and every message that arrives before the frame is handled before its one diff, so a burst of events costs one render.
 
@@ -249,6 +256,8 @@ The program sends `mount` with `painted` when it answers `remount`, so `afterPai
 A `client` or `call` instruction that names one of the server's own effects runs on the server, the first time the program sends it, and is taken out of the message before it goes to the page. The server answers a call to the program as a page would. A call the program sends again, after a remount, or in messages a page catches up on, doesn't run again.
 
 **Reconnecting.** When a socket drops without a close from either side on purpose, the session waits for its page for a while (30 seconds by default). A page that reconnects sends a `join` with its `session` and `seen`, the last `seq` it applied. The server sends the program `{ "resume": seen }`, and the program answers with `resumed`: the messages after `seen`, if it still keeps every one of them (the last 256 by default), or else a fresh `mount`, numbered next, with `remounted` set. The server sends the page its `session` again, then what's in `messages`, in order, before anything newer. Until then it sends the page nothing, since anything the program sent meanwhile is among them. A remount comes with the calls in the messages the page missed, which it never ran. The page ignores a message whose `seq` it has already applied. If the session is gone, the page gets a new one, with a new `session` message and a fresh mount, so it never keeps showing a view nobody is updating. Events the user causes while the page is disconnected are lost. Answers to calls aren't: the page keeps the ones that are ready while it's away, and sends them once the server says it's back in the same session. Until then, after it joins, it sends none, so an answer can't reach a new session's call of the same number. For the same reason, `stream` gives each call a number of the page's own while it runs, and puts the program's back on the answer. A page that closes its socket with 1000 or 1001 ends its session straight away.
+
+**Restarts.** A server that keeps snapshots asks each session for its `snapshot` when it closes, and keeps the ones it gets under the session's id. A page that joins with a `session` the new server doesn't run, but has a snapshot for, gets a new session that starts with `restore` in place of `fresh`, with the `url` the page joined with, and the snapshot is deleted. The page sees what it sees whenever its session is gone: a new `session` id, so it starts counting `seen` again, and a fresh `mount`, of the picked up model. `fresh`, `restore` and `snapshot` never travel over the wire, and from a page they're ignored like the rest.
 
 **Heartbeats.** The server pings every socket (with websocket ping frames, every 30 seconds by default) and drops one that hasn't answered the last ping. The page sends `{ "ping": true }` when it hasn't heard from the server for a while, and reconnects if no answer comes. A connection that hasn't opened after two of the page's heartbeats is given up too, like a kept-alive one the network dropped without a word, which a browser can reuse.
 

@@ -207,6 +207,31 @@ Events are cheap next to the frames they cause, and a session renders at most on
 
 A session's own memory stays bounded whatever you set: a page that comes back gets at most `replay` and `maxReplayBytes` of what it missed, and a program keeps at most 1,024 calls waiting for the page's answers and its last 32 views, to route late events by.
 
+## Keeping sessions across a deploy
+
+A restart ends every session, and a page that reconnects to the new server starts over from `init`. A program made with `Jorn.resumable` can carry on instead. Give `attach` somewhere to keep `snapshots`, and close it when the server is told to stop:
+
+```js
+import { attach, fileSnapshots } from "jorn/server";
+
+const app = attach(server, {
+  path: "/app",
+  program: Elm.Main,
+  snapshots: fileSnapshots("./sessions"),
+});
+
+process.once("SIGTERM", async () => {
+  await app.close();
+  process.exit(0);
+});
+```
+
+`close` saves each resumable session's model, as the program's `encode` writes it, under the session's id, and then ends the sessions. Their pages reconnect by themselves, to whichever server is up next, which may run a newer version of the program, and keep trying, every five seconds at most, however long it takes to start. A page that names a saved session gets a new session that picks up from it: the new version's `decoder` reads the model, and its `restore` gets it, with what `flags` gives the new session, in place of `init`. The page gets the whole view and carries on. The snapshot is deleted once its page is back.
+
+Only the model is saved, so work that was in flight when the server stopped, like an HTTP request or a call, is lost, and so are contexts: `restore` is where to start them again. A model the new `decoder` can't read, because its type changed in a way the decoder doesn't handle, starts its page over from `init`, and the log says where the decoder failed, without the model. What a page sends while the server is saving is lost, as in any restart, and a program that isn't resumable has nothing to save.
+
+`snapshots` takes any store with `get(id)`, `set(id, json)` and `delete(id)`, each of which can return a promise: a `Map`, which keeps them while the process lives, `fileSnapshots(folder)`, which writes each one to its own file in `folder`, readable only by the server's user, or a table in your database, for servers on more than one machine. A snapshot holds what's in the model, so keep it as private as the model is. One whose page never comes back stays until the store lets it go, so give the store an expiry if it has one, or clear old files out of the folder. `close` waits at most a second for each session's model, and saves them all at once.
+
 ## When a program throws
 
 Elm code can throw: `modBy 0` does, and so does a recursion too deep for the stack, which a large enough message from a page can set off. When `update` or `view` throws on a page's message, on a frame, or on a message server code sends into a port, only that session stops. The error is logged, the page reconnects and starts over in a new session, and every other session carries on. `session` hands the error to `onCrash`. What a subscriber to one of the program's ports throws is logged, and the session carries on.
@@ -217,13 +242,14 @@ A throw while Elm runs a command, like `update` with a task's result or an HTTP 
 
 | | |
 |---|---|
-| `attach(server, { program, path, flags, authorize, origins, ports, onSession, effects, transports, linger, replay, maxReplayBytes, heartbeat, poll, maxSessions, maxMessagesPerSecond, maxPayload, maxBuffered, log })` | Serve `program` to pages that connect to `path` on an HTTP server, over websockets, server-sent events or polling. Leaves other requests alone. Returns `{ sessions, close() }`. |
+| `attach(server, { program, path, flags, authorize, origins, ports, onSession, effects, transports, linger, replay, maxReplayBytes, heartbeat, poll, maxSessions, maxMessagesPerSecond, maxPayload, maxBuffered, snapshots, log })` | Serve `program` to pages that connect to `path` on an HTTP server, over websockets, server-sent events or polling. Leaves other requests alone. Returns `{ sessions, close() }`. `close()` gives a promise, and with `snapshots` it saves the resumable sessions before it ends them. |
 | `render(program, { flags, url, ports, timeout, log })` | The program's first view as HTML: a promise of `{ html, title }`, with `title` only for an app that sets one. Rejects if the program won't start, or has no view within `timeout` milliseconds (5000). An app with URL routing needs `url`. |
-| `session(program, { send, flags, url, ports, replay, maxReplayBytes, effects, log, onCrash })` | Start one instance of `program` with no transport. `send` gets each message for the page, and the same as JSON. Hand the page's messages to `.receive(message)` and call `.close()` when it goes away. `url` is the page's address, which an app with URL routing needs to start. `.ports` are the program's own ports. Every message for the page but `handled` has a `seq`. With `replay`, the program keeps that many of the last ones, up to `maxReplayBytes` of them, and `.resume(seen)` gives a promise of what a page that comes back after applying `seen` should get before anything newer: `{ messages, remounted }`. If the program throws, the session stops and `onCrash` gets the error. For hosts that move the messages themselves. |
+| `session(program, { send, flags, url, restore, ports, replay, maxReplayBytes, effects, log, onCrash })` | Start one instance of `program` with no transport. `send` gets each message for the page, and the same as JSON. Hand the page's messages to `.receive(message)` and call `.close()` when it goes away. `url` is the page's address, which an app with URL routing needs to start. `.ports` are the program's own ports. Every message for the page but `handled` has a `seq`. With `replay`, the program keeps that many of the last ones, up to `maxReplayBytes` of them, and `.resume(seen)` gives a promise of what a page that comes back after applying `seen` should get before anything newer: `{ messages, remounted }`. If the program throws, the session stops and `onCrash` gets the error. `.snapshot()` gives a promise of a `Jorn.resumable` program's model and address, `{ model, url }`, or `undefined` for any other program, and `restore` starts a new session from one, with the program's `restore` in place of `init`. `.restored` is a promise of whether it did. For hosts that move the messages themselves. |
+| `fileSnapshots(folder)` | A store for `attach`'s `snapshots` that keeps each session's snapshot in its own file in `folder`, made when it's first needed. A file is written whole or not at all, and only the server's user can read it. |
 | `XMLHttpRequest` | The one the first session defines for `elm/http` when the process has none. Set `globalThis.XMLHttpRequest` to it yourself if something needs it before then. |
 
 If your program's ports aren't called `toJorn` and `fromJorn`, pass `ports: { toJorn: "...", fromJorn: "..." }`.
 
 ## Tests
 
-`test/run.ts` runs a session on its own, then pages in jsdom against a real server over real sockets: batching, every kind of effect, separate sessions, and the refusals. `test/reconnect.ts` puts a TCP proxy between the pages and the server and silences or cuts it, including halfway through a patch, to check that pages resume, catch up, remount or start over, that heartbeats find silent connections, and that the limits hold. `test/transports.ts` does the same over server-sent events and polling, and checks what the server answers each kind of request. `test/http.ts` uses the `XMLHttpRequest` the way `elm/http` does, against a local HTTP server, and `test/http-elm.ts` runs `elm/http` itself in a server component. `test/chat.ts` runs the chat example with three pages, and `test/stuck.ts` is a program that throws while Elm runs a command, which `test/run.ts` starts to check that the process stops and says why. `client/test/example.ts server` runs the todos example on the server, and `client/test/routing.ts server` an app with URL routing. CI runs them on Node, Deno and Bun. See [CONTRIBUTING.md](../CONTRIBUTING.md) for how to run them.
+`test/run.ts` runs a session on its own, then pages in jsdom against a real server over real sockets: batching, every kind of effect, separate sessions, and the refusals. `test/reconnect.ts` puts a TCP proxy between the pages and the server and silences or cuts it, including halfway through a patch, to check that pages resume, catch up, remount or start over, that heartbeats find silent connections, and that the limits hold. `test/transports.ts` does the same over server-sent events and polling, and checks what the server answers each kind of request. `test/http.ts` uses the `XMLHttpRequest` the way `elm/http` does, against a local HTTP server, and `test/http-elm.ts` runs `elm/http` itself in a server component. `test/resumable.ts` saves the sessions of a `Jorn.resumable` program, on its own and through `attach`, and picks them up after a restart onto a newer version, from a `Map` and from files, then checks what happens when a model can't be read, a program isn't resumable, or a store fails. Its programs use the codecs `jorn codecs` writes, which `test/elm/generated` keeps. `test/chat.ts` runs the chat example with three pages, and `test/stuck.ts` is a program that throws while Elm runs a command, which `test/run.ts` starts to check that the process stops and says why. `client/test/example.ts server` runs the todos example on the server, and `client/test/routing.ts server` an app with URL routing. CI runs them on Node, Deno and Bun. See [CONTRIBUTING.md](../CONTRIBUTING.md) for how to run them.

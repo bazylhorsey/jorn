@@ -29,14 +29,16 @@
 // http.ts globally if the process has none.
 
 import { randomUUID } from "node:crypto";
+import { mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
 import type { IncomingMessage, Server, ServerResponse } from "node:http";
+import { join as joinPath } from "node:path";
 import type { Duplex } from "node:stream";
 import { WebSocketServer, type WebSocket } from "ws";
-import type { Answer, FromPage, FromProgram, Instruction, Port, Ports, Program, Resumed, ToPage, ToProgram, Transport } from "../client/jorn.ts";
+import type { Answer, FromPage, FromProgram, Instruction, Port, Ports, Program, Resumed, Snapshot, ToPage, ToProgram, Transport } from "../client/jorn.ts";
 import { XMLHttpRequest } from "./http.ts";
 
 export { XMLHttpRequest };
-export type { FromPage, Ports, Program, Resumed, ToPage };
+export type { FromPage, Ports, Program, Resumed, Snapshot, ToPage };
 
 // The version of the server mode messages in PROTOCOL.md. A page that speaks
 // another one is turned away instead of half working.
@@ -48,6 +50,11 @@ const FRAME_MS = 16;
 // The most calls a session remembers sending the page. Its answer to any other
 // call is dropped.
 const ASKED = 1024;
+// How long `close` waits for a session's model before saving the others.
+const SAVE_MS = 1000;
+// What `randomUUID` makes, and so every session's id. A page's join names
+// one, and it's checked before a store sees it.
+const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 
 /** The names of the two ports Jorn talks to a program on, if they aren't `toJorn` and `fromJorn`. */
 export type PortNames = { toJorn?: string; fromJorn?: string };
@@ -73,6 +80,10 @@ export type Session = {
   resume(seen: number): Promise<Resumed>;
   /** The page connected, or its connection dropped, for a component's `onConnect` and `onDisconnect`. */
   connected(yes: boolean): void;
+  /** A `Jorn.resumable` program's model and address, to start it again from. Undefined for any other. */
+  snapshot(): Promise<Snapshot | undefined>;
+  /** Whether the program picked up the model in `restore`. */
+  restored: Promise<boolean>;
   /** Stop the program. */
   close(): void;
 };
@@ -138,6 +149,7 @@ export function render(
         throw new TypeError(`Jorn: render needs a program with ports called ${toJorn} and ${fromJorn}`);
       }
       out.subscribe(listen);
+      into.send({ fresh: true } satisfies ToProgram);
       // An app with URL routing starts once it knows where the page is.
       if (typeof url === "string") into.send({ url } satisfies ToProgram);
       into.send({ html: true } satisfies ToProgram);
@@ -170,6 +182,13 @@ export function render(
  * A program can throw, with `modBy 0` or a recursion too deep for the
  * stack. Then this session stops, as if closed, and `onCrash` gets the error.
  * Other sessions carry on.
+ *
+ * A `Jorn.resumable` program can be saved and started again, maybe as a newer
+ * version: `snapshot` gives its model and address, and a new session given
+ * that as `restore` carries on from it, with the program's `restore` in place
+ * of `init`. `url` is where the page is now. `restored` says whether the
+ * program took the model: one whose decoder can't read it starts over, and
+ * so does a program that isn't resumable, and either says why in the log.
  */
 export function session(
   program: Program,
@@ -177,6 +196,7 @@ export function session(
     send,
     flags,
     url,
+    restore,
     ports = {},
     replay = 0,
     maxReplayBytes = 1 << 20,
@@ -187,6 +207,7 @@ export function session(
     send: (message: ToPage, json: string) => void;
     flags?: unknown;
     url?: string;
+    restore?: Snapshot;
     ports?: PortNames;
     replay?: number;
     maxReplayBytes?: number;
@@ -282,10 +303,21 @@ export function session(
       // It threw already, so it has nothing left running.
     }
     for (const resolve of resuming.splice(0)) resolve({ messages: [], remounted: false });
+    for (const resolve of saving.splice(0)) resolve(undefined);
+    settle(false);
   }
   let frame: ReturnType<typeof setTimeout> | null = null;
   let lastFrame = -Infinity;
   const resuming: ((resumed: Resumed) => void)[] = []; // Waiting for the program's answer, in order.
+  const saving: ((snapshot: Snapshot | undefined) => void)[] = []; // The same, for snapshots.
+  let settle: (yes: boolean) => void = () => {};
+  const restored = new Promise<boolean>((resolve) => {
+    settle = (yes) => {
+      settle = () => {};
+      resolve(yes);
+    };
+  });
+  if (restore === undefined) settle(false);
   let lastSeq = 0; // The newest message whose server effects have run.
   let lastCall = 0; // The newest call seen, since the program sends calls the page skipped again.
   // The calls the page was sent and hasn't answered, oldest first. Only these
@@ -318,6 +350,8 @@ export function session(
     try {
       if ("frame" in message) requestFrame();
       if ("error" in message && message.error) log.warn(`Jorn: ${clip(message.error)}`);
+      if ("snapshot" in message) saving.shift()?.(message.snapshot ?? undefined);
+      if ("restored" in message) settle(message.restored === true);
       if ("resumed" in message) {
         const { messages, remounted } = message.resumed;
         // A remount is new: the whole view, and the calls again.
@@ -390,8 +424,14 @@ export function session(
   }
   out.subscribe(fromProgram);
   if (replay > 0) tell({ keep: replay });
-  // An app with URL routing starts once it knows where the page is.
-  if (typeof url === "string") tell({ url });
+  if (restore !== undefined) {
+    // The program goes back to where the page was, and hears where it is now.
+    tell(typeof url === "string" ? { restore, url } : { restore });
+  } else {
+    tell({ fresh: true });
+    // An app with URL routing starts once it knows where the page is.
+    if (typeof url === "string") tell({ url });
+  }
   started = true;
   if (failed) throw failure;
 
@@ -437,6 +477,21 @@ export function session(
     connected(yes) {
       if (running) tell({ lifecycle: yes ? "connect" : "disconnect" });
     },
+
+    /**
+     * A `Jorn.resumable` program's model, as its `encode` writes it, and the
+     * address it's at, to start it again from with `restore`. Undefined for
+     * a program that isn't resumable, or has stopped.
+     */
+    snapshot() {
+      if (!running) return Promise.resolve(undefined);
+      return new Promise((resolve) => {
+        saving.push(resolve);
+        tell({ snapshot: true });
+      });
+    },
+
+    restored,
 
     /**
      * A page that applied everything up to `seen` is back. Resolves to what
@@ -499,6 +554,48 @@ function answerOf(message: Record<string, unknown>): Answer {
   return { call, value: message.value ?? null };
 }
 
+/**
+ * Where `attach` keeps sessions' snapshots while the server restarts, by
+ * session id. A `Map` will do within one process, and `fileSnapshots` keeps
+ * them in a folder. Each method can return a promise.
+ */
+export type SnapshotStore = {
+  get(id: string): string | null | undefined | Promise<string | null | undefined>;
+  set(id: string, snapshot: string): unknown;
+  delete(id: string): unknown;
+};
+
+/**
+ * A `SnapshotStore` that keeps each snapshot as a file in `folder`, made when
+ * it's first needed. A file is written whole or not at all, and only the
+ * server's user can read it.
+ */
+export function fileSnapshots(folder: string): SnapshotStore {
+  const file = (id: string) => {
+    if (!SESSION_ID.test(id)) throw new Error(`Jorn: ${JSON.stringify(clip(id, 100))} isn't a session id`);
+    return joinPath(folder, `${id}.json`);
+  };
+  return {
+    async get(id) {
+      try {
+        return await readFile(file(id), "utf8");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+        throw error;
+      }
+    },
+    async set(id, snapshot) {
+      await mkdir(folder, { recursive: true, mode: 0o700 });
+      const temporary = `${file(id)}.${randomUUID()}.tmp`;
+      await writeFile(temporary, snapshot, { mode: 0o600 });
+      await rename(temporary, file(id));
+    },
+    async delete(id) {
+      await rm(file(id), { force: true });
+    },
+  };
+}
+
 /** What `attach` is given. See `attach`. */
 export type AttachOptions = {
   program: Program;
@@ -519,6 +616,7 @@ export type AttachOptions = {
   maxMessagesPerSecond?: number;
   maxPayload?: number;
   maxBuffered?: number;
+  snapshots?: SnapshotStore;
   log?: Log;
 };
 
@@ -601,6 +699,16 @@ type PageSocket = WebSocket & { missedPing?: boolean; link?: Link };
  * session's flags and the request that opened the connection, and what it
  * gives back goes to `update`. Names it doesn't have go to the page, as
  * before.
+ *
+ * With `snapshots`, sessions of a `Jorn.resumable` program outlive the
+ * server. `close` saves each one's model there before it ends them, and a
+ * page that comes back to the next server, maybe running a newer version,
+ * picks up its session from its snapshot, which is then deleted. Call
+ * `close` when the server is told to stop, as on SIGTERM, and use a store
+ * that outlives the process, like `fileSnapshots` or a database. A snapshot
+ * whose page never comes back stays until the store lets it go, so give the
+ * store an expiry if it has one. Snapshots hold what's in the model, so keep
+ * them as private as the model is.
  */
 export function attach(
   server: Server,
@@ -623,6 +731,7 @@ export function attach(
     maxMessagesPerSecond = 1_000,
     maxPayload = Infinity,
     maxBuffered = Infinity,
+    snapshots,
     log = console,
   }: AttachOptions,
 ): { readonly sessions: number; close: () => Promise<void> } {
@@ -637,6 +746,52 @@ export function attach(
   const info = (line: string) => log.info?.(line);
   let counter = 0;
   let stopped = false;
+  let closing = false; // Saving sessions, so what pages send now would be lost.
+  let closed: Promise<void> | undefined; // What `close` gives, however often it's called.
+
+  // A saved session, for a page coming back after a restart. A store that
+  // fails, or holds something Jorn didn't write, means starting over.
+  async function recall(id: string): Promise<Snapshot | undefined> {
+    if (!snapshots || !SESSION_ID.test(id)) return undefined;
+    try {
+      const text = await snapshots.get(id);
+      if (typeof text !== "string") return undefined;
+      const saved = JSON.parse(text);
+      if (saved?.jorn === 1 && typeof saved.snapshot?.url === "string" && "model" in saved.snapshot) {
+        return { model: saved.snapshot.model, url: saved.snapshot.url };
+      }
+      log.warn("Jorn: a saved session isn't one Jorn wrote, so its page starts over");
+    } catch (error) {
+      log.warn(`Jorn: couldn't read a saved session, so its page starts over: ${messageOf(error)}`);
+    }
+    return undefined;
+  }
+
+  async function forget(id: string) {
+    try {
+      await snapshots?.delete(id);
+    } catch (error) {
+      log.warn(`Jorn: couldn't delete a saved session: ${messageOf(error)}`);
+    }
+  }
+
+  // Each resumable session's model, under the id its page comes back with.
+  async function save() {
+    let count = 0;
+    await Promise.all(
+      [...live.values()].map(async (current) => {
+        try {
+          const snapshot = await within(SAVE_MS, current.program?.snapshot());
+          if (!snapshot) return;
+          await snapshots!.set(current.id, JSON.stringify({ jorn: 1, saved: Date.now(), snapshot }));
+          count++;
+        } catch (error) {
+          log.warn(`Jorn: couldn't save ${current.name}: ${messageOf(error)}`);
+        }
+      }),
+    );
+    if (count) info(`Jorn: saved ${count} session${count === 1 ? "" : "s"} for their pages to pick up after the restart`);
+  }
 
   // A browser says where a page is from. Only this server's pages, and the
   // ones `origins` lists, get in.
@@ -836,7 +991,9 @@ export function attach(
         refuse(link, 1008, "Not allowed");
         return null;
       }
-      if (!link.open) return null;
+      // A server that started closing meanwhile would end, unsaved, any
+      // session it started now, so the page goes on to the next server.
+      if (!link.open || stopped) return null;
 
       const known = typeof join.session === "string" ? live.get(join.session) : undefined;
       if (known) {
@@ -849,8 +1006,12 @@ export function attach(
         return null;
       }
 
+      // A page from before a restart picks up the model its session had.
+      const old = typeof join.session === "string" ? join.session : undefined;
+      const saved = old === undefined ? undefined : await recall(old);
+      if (!link.open || stopped) return null;
       const value = flags ? await flags({ request, page: join.flags }) : undefined;
-      if (!link.open) return null;
+      if (!link.open || stopped) return null;
       // A page coming back to a session that's gone gets a new one, and a
       // fresh mount replaces whatever it was showing.
       const started = new Live(link);
@@ -864,6 +1025,7 @@ export function attach(
         started.program = session(program, {
           flags: value,
           url: started.url,
+          restore: saved,
           ports,
           replay,
           effects: own,
@@ -880,7 +1042,14 @@ export function attach(
         live.delete(started.id);
         throw error;
       }
-      info(`Jorn: ${started.name} started${join.session ? ", in place of one that had ended" : ""}`);
+      if (saved && old !== undefined) {
+        forget(old);
+        started.program.restored.then((yes) =>
+          info(`Jorn: ${started.name} ${yes ? "picked up a session saved before a restart" : "started over, in place of a saved session it couldn't pick up"}`),
+        );
+      } else {
+        info(`Jorn: ${started.name} started${join.session ? ", in place of one that had ended" : ""}`);
+      }
       return started;
     } catch (error) {
       log.error(`Jorn: couldn't start a session: ${(error as Error)?.message ?? error}`);
@@ -891,6 +1060,7 @@ export function attach(
 
   // What a page sends once it's joined.
   function handle(current: Live | null, link: Link, message: Record<string, unknown> | null) {
+    if (closing) return;
     if (message?.ping === true) link.send(JSON.stringify({ pong: true } satisfies ToPage));
     else if (typeof message?.url === "string") current?.address(message.url);
     else current?.program?.receive(message);
@@ -1230,17 +1400,37 @@ export function attach(
       return live.size;
     },
 
-    /** Stop accepting pages, and end every session. */
+    /**
+     * Stop accepting pages, and end every session. With `snapshots`, save
+     * each resumable session's model first, for its page to pick up from the
+     * next server.
+     */
     close() {
-      stopped = true;
-      server.off("upgrade", upgrade);
-      clearInterval(pulse);
-      for (const current of [...live.values()]) current.end("the server is closing");
-      for (const link of [...links.values()]) link.terminate();
-      for (const socket of sockets.clients) socket.terminate();
-      return new Promise((resolve) => sockets.close(() => resolve()));
+      closed ??= (async () => {
+        stopped = true;
+        server.off("upgrade", upgrade);
+        clearInterval(pulse);
+        if (snapshots) {
+          closing = true;
+          await save();
+        }
+        for (const current of [...live.values()]) current.end("the server is closing");
+        for (const link of [...links.values()]) link.terminate();
+        for (const socket of sockets.clients) socket.terminate();
+        await new Promise<void>((resolve) => sockets.close(() => resolve()));
+      })();
+      return closed;
     },
   };
+}
+
+// What a promise gives, or undefined if it takes longer than `ms`.
+function within<T>(ms: number, promise: Promise<T> | undefined): Promise<T | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<undefined>((resolve) => {
+    timer = setTimeout(() => resolve(undefined), ms);
+  });
+  return Promise.race([promise ?? Promise.resolve(undefined), late]).finally(() => clearTimeout(timer));
 }
 
 // A count the page put in a request's address, or null without one.

@@ -53,15 +53,16 @@ for (const file of ["client/jorn.js", "client/jorn.d.ts", "server/jorn.js", "ser
 await writeFile(
   join(project, "load.js"),
   `const names = {};
-for (const entry of ["client", "server", "build", "dev"]) names[entry] = Object.keys(await import("jorn/" + entry)).sort();
+for (const entry of ["client", "server", "build", "codecs", "dev"]) names[entry] = Object.keys(await import("jorn/" + entry)).sort();
 console.log(JSON.stringify(names));
 `,
 );
 const exported = JSON.parse(run("node", ["load.js"]));
 const expected = {
   client: ["connect", "defineServerComponent", "register", "start", "stream"],
-  server: ["XMLHttpRequest", "attach", "render", "session"],
+  server: ["XMLHttpRequest", "attach", "fileSnapshots", "render", "session"],
   build: ["build", "patcher"],
+  codecs: ["codecs", "generated"],
   dev: ["dev"],
 };
 check(JSON.stringify(exported) === JSON.stringify(expected), "every entry point loads, with its exports", { exported });

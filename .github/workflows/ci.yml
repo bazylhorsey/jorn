@@ -165,6 +165,11 @@ jobs:
         working-directory: examples/chat
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/HttpSpec.elm --optimize --output=build/http.js
         working-directory: server/test/elm
+      - name: The resumable test apps' codecs are up to date
+        run: node ../../../cli/jorn.ts codecs --check
+        working-directory: server/test/elm
+      - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/ResumableSpec.elm src/ResumableNext.elm src/ResumablePlain.elm src/ResumableChanged.elm --output=build/resumable.js
+        working-directory: server/test/elm
       - name: Server runtime
         run: node run.ts
         working-directory: server/test
@@ -182,6 +187,9 @@ jobs:
         working-directory: server/test
       - name: Chat example
         run: node chat.ts
+        working-directory: server/test
+      - name: Sessions across a restart
+        run: node resumable.ts
         working-directory: server/test
       - name: Todos example on a server
         run: node example.ts server
@@ -273,6 +281,8 @@ jobs:
         working-directory: examples/chat
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/HttpSpec.elm --optimize --output=build/http.js
         working-directory: server/test/elm
+      - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/ResumableSpec.elm src/ResumableNext.elm src/ResumablePlain.elm src/ResumableChanged.elm --output=build/resumable.js
+        working-directory: server/test/elm
       - name: Server runtime
         run: ${{ matrix.run }} run.ts
         working-directory: server/test
@@ -290,6 +300,9 @@ jobs:
         working-directory: server/test
       - name: Chat example
         run: ${{ matrix.run }} chat.ts
+        working-directory: server/test
+      - name: Sessions across a restart
+        run: ${{ matrix.run }} resumable.ts
         working-directory: server/test
       - name: Todos example on a server
         run: ${{ matrix.run }} example.ts server

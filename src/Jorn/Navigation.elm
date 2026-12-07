@@ -119,6 +119,7 @@ application config =
                 , onLink = \current href -> config.onUrlRequest (request current href)
                 }
         , component = Nothing
+        , resumable = Nothing
         }
 
 

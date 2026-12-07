@@ -152,6 +152,12 @@ export type Navigation = { seq: number; navigate: Navigate };
 /** What a page catching up after a reconnect gets sent first. */
 export type Resumed = { messages: (Mount | Patches | Navigation)[]; remounted: boolean };
 
+/**
+ * A `Jorn.resumable` program's model, as its `encode` writes it, and the
+ * address it was at, to start it again from, maybe as a newer version.
+ */
+export type Snapshot = { model: unknown; url: string };
+
 /** A message from the program, on its `toJorn` port. */
 export type FromProgram =
   | Mount
@@ -163,6 +169,8 @@ export type FromProgram =
   | { component: Description | null }
   | { error: string }
   | { handled: number }
+  | { snapshot: Snapshot | null }
+  | { restored: boolean }
   | { pong: true };
 
 /** What a component's element reports about itself. */
@@ -194,6 +202,9 @@ export type ToProgram =
   | { html: true }
   | { keep: number }
   | { resume: number }
+  | { fresh: true }
+  | { restore: Snapshot; url?: string }
+  | { snapshot: true }
   | { ping: true }
   | { shutdown: true };
 
@@ -1507,6 +1518,9 @@ function launch(
     if ("error" in message && message.error) console.warn(`Jorn: ${message.error}`);
   }
   out.subscribe(receive);
+  // A program that can pick up a saved model waits to hear it starts fresh,
+  // which it always does in the page. Others take it as nothing new.
+  tell({ fresh: true });
   for (const message of early) tell(message);
   // An app with URL routing starts once it knows where the page is, and so
   // does a component.

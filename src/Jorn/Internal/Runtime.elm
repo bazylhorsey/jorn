@@ -1,4 +1,4 @@
-module Jorn.Internal.Runtime exposing (Config, Message(..), Ports, Routing, Screen, Start(..), State, program)
+module Jorn.Internal.Runtime exposing (Config, Message(..), Ports, Resumable, Routing, Screen, Start(..), State, program)
 
 {-| The loop every app needs: mount the view, route each event to its
 handler, call `update`, diff, and send the patches to `jorn.js`.
@@ -31,6 +31,14 @@ subscribes to. They go to the page with every whole view, which the page
 takes as the complete list, so a page that skipped messages, or one that
 starts showing a new session, ends up with exactly the program's.
 
+A program made with `Jorn.resumable` waits, before anything else, to hear
+whether it starts fresh or picks up a model its host saved, which may have
+been saved by an older version of it. Either way its host says so first, so
+a restored program runs its `restore` instead of `init`, and never both. It
+hands its host its model, as its own `encode` writes it, whenever it's
+asked. Any other program takes a fresh start as nothing new, and turns a
+saved model away.
+
 A component made with `Jorn.component` waits for the page's address before
 it starts, like a program with URL routing, so the page can ask it to
 describe itself (`describe`) without running its `init`. Its element reports
@@ -61,7 +69,8 @@ type alias Ports msg =
 
 
 type State model msg
-    = Waiting Int (List Incoming) (String -> Maybe ( model, Effect msg ))
+    = Holding Int (Starts model msg)
+    | Waiting Int (List Incoming) (String -> Maybe ( model, Effect msg ))
     | Running (Live model msg)
     | Stopped
 
@@ -131,6 +140,27 @@ type alias Config flags model msg =
     , ports : Ports msg
     , routing : Maybe (Routing msg)
     , component : Maybe (Component.Config msg)
+    , resumable : Maybe (Resumable flags model msg)
+    }
+
+
+{-| How a program that can be picked up again writes its model, reads one
+back, maybe written by an older version of it, and carries on from it, with
+the flags its new session starts with.
+-}
+type alias Resumable flags model msg =
+    { encode : model -> Value
+    , decoder : Decode.Decoder model
+    , restore : flags -> model -> ( model, Effect msg )
+    }
+
+
+{-| The two ways a resumable program can start, once its host says which:
+fresh, from `init`, or from a saved model.
+-}
+type alias Starts model msg =
+    { fresh : () -> Start model msg
+    , restored : model -> ( model, Effect msg )
     }
 
 
@@ -165,16 +195,25 @@ program config =
     Platform.worker
         { init =
             \flags ->
-                case config.init flags of
-                    Now started ->
-                        flush config (begin config "" 0 started)
+                case config.resumable of
+                    -- `init` runs only if the host says to start fresh.
+                    Just resumable ->
+                        ( Holding 0 { fresh = \() -> config.init flags, restored = resumable.restore flags }, Cmd.none )
 
-                    AtUrl starting ->
-                        ( Waiting 0 [] starting, Cmd.none )
+                    Nothing ->
+                        case config.init flags of
+                            Now started ->
+                                flush config (begin config "" 0 started)
+
+                            AtUrl starting ->
+                                ( Waiting 0 [] starting, Cmd.none )
         , update = \message state -> flush config (step config message state)
         , subscriptions =
             \state ->
                 case state of
+                    Holding _ _ ->
+                        config.ports.fromJorn FromClient
+
                     Waiting _ _ _ ->
                         config.ports.fromJorn FromClient
 
@@ -383,10 +422,56 @@ stepWith config message state =
         Stopped ->
             ( state, Cmd.none )
 
+        Holding keep start ->
+            case message of
+                FromClient value ->
+                    case Decode.decodeValue incoming value of
+                        Ok Fresh ->
+                            fresh config keep start
+
+                        Ok (Restore saved address) ->
+                            case config.resumable of
+                                Just resumable ->
+                                    restore config resumable keep start saved address
+
+                                Nothing ->
+                                    turnAway config address (fresh config keep start)
+
+                        Ok (Keep count) ->
+                            ( Holding (max 0 count) start, Cmd.none )
+
+                        Ok Snapshot ->
+                            ( state, send config "snapshot" Encode.null )
+
+                        Ok Shutdown ->
+                            ( Stopped, Cmd.none )
+
+                        -- A host from before resumable programs says nothing
+                        -- about how to start, so anything else from it means
+                        -- a fresh start.
+                        _ ->
+                            let
+                                ( started, cmd ) =
+                                    fresh config keep start
+
+                                ( next, more ) =
+                                    stepWith config message started
+                            in
+                            ( next, Cmd.batch [ cmd, more ] )
+
+                Got _ ->
+                    ( state, Cmd.none )
+
         Waiting keep early starting ->
             case message of
                 FromClient value ->
                     case Decode.decodeValue incoming value of
+                        Ok (Restore _ address) ->
+                            turnAway config address ( state, Cmd.none )
+
+                        Ok Snapshot ->
+                            ( state, send config "snapshot" Encode.null )
+
                         Ok (Url url) ->
                             case starting url of
                                 Just started ->
@@ -430,6 +515,22 @@ stepWith config message state =
                         Ok Shutdown ->
                             ( Stopped, Cmd.none )
 
+                        Ok (Restore _ address) ->
+                            turnAway config address ( state, Cmd.none )
+
+                        Ok Snapshot ->
+                            ( state
+                            , send config
+                                "snapshot"
+                                (case config.resumable of
+                                    Just resumable ->
+                                        Encode.object [ ( "model", resumable.encode live.model ), ( "url", Encode.string live.url ) ]
+
+                                    Nothing ->
+                                        Encode.null
+                                )
+                            )
+
                         Ok kind ->
                             running (receive config kind live)
 
@@ -440,6 +541,120 @@ stepWith config message state =
 running : ( Live model msg, Cmd (Message msg) ) -> ( State model msg, Cmd (Message msg) )
 running =
     Tuple.mapFirst Running
+
+
+{-| Start as any program does: now, or once the page says where it is.
+-}
+fresh : Config flags model msg -> Int -> Starts model msg -> ( State model msg, Cmd (Message msg) )
+fresh config keep start =
+    case start.fresh () of
+        Now started ->
+            begin config "" keep started
+
+        AtUrl starting ->
+            ( Waiting keep [] starting, Cmd.none )
+
+
+{-| Carry on from a model the host saved, at the address the page was at
+then, with what the program's `restore` makes of it instead of `init`. If
+the page has moved since, the program hears about it as it would about any
+move. If this version's decoder can't read the model, start fresh at the
+page's address instead, and say why without the model, which could be large
+or private.
+-}
+restore : Config flags model msg -> Resumable flags model msg -> Int -> Starts model msg -> { model : Value, url : String } -> Maybe String -> ( State model msg, Cmd (Message msg) )
+restore config resumable keep start saved address =
+    case Decode.decodeValue resumable.decoder saved.model of
+        Ok model ->
+            let
+                ( restored, cmd ) =
+                    begin config saved.url keep (start.restored model)
+                        |> moveTo config
+                            (if address == Just saved.url then
+                                Nothing
+
+                             else
+                                address
+                            )
+            in
+            ( restored, Cmd.batch [ cmd, send config "restored" (Encode.bool True) ] )
+
+        Err problem ->
+            let
+                ( started, cmd ) =
+                    moveTo config address (fresh config keep start)
+            in
+            ( started
+            , Cmd.batch
+                [ cmd
+                , send config "error" (Encode.string ("Couldn't read the saved model, so the session started over. " ++ describe "" problem))
+                , send config "restored" (Encode.bool False)
+                ]
+            )
+
+
+{-| A saved model for a program that can't take one. It goes on as if it
+had started fresh, at the page's address, and says why.
+-}
+turnAway : Config flags model msg -> Maybe String -> ( State model msg, Cmd (Message msg) ) -> ( State model msg, Cmd (Message msg) )
+turnAway config address started =
+    let
+        ( state, cmd ) =
+            moveTo config address started
+    in
+    ( state
+    , Cmd.batch
+        [ cmd
+        , send config "error" (Encode.string "This program isn't Jorn.resumable, so it started over instead of picking up its saved model")
+        , send config "restored" (Encode.bool False)
+        ]
+    )
+
+
+{-| Tell a program that has just started where the page is, if the host
+said, as a host that isn't restoring anything does with `url`.
+-}
+moveTo : Config flags model msg -> Maybe String -> ( State model msg, Cmd (Message msg) ) -> ( State model msg, Cmd (Message msg) )
+moveTo config address ( state, cmd ) =
+    case address of
+        Just url ->
+            let
+                ( moved, more ) =
+                    stepWith config (FromClient (Encode.object [ ( "url", Encode.string url ) ])) state
+            in
+            ( moved, Cmd.batch [ cmd, more ] )
+
+        Nothing ->
+            ( state, cmd )
+
+
+{-| Where a decoder failed and why, leaving out the value.
+-}
+describe : String -> Decode.Error -> String
+describe path problem =
+    let
+        at =
+            if String.isEmpty path then
+                ""
+
+            else
+                "At " ++ path ++ ": "
+    in
+    case problem of
+        Decode.Field field next ->
+            describe (path ++ "." ++ field) next
+
+        Decode.Index index next ->
+            describe (path ++ "[" ++ String.fromInt index ++ "]") next
+
+        Decode.OneOf [ only ] ->
+            describe path only
+
+        Decode.OneOf problems ->
+            at ++ "none of these worked: " ++ String.join " Or: " (List.map (describe "") problems)
+
+        Decode.Failure message _ ->
+            at ++ message
 
 
 {-| Hand `update` something a component's element reported before it
@@ -606,6 +821,17 @@ receive config kind live =
                 -- decoder doesn't take.
                 Nothing ->
                     ( live, Cmd.none )
+
+        -- A program that's running has started, fresh or not.
+        Fresh ->
+            ( live, Cmd.none )
+
+        -- Answered before they get here.
+        Restore _ _ ->
+            ( live, Cmd.none )
+
+        Snapshot ->
+            ( live, Cmd.none )
 
         Shutdown ->
             ( live, Cmd.none )
@@ -808,6 +1034,10 @@ A component's element also reports its attributes and properties, its
 lifecycle (`connect`, `disconnect` and `adopt`) and what its form does, and
 the page can ask a component to describe itself.
 
+A host says whether a program starts fresh or from a saved model (with the
+address it was at then, and the page's address now), and asks for its model
+to save.
+
 The question comes with a reply object to answer on (see `answer`). Nothing
 else happens: the event itself follows as an ordinary `Event`.
 
@@ -833,6 +1063,9 @@ type Incoming
     | FormAutofill String
     | FormDisabled Bool
     | Context String Value
+    | Fresh
+    | Restore { model : Value, url : String } (Maybe String)
+    | Snapshot
     | Shutdown
 
 
@@ -847,6 +1080,18 @@ incoming =
         , Decode.field "html" (Decode.succeed Html)
         , Decode.field "keep" (Decode.map Keep Decode.int)
         , Decode.field "resume" (Decode.map Resume Decode.int)
+        , Decode.field "fresh" (Decode.succeed Fresh)
+
+        -- Before `url`, which a restore can carry too.
+        , Decode.map2 Restore
+            (Decode.field "restore"
+                (Decode.map2 (\model url -> { model = model, url = url })
+                    (Decode.field "model" Decode.value)
+                    (Decode.oneOf [ Decode.field "url" Decode.string, Decode.succeed "" ])
+                )
+            )
+            (Decode.maybe (Decode.field "url" Decode.string))
+        , Decode.field "snapshot" (Decode.succeed Snapshot)
         , Decode.field "url" (Decode.map Url Decode.string)
         , Decode.field "link" (Decode.map Link Decode.string)
         , Decode.map2 Answer (Decode.field "call" Decode.int) Decode.value

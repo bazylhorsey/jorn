@@ -1,6 +1,7 @@
 module Jorn exposing
     ( Program, Ports
     , simple, application
+    , resumable
     , component
     , State, Message
     )
@@ -63,6 +64,11 @@ custom element that any page or framework can use, see `component`.
 @docs simple, application
 
 
+# Surviving a deploy
+
+@docs resumable
+
+
 # Components
 
 @docs component
@@ -79,6 +85,7 @@ import Jorn.Effect exposing (Effect)
 import Jorn.Element exposing (Element)
 import Jorn.Internal.Component
 import Jorn.Internal.Runtime as Runtime
+import Json.Decode exposing (Decoder)
 import Json.Encode exposing (Value)
 
 
@@ -225,6 +232,85 @@ application config =
         , ports = config.ports
         , routing = Nothing
         , component = Nothing
+        , resumable = Nothing
+        }
+
+
+{-| An `application` whose sessions on a server survive a restart, like a
+deploy: a page that was open carries on where it was, on the new version of
+your code, instead of starting over from `init`.
+
+    main : Jorn.Program Flags Model Msg
+    main =
+        Jorn.resumable
+            { init = init
+            , update = update
+            , view = view
+            , subscriptions = subscriptions
+            , ports = { toJorn = toJorn, fromJorn = fromJorn }
+            , encode = Codecs.Types.encodeModel
+            , decoder = Codecs.Types.modelDecoder
+            , restore = \_ model -> ( model, Effect.none )
+            }
+
+When `attach` from `jorn/server` has somewhere to keep them, its `snapshots`,
+closing it saves each session's model with `encode`. A page that comes back
+to the next server gets its session again: `decoder` from the new version of
+your code reads the model, and `restore` gets it, with the flags the new
+session starts with, in place of `init`. What `restore` gives is the model
+to carry on with, and effects to run, as `init` does for a fresh session.
+
+`jorn codecs` writes `encode` and `decoder` from your `Model` type, and stops
+with the path to anything in it that can't be saved, like a function or a
+command, so a model that compiles with them can always be saved. Keep the
+model in a module that exposes it, like `Types`, since `Main` usually
+exposes only `main`.
+
+Only the model is saved. Work that was in flight when the server stopped,
+like an HTTP request or a call, is lost, and so are the contexts the program
+provided and subscribed to. `restore` is where to start again what the model
+says was going on, like a request it was waiting for, to provide and
+subscribe again, and to refresh what came from the flags:
+
+    restore : Flags -> Model -> ( Model, Effect Msg )
+    restore flags model =
+        ( { model | user = flags.user }
+        , if model.loading then
+            fetchPosts
+
+          else
+            Effect.none
+        )
+
+If `decoder` can't read a saved model, because the model changed in a way it
+doesn't handle, that page starts over from `init`, and the server logs where
+the decoder failed, without the model.
+
+In the page, and on a server without `snapshots`, it runs like any
+`application`, and `restore` never runs.
+
+-}
+resumable :
+    { init : flags -> ( model, Effect msg )
+    , update : msg -> model -> ( model, Effect msg )
+    , view : model -> Element msg
+    , subscriptions : model -> Sub msg
+    , ports : Ports msg
+    , encode : model -> Value
+    , decoder : Decoder model
+    , restore : flags -> model -> ( model, Effect msg )
+    }
+    -> Program flags model msg
+resumable config =
+    Runtime.program
+        { init = \flags -> Runtime.Now (config.init flags)
+        , update = config.update
+        , view = \model -> { title = Nothing, body = config.view model }
+        , subscriptions = config.subscriptions
+        , ports = config.ports
+        , routing = Nothing
+        , component = Nothing
+        , resumable = Just { encode = config.encode, decoder = config.decoder, restore = config.restore }
         }
 
 
@@ -286,4 +372,5 @@ component config =
         , ports = config.ports
         , routing = Nothing
         , component = Just (Jorn.Internal.Component.configure config.options)
+        , resumable = Nothing
         }

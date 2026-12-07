@@ -133,7 +133,7 @@ It's not a good choice, yet or at all, for:
 
 **On a server, a few things change.** Commands use the server's clock, time zone and network, so `Time.here` gives the server's zone and HTTP URLs must be absolute. `Browser.Dom`, `Browser.Events` and `elm/file` need a page: `Browser.Events` subscriptions never fire there, and `Browser.Dom` and `elm/file` stop the server's process. Jorn's own effects do those jobs from the page: `Effect.focus`, `Effect.scrollIntoView`, and `Effect.call` for anything else. [server/README.md](https://github.com/bazylhorsey/jorn/blob/main/server/README.md#commands-on-the-server) has the whole list.
 
-After 1.0, Jorn widens this (see the [roadmap](#roadmap)). `jorn codecs` writes JSON encoders and decoders for your own types, with TypeScript types for the server code on the other end ([cli/README.md](https://github.com/bazylhorsey/jorn/blob/main/cli/README.md#codecs-for-your-types)). Next come sessions that survive a deploy.
+After 1.0, Jorn widens this (see the [roadmap](#roadmap)). `jorn codecs` writes JSON encoders and decoders for your own types, with TypeScript types for the server code on the other end ([cli/README.md](https://github.com/bazylhorsey/jorn/blob/main/cli/README.md#codecs-for-your-types)). With them, a `Jorn.resumable` program's sessions survive a deploy: the server saves each one's model when it stops, and the next server, maybe running a newer version, picks them up where they were ([server/README.md](https://github.com/bazylhorsey/jorn/blob/main/server/README.md#keeping-sessions-across-a-deploy)). Next come typed migrations, for a model whose type changed.
 
 ## The problem, in plain terms
 
@@ -199,7 +199,7 @@ Your component's `view` produces a tree of plain Elm data. When state changes, J
 
 The important part: **the browser runs the exact same pipeline.** In client mode, the component runs in the browser and sends patches to the same patcher, locally. One rendering path, one protocol, everywhere. That's what makes moving a component between server and client a configuration change.
 
-On the server, a small JavaScript runtime runs each connected user's session as its own instance of your Elm program. A session whose program throws stops without taking the others with it. After 1.0 the runtime will snapshot session state, which is plain data, and migrate it across deploys, so a lost session can start again from its last snapshot.
+On the server, a small JavaScript runtime runs each connected user's session as its own instance of your Elm program. A session whose program throws stops without taking the others with it. A `Jorn.resumable` program's sessions are saved, as plain data, when the server stops, and the next server picks them up, so a deploy doesn't lose them. Typed migrations, next, will carry them across a change to the model's type.
 
 ## Roadmap
 

@@ -1,4 +1,10 @@
 {
   "private": true,
-  "type": "commonjs"
+  "type": "commonjs",
+  "jorn": {
+    "codecs": [
+      "ResumableTypes",
+      "ChangedTypes"
+    ]
+  }
 }
