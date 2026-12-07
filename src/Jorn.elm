@@ -83,9 +83,15 @@ import Json.Encode exposing (Value)
 
 
 {-| A Jorn app, ready to be your `main`.
+
+Its `init` gets the flags you pass to `start`, `stream` or `attach`. Under the
+hood the program takes them in a pair, with what the page or the server says
+about where it runs, so start a Jorn program with those and not with
+`Elm.Main.init`.
+
 -}
 type alias Program flags model msg =
-    Platform.Program flags (State model msg) (Message msg)
+    Platform.Program ( Value, flags ) (State model msg) (Message msg)
 
 
 {-| The two ports your app declares, named `toJorn` and `fromJorn`:

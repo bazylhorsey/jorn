@@ -17,6 +17,7 @@ import { copyFile, mkdir, mkdtemp, readdir, rm, symlink, writeFile } from "node:
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { loadElm } from "../../client/test/elm.ts";
 import { build, patcher as patcherScript } from "../build.ts";
 
 const jorn = fileURLToPath(new URL("../../", import.meta.url));
@@ -51,7 +52,10 @@ await file(
     type: "application",
     "source-directories": ["src", join(jorn, "src")],
     "elm-version": elmVersion,
-    dependencies: { direct: { "elm/core": "1.0.5", "elm/json": "1.1.3", "elm/url": "1.0.0" }, indirect: {} },
+    dependencies: {
+      direct: { "elm/browser": "1.0.2", "elm/core": "1.0.5", "elm/json": "1.1.3", "elm/url": "1.0.0", "elm/virtual-dom": "1.0.3" },
+      indirect: { "elm/html": "1.0.0", "elm/time": "1.0.0" },
+    },
     "test-dependencies": { direct: {}, indirect: {} },
   }),
 );
@@ -319,9 +323,9 @@ check(read("live/index.html").includes(`from "../jorn.js"`), "and a relative one
   let mounted = false;
   const program = {
     init(options) {
-      const app = Elm.App.init(options);
+      const app = loadElm(join(out, "app.js"), window).App.init(options);
       app.ports.toJorn.subscribe((message) => {
-        if (message.mount) mounted = true;
+        if ("mount" in message) mounted = true;
       });
       return app;
     },

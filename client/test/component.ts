@@ -18,9 +18,10 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { defineServerComponent, register } from "../jorn.ts";
+import { loadElm } from "./elm.ts";
 
 const require = createRequire(import.meta.url);
-const { Elm } = require("./elm/build/components.js");
+const { Elm: OnServer } = require("./elm/build/components.js");
 
 let failed = 0;
 function check(condition, what, detail = {}) {
@@ -87,6 +88,16 @@ const { window } = new JSDOM(
   { url: "https://example.test/page" },
 );
 const { document } = window;
+// Loaded before warnings count: Elm warns when a program isn't optimized.
+const Elm = (() => {
+  const { warn } = console;
+  console.warn = () => {};
+  try {
+    return loadElm(new URL("./elm/build/components.js", import.meta.url), window);
+  } finally {
+    console.warn = warn;
+  }
+})();
 const internalsOf = giveInternals(window);
 const $ = (id) => document.getElementById(id);
 const inside = (element, id) => element.shadowRoot?.getElementById(id) ?? null;
@@ -130,7 +141,7 @@ check(text(early, "label") === "Hi", "attribute names are case-insensitive", { l
 check(items(early) === "a,b", "a property set before the element was defined counts", { items: items(early) });
 check(JSON.stringify(early.items) === '["a","b"]', "and reads back", { items: early.items });
 check(!Object.hasOwn(early, "items"), "and goes through the element's accessor");
-check(log(early) === "init|count 3|connect", "the first view has what the element started with, and then it connects", { log: log(early) });
+await until(() => log(early) === "init|count 3|connect", "the first view has what the element started with, and then it connects", () => ({ log: log(early) }));
 const title = early.shadowRoot.querySelector('slot[name="title"]');
 check(title?.assignedNodes()[0]?.textContent === "Hello", "a named slot shows the children with its name", { html: early.shadowRoot.innerHTML });
 
@@ -218,7 +229,7 @@ const { attach } = await import("../../server/jorn.ts");
 const server = createServer((_request, response) => response.writeHead(404).end());
 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 const origin = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
-const attached = attach(server, { path: "/counter", program: Elm.ComponentSpec, log: { info() {}, warn: console.warn, error: console.error } });
+const attached = attach(server, { path: "/counter", program: OnServer.ComponentSpec, log: { info() {}, warn: console.warn, error: console.error } });
 
 const page = new JSDOM(
   `<!doctype html><html><body>

@@ -12,6 +12,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { start, stream } from "../jorn.ts";
+import { loadElm } from "./elm.ts";
 
 const onServer = process.argv[2] === "server";
 
@@ -71,11 +72,13 @@ function click(id, init = {}) {
   return event;
 }
 
-const app = onServer ? stream($("app"), "/socket") : start(Elm.RouterSpec, $("app"));
+const app = onServer ? stream($("app"), "/socket") : start(loadElm(new URL("./elm/build/router.js", import.meta.url), window).RouterSpec, $("app"));
 
 // init gets the page's address, and the view sets the title.
 await until(() => text("path") === "/start", "init gets the URL the page is at", () => ({ html: $("app").innerHTML }));
-check(document.title === "Page /start", "the view sets the title", { title: document.title });
+// The first view is drawn as the program starts. What goes through its
+// port, like the title and that it routes, follows a moment later.
+await until(() => document.title === "Page /start", "the view sets the title", () => ({ title: document.title }));
 check(text("changes") === "0", "no change of address yet");
 
 // An internal link becomes a message, and pushUrl moves the page without
@@ -195,7 +198,7 @@ check(!click("leftover").defaultPrevented, "a stopped app doesn't take over link
   const page = new JSDOM("<!doctype html><html><body><div id=app></div></body></html>", { url: `${origin}/old`, virtualConsole });
   const container = page.window.document.getElementById("app");
   const length = page.window.history.length;
-  const redirecting = onServer ? stream(container, "/socket") : start(Elm.RouterSpec, container);
+  const redirecting = onServer ? stream(container, "/socket") : start(loadElm(new URL("./elm/build/router.js", import.meta.url), page.window).RouterSpec, container);
   await until(() => container.querySelector("#path")?.textContent === "/newer", "init's replaceUrl and pushUrl, after the first view", () => ({
     html: container.innerHTML,
     href: page.window.location.href,
@@ -214,7 +217,7 @@ check(!click("leftover").defaultPrevented, "a stopped app doesn't take over link
 // Not every app routes: one made with Jorn.application leaves links alone,
 // and ignores the address the page sends it.
 if (!onServer) {
-  const { Elm: Runtime } = require("./elm/build/runtime.js");
+  const Runtime = loadElm(new URL("./elm/build/runtime.js", import.meta.url), window);
   const plain = document.createElement("div");
   document.body.appendChild(plain);
   const other = start(Runtime.RuntimeSpec, plain, { flags: 1 });

@@ -1,5 +1,22 @@
 # Changelog
 
+## 2.0.0 (unreleased)
+
+Apps in the page draw through Elm's own virtual DOM. A Jorn program is now a `Browser.element` underneath, so in the browser `elm/virtual-dom` diffs its views, draws them and handles their events, instead of Jorn diffing in Elm and `jorn.js` patching. On a server nothing changes: the program diffs in Elm and sends patches, over the same protocol, version 2.
+
+### Breaking
+
+- `Jorn.Program flags model msg` is `Platform.Program ( Value, flags ) ...`, where the `Value` is what `start`, `stream`, `attach` and `register` tell the program about where it runs. Start programs with those, as before. `Elm.Main.init` by hand now needs a node and that pair, which [PROTOCOL.md](PROTOCOL.md#client-mode-runtime) describes.
+- Apps need `elm/browser` and `elm/virtual-dom`, which `elm install bazylhorsey/jorn` adds for you.
+- A node another script puts among an app's own nodes, like a browser extension's, may be moved or dropped by the app's next drawing, as in any Elm app. When a drawing throws because the page changed under it, `jorn.js` warns and the program draws its whole view again, at most once a second.
+
+### Changed
+
+- `jorn.js` defines `jornProperties` and `jornRawHtml` on `Element.prototype`, for the properties, controlled fields and raw HTML that `elm/virtual-dom` can't set.
+- Debounce and throttle run in the program in the page, the same way as before. `form-value`, `state` and context instructions run as soon as `update` returns them, and the rest after the view is drawn.
+- Script elements in a view are drawn as `p` in the page, as `elm/virtual-dom` does, and a memo's subtree is drawn fresh, rather than taken over, when a page's HTML is taken over.
+- `bench/profile.ts` profiles where the rendering benchmarks spend their time.
+
 ## 1.0.2 (2026-12-04)
 
 The `jorn` command gets smaller output and moves its logic into Elm. The Elm package is the same as 1.0.1's apart from the README, whose links now point at this release's files.

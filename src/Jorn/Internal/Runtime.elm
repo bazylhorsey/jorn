@@ -1,4 +1,4 @@
-module Jorn.Internal.Runtime exposing (Config, Message(..), Ports, Routing, Screen, Start(..), State, program)
+module Jorn.Internal.Runtime exposing (Config, Message, Ports, Routing, Screen, Start(..), State, program)
 
 {-| The loop every app needs: mount the view, route each event to its
 handler, call `update`, diff, and send the patches to `jorn.js`.
@@ -39,19 +39,24 @@ for the component's handlers.
 
 -}
 
+import Browser
 import Dict exposing (Dict)
 import Jorn.Effect exposing (Effect)
 import Jorn.Element exposing (Element)
+import Jorn.Internal.Browser
 import Jorn.Internal.Component as Component
 import Jorn.Internal.Effect as Effect exposing (Item(..))
 import Jorn.Internal.Event as Events
 import Jorn.Internal.Html
+import Jorn.Internal.Message exposing (Message(..))
 import Jorn.Internal.Patch
 import Jorn.Internal.Vdom as Vdom
 import Jorn.Patch
 import Json.Decode as Decode
 import Json.Encode as Encode exposing (Value)
+import Process
 import Task
+import VirtualDom
 
 
 type alias Ports msg =
@@ -61,13 +66,54 @@ type alias Ports msg =
 
 
 type State model msg
-    = Waiting Int (List Incoming) (String -> Maybe ( model, Effect msg ))
+    = Waiting Page Int (List Incoming) (String -> Maybe ( model, Effect msg ))
     | Running (Live model msg)
     | Stopped
 
 
+{-| Where the program runs, as the page or the server says when it starts it.
+In the page (`direct`), elm/virtual-dom draws its views, and its handlers
+send messages straight to `update`: what goes through the port is
+everything else. On a server, and for a page that only asks a component to
+describe itself, views are diffed and sent as patches. `strict` gives
+handlers only the event fields they include, as on a server.
+-}
+type alias Page =
+    { direct : Bool
+    , strict : Bool
+    }
+
+
+{-| What the page passes along with the program's own flags: where it runs,
+the page's address for a program that waits for one, and what a component's
+element reported before its program started.
+-}
+type alias Details =
+    { page : Page
+    , url : Maybe String
+    , early : List Incoming
+    }
+
+
+details : Decode.Decoder Details
+details =
+    Decode.map3 Details
+        (Decode.map2 Page
+            (Decode.oneOf [ Decode.field "direct" Decode.bool, Decode.succeed False ])
+            (Decode.oneOf [ Decode.field "strict" Decode.bool, Decode.succeed False ])
+        )
+        (Decode.maybe (Decode.field "url" Decode.string))
+        (Decode.oneOf [ Decode.field "early" (Decode.list incoming), Decode.succeed [] ])
+
+
+onServer : Details
+onServer =
+    { page = { direct = False, strict = False }, url = Nothing, early = [] }
+
+
 type alias Live model msg =
-    { model : model
+    { page : Page
+    , model : model
     , screen : Element msg
     , title : Maybe String
     , url : String
@@ -86,6 +132,10 @@ type alias Live model msg =
     , subscribed : Dict String (Decode.Decoder msg)
     , outbox : List Value
     , handled : Int
+    , holding : Dict String (Holding msg)
+    , timers : Int
+    , redraws : Int
+    , html : VirtualDom.Node (Message msg)
     }
 
 
@@ -118,9 +168,22 @@ maxCalls =
     1024
 
 
-type Message msg
-    = FromClient Value
-    | Got msg
+type alias Message msg =
+    Jorn.Internal.Message.Message msg
+
+
+{-| Messages from handlers with a debounce or a throttle, held back in the
+page. Each handler is known by where its element is and the event's name.
+`order` is when each last held one, so they go in the order they fired.
+Timers are numbered, so one that was cancelled does nothing when it ends.
+-}
+type alias Holding msg =
+    { timing : Jorn.Internal.Message.Timing
+    , pending : Maybe msg
+    , order : Int
+    , debounce : Int
+    , throttle : Int
+    }
 
 
 type alias Config flags model msg =
@@ -160,22 +223,41 @@ type alias Routing msg =
     }
 
 
-program : Config flags model msg -> Platform.Program flags (State model msg) (Message msg)
+{-| A program takes the page's start-up details with its own flags, as a
+pair, so it can draw its first view as soon as it starts, over the HTML the
+page already shows.
+-}
+program : Config flags model msg -> Platform.Program ( Value, flags ) (State model msg) (Message msg)
 program config =
-    Platform.worker
+    Browser.element
         { init =
-            \flags ->
+            \( given, flags ) ->
+                let
+                    start =
+                        Decode.decodeValue details given |> Result.withDefault onServer
+                in
                 case config.init flags of
                     Now started ->
-                        flush config (begin config "" 0 started)
+                        flush config (begin config start.page "" 0 started)
 
-                    AtUrl starting ->
-                        ( Waiting 0 [] starting, Cmd.none )
+                    AtUrl waiting ->
+                        List.foldl
+                            (\kind ( state, cmd ) ->
+                                let
+                                    ( next, more ) =
+                                        arrive config kind state
+                                in
+                                ( next, Cmd.batch [ cmd, more ] )
+                            )
+                            ( Waiting start.page 0 [] waiting, Cmd.none )
+                            (start.early ++ List.filterMap identity [ Maybe.map Url start.url ])
+                            |> flush config
         , update = \message state -> flush config (step config message state)
+        , view = draw
         , subscriptions =
             \state ->
                 case state of
-                    Waiting _ _ _ ->
+                    Waiting _ _ _ _ ->
                         config.ports.fromJorn FromClient
 
                     Running live ->
@@ -186,18 +268,22 @@ program config =
         }
 
 
-begin : Config flags model msg -> String -> Int -> ( model, Effect msg ) -> ( State model msg, Cmd (Message msg) )
-begin config url keep ( model, Effect.Effect items ) =
+begin : Config flags model msg -> Page -> String -> Int -> ( model, Effect msg ) -> ( State model msg, Cmd (Message msg) )
+begin config page url keep ( model, Effect.Effect items ) =
     let
         view =
             config.view model
 
+        screen =
+            Maybe.withDefault view.body (Vdom.build view.body)
+
         initial =
-            { model = model
+            { page = page
+            , model = model
 
             -- Memos keep what they build, so events and the next diff don't
             -- build them again.
-            , screen = Maybe.withDefault view.body (Vdom.build view.body)
+            , screen = screen
             , title = view.title
             , url = url
             , frameRequested = False
@@ -215,6 +301,10 @@ begin config url keep ( model, Effect.Effect items ) =
             , subscribed = Dict.empty
             , outbox = []
             , handled = 0
+            , holding = Dict.empty
+            , timers = 0
+            , redraws = 0
+            , html = drawn page screen
             }
 
         -- The contexts `init` provides and subscribes to go with the first
@@ -284,7 +374,13 @@ mount config painted live =
 mountMessage : Config flags model msg -> Bool -> Live model msg -> ( Live model msg, Value )
 mountMessage config painted live =
     numbered
-        (( "mount", Jorn.Patch.encodeElement live.screen )
+        (( "mount"
+         , if live.page.direct then
+            Encode.null
+
+           else
+            Jorn.Patch.encodeElement live.screen
+         )
             :: List.filterMap identity
                 [ ifTrue painted ( "painted", Encode.bool True )
                 , Maybe.map (\_ -> ( "routing", Encode.bool True )) config.routing
@@ -329,7 +425,7 @@ numbered fields newView live =
     ( { live
         | seq = seq
         , views =
-            if newView then
+            if newView && not live.page.direct then
                 List.take maxViews (( seq, live.screen ) :: live.views)
 
             else
@@ -373,68 +469,281 @@ pinged message =
         FromClient value ->
             Decode.decodeValue (Decode.field "ping" Decode.bool) value == Ok True
 
-        Got _ ->
+        _ ->
             False
 
 
 stepWith : Config flags model msg -> Message msg -> State model msg -> ( State model msg, Cmd (Message msg) )
 stepWith config message state =
+    case message of
+        FromClient value ->
+            case Decode.decodeValue incoming value of
+                Ok kind ->
+                    arrive config kind state
+
+                Err problem ->
+                    case state of
+                        Running live ->
+                            ( Running (say "error" (Encode.string (Decode.errorToString problem)) live), Cmd.none )
+
+                        _ ->
+                            ( state, Cmd.none )
+
+        Got msg ->
+            case state of
+                Running live ->
+                    running (updateWith config msg live)
+
+                _ ->
+                    ( state, Cmd.none )
+
+        -- Held messages go before any event that fires after them, so a
+        -- submit never overtakes the debounced typing that came before it.
+        Fired msg ->
+            case state of
+                Running live ->
+                    running (andThen (updateWith config msg) (releaseAll config live))
+
+                _ ->
+                    ( state, Cmd.none )
+
+        Held key timing msg ->
+            case state of
+                Running live ->
+                    running (hold config key timing msg live)
+
+                _ ->
+                    ( state, Cmd.none )
+
+        Expired key timer ->
+            case state of
+                Running live ->
+                    running (expire config key timer live)
+
+                _ ->
+                    ( state, Cmd.none )
+
+        Failed problem ->
+            case state of
+                Running live ->
+                    ( Running (say "error" (Encode.string problem) live), Cmd.none )
+
+                _ ->
+                    ( state, Cmd.none )
+
+
+{-| What the page or the server says, in any state.
+-}
+arrive : Config flags model msg -> Incoming -> State model msg -> ( State model msg, Cmd (Message msg) )
+arrive config kind state =
     case state of
         Stopped ->
             ( state, Cmd.none )
 
-        Waiting keep early starting ->
-            case message of
-                FromClient value ->
-                    case Decode.decodeValue incoming value of
-                        Ok (Url url) ->
-                            case starting url of
-                                Just started ->
-                                    begin config url keep (List.foldr (startWith config) started early)
+        Waiting page keep early waiting ->
+            case kind of
+                Url url ->
+                    case waiting url of
+                        Just started ->
+                            begin config page url keep (List.foldr (startWith config) started early)
 
-                                Nothing ->
-                                    ( state, send config "error" (Encode.string (unreadable url)) )
+                        Nothing ->
+                            ( state, send config "error" (Encode.string (unreadable url)) )
 
-                        Ok (Keep count) ->
-                            ( Waiting (max 0 count) early starting, Cmd.none )
+                Keep count ->
+                    ( Waiting page (max 0 count) early waiting, Cmd.none )
 
-                        Ok Describe ->
-                            ( state, send config "component" (description config) )
+                Describe ->
+                    ( state, send config "component" (description config) )
 
-                        -- What a component's element starts with, so its
-                        -- first view already shows it.
-                        Ok ((AttributeChanged _ _) as kind) ->
-                            ( Waiting keep (kind :: early) starting, Cmd.none )
+                -- What a component's element starts with, so its first view
+                -- already shows it.
+                AttributeChanged _ _ ->
+                    ( Waiting page keep (kind :: early) waiting, Cmd.none )
 
-                        Ok ((PropertyChanged _ _) as kind) ->
-                            ( Waiting keep (kind :: early) starting, Cmd.none )
+                PropertyChanged _ _ ->
+                    ( Waiting page keep (kind :: early) waiting, Cmd.none )
 
-                        Ok Shutdown ->
-                            ( Stopped, Cmd.none )
+                Shutdown ->
+                    ( Stopped, Cmd.none )
 
-                        -- Nothing else means anything before the program
-                        -- has started.
-                        _ ->
-                            ( state, Cmd.none )
-
-                Got _ ->
+                -- Nothing else means anything before the program has
+                -- started.
+                _ ->
                     ( state, Cmd.none )
 
         Running live ->
-            case message of
-                Got msg ->
-                    running (updateWith config msg live)
+            case kind of
+                Shutdown ->
+                    ( Stopped, Cmd.none )
 
-                FromClient value ->
-                    case Decode.decodeValue incoming value of
-                        Ok Shutdown ->
-                            ( Stopped, Cmd.none )
+                _ ->
+                    running (receive config kind live)
 
-                        Ok kind ->
-                            running (receive config kind live)
 
-                        Err problem ->
-                            ( Running (say "error" (Encode.string (Decode.errorToString problem)) live), Cmd.none )
+drawn : Page -> Element msg -> VirtualDom.Node (Message msg)
+drawn page screen =
+    if page.direct then
+        Jorn.Internal.Browser.toHtml page.strict screen
+
+    else
+        VirtualDom.text ""
+
+
+{-| A message from a handler with a debounce or a throttle, as `jorn.js`
+treats events on a server's behalf. With a debounce, the last one goes once
+they stop, and with a throttle too, none waits longer than that. With a
+throttle alone, the first goes now and the latest one of each interval goes
+when it ends.
+-}
+hold : Config flags model msg -> String -> Jorn.Internal.Message.Timing -> msg -> Live model msg -> ( Live model msg, Cmd (Message msg) )
+hold config key timing msg live =
+    let
+        current =
+            Dict.get key live.holding
+                |> Maybe.withDefault { timing = timing, pending = Nothing, order = 0, debounce = 0, throttle = 0 }
+
+        held =
+            { current | timing = timing, pending = Just msg, order = live.timers + 1 }
+    in
+    if timing.debounce > 0 then
+        let
+            debounce =
+                live.timers + 2
+
+            ( throttle, throttleCmd ) =
+                if timing.throttle > 0 && current.throttle == 0 then
+                    ( live.timers + 3, [ after timing.throttle key (live.timers + 3) ] )
+
+                else
+                    ( current.throttle, [] )
+        in
+        ( { live
+            | holding = Dict.insert key { held | debounce = debounce, throttle = throttle } live.holding
+            , timers = live.timers + 3
+          }
+        , Cmd.batch (after timing.debounce key debounce :: throttleCmd)
+        )
+
+    else if current.throttle /= 0 then
+        ( { live | holding = Dict.insert key held live.holding, timers = live.timers + 1 }, Cmd.none )
+
+    else
+        let
+            timer =
+                live.timers + 1
+
+            ( released, cmd ) =
+                releaseAll config live
+
+            ( updated, more ) =
+                updateWith config msg released
+        in
+        ( { updated
+            | holding = Dict.insert key { timing = timing, pending = Nothing, order = 0, debounce = 0, throttle = timer } updated.holding
+            , timers = timer
+          }
+        , Cmd.batch [ cmd, more, after timing.throttle key timer ]
+        )
+
+
+after : Int -> String -> Int -> Cmd (Message msg)
+after milliseconds key timer =
+    Task.perform (\_ -> Expired key timer) (Process.sleep (toFloat milliseconds))
+
+
+expire : Config flags model msg -> String -> Int -> Live model msg -> ( Live model msg, Cmd (Message msg) )
+expire config key timer live =
+    case Dict.get key live.holding of
+        Just held ->
+            if held.timing.debounce > 0 && (timer == held.debounce || timer == held.throttle) then
+                release config key live
+
+            else if held.timing.debounce == 0 && timer == held.throttle then
+                case held.pending of
+                    Just _ ->
+                        let
+                            ( released, cmd ) =
+                                release config key live
+
+                            next =
+                                released.timers + 1
+                        in
+                        ( { released
+                            | holding = Dict.insert key { held | pending = Nothing, order = 0, throttle = next } released.holding
+                            , timers = next
+                          }
+                        , Cmd.batch [ cmd, after held.timing.throttle key next ]
+                        )
+
+                    Nothing ->
+                        ( { live | holding = Dict.remove key live.holding }, Cmd.none )
+
+            else
+                ( live, Cmd.none )
+
+        Nothing ->
+            ( live, Cmd.none )
+
+
+{-| Send on what a handler held, and stop its timers.
+-}
+release : Config flags model msg -> String -> Live model msg -> ( Live model msg, Cmd (Message msg) )
+release config key live =
+    case Dict.get key live.holding of
+        Just held ->
+            let
+                cleared =
+                    { live | holding = Dict.remove key live.holding }
+            in
+            case held.pending of
+                Just msg ->
+                    updateWith config msg cleared
+
+                Nothing ->
+                    ( cleared, Cmd.none )
+
+        Nothing ->
+            ( live, Cmd.none )
+
+
+{-| Send on everything held, in the order it was held.
+-}
+releaseAll : Config flags model msg -> Live model msg -> ( Live model msg, Cmd (Message msg) )
+releaseAll config live =
+    Dict.toList live.holding
+        |> List.filter (\( _, held ) -> held.pending |> Maybe.map (\_ -> True) |> Maybe.withDefault False)
+        |> List.sortBy (\( _, held ) -> held.order)
+        |> List.foldl (\( key, _ ) acc -> andThen (release config key) acc) ( live, Cmd.none )
+
+
+{-| The view in the page: the one the program last rendered, drawn by
+elm/virtual-dom, with its handlers' messages going straight to `update`. On
+a server, or before the program starts, it's an empty text node, which is
+what the server starts a program on, so nothing is ever drawn there.
+-}
+draw : State model msg -> VirtualDom.Node (Message msg)
+draw state =
+    case state of
+        Running live ->
+            if live.page.direct then
+                -- Made when the view is rendered, so until the next render
+                -- it's the very same value, which elm/virtual-dom skips
+                -- without looking inside. When the page asks to draw it all
+                -- again, the root changes kind, so elm/virtual-dom replaces
+                -- it whole instead of patching nodes that something else
+                -- changed.
+                if modBy 2 live.redraws == 0 then
+                    live.html
+
+                else
+                    VirtualDom.map identity live.html
+
+            else
+                VirtualDom.text ""
+
+        _ ->
+            VirtualDom.text ""
 
 
 running : ( Live model msg, Cmd (Message msg) ) -> ( State model msg, Cmd (Message msg) )
@@ -606,6 +915,9 @@ receive config kind live =
                 -- decoder doesn't take.
                 Nothing ->
                     ( live, Cmd.none )
+
+        Redraw ->
+            ( { live | redraws = live.redraws + 1 }, Cmd.none )
 
         Shutdown ->
             ( live, Cmd.none )
@@ -833,6 +1145,7 @@ type Incoming
     | FormAutofill String
     | FormDisabled Bool
     | Context String Value
+    | Redraw
     | Shutdown
 
 
@@ -859,6 +1172,7 @@ incoming =
         , Decode.field "formAutofill" (Decode.map FormAutofill Decode.string)
         , Decode.field "formDisabled" (Decode.map FormDisabled Decode.bool)
         , Decode.field "context" (Decode.map2 Context (Decode.field "key" Decode.string) (Decode.field "value" Decode.value))
+        , Decode.field "redraw" (Decode.succeed Redraw)
         , Decode.field "shutdown" (Decode.succeed Shutdown)
         ]
 
@@ -1058,7 +1372,12 @@ render config live =
             config.view ready.model
 
         ( patches, next ) =
-            Jorn.Internal.Patch.diffKeeping ready.screen view.body
+            if ready.page.direct then
+                -- elm/virtual-dom diffs it, when it next draws.
+                ( [], Vdom.keep ready.screen view.body )
+
+            else
+                Jorn.Internal.Patch.diffKeeping ready.screen view.body
 
         instructions =
             List.reverse ready.instructions
@@ -1073,6 +1392,12 @@ render config live =
         painted =
             { ready
                 | screen = next
+                , html =
+                    if ready.page.direct then
+                        drawn ready.page next
+
+                    else
+                        ready.html
                 , title = view.title
                 , instructions = []
                 , afterPaint = []
@@ -1084,7 +1409,11 @@ render config live =
             if List.isEmpty patches && List.isEmpty instructions && List.isEmpty ready.afterPaint && title == Nothing then
                 -- The page's view stays as it is, so events from it reach
                 -- this one, whose handlers may have changed.
-                { painted | views = replaceNewest painted.seq next painted.views }
+                if ready.page.direct then
+                    painted
+
+                else
+                    { painted | views = replaceNewest painted.seq next painted.views }
 
             else
                 toPage

@@ -195,6 +195,7 @@ export type ToProgram =
   | { keep: number }
   | { resume: number }
   | { ping: true }
+  | { redraw: true }
   | { shutdown: true };
 
 /** What a page sends first in server mode. Everything but `protocol` is optional. */
@@ -234,8 +235,29 @@ export type Port = {
 /** A program's ports, by name. */
 export type Ports = Record<string, Port>;
 
-/** A compiled Elm program, like `Elm.Main`. */
-export type Program = { init(options?: { flags?: unknown }): { ports?: Ports } };
+/**
+ * A compiled Elm program, like `Elm.Main`. A Jorn program starts on a node,
+ * which it draws over in a page, and takes its flags in a pair: what the
+ * page or the server says about where it runs (`Details`), then its own.
+ */
+export type Program = { init(options?: { flags?: unknown; node?: unknown }): { ports?: Ports } };
+
+/**
+ * Where a Jorn program runs, as the page or the server tells it at the
+ * start. `direct` means in this page, drawing its own views: otherwise it
+ * sends patches. `url` is the page's address, and `early` is what a
+ * component's element reported before its program started.
+ */
+export type Details = { direct?: boolean; strict?: boolean; url?: string; early?: ToProgram[] };
+
+/**
+ * What a program that doesn't draw starts on: an empty text node, which is
+ * what such a program's view always is, so nothing is ever drawn on it.
+ */
+// Instructions that don't need the program's drawing to have happened.
+const UNDRAWN = new Set(["form-value", "state", "provide", "subscribe", "unsubscribe"]);
+
+const NOWHERE = Object.freeze({ nodeType: 3, textContent: "" });
 
 /**
  * A function the program can call by name with `Effect.client` or
@@ -1418,7 +1440,21 @@ function launch(
   early: ToProgram[] = [],
 ): { ports: Ports; shutdown: () => void; tell: (message: ToProgram) => void; jorn: Patcher } {
   const { toJorn = "toJorn", fromJorn = "fromJorn" } = ports;
-  const app = program.init(flags === undefined ? {} : { flags });
+  const doc = (isShadowRoot(container) ? container.host : container).ownerDocument;
+  const view = doc.defaultView;
+  installSetters(view);
+
+  // The program draws its views itself, with elm/virtual-dom, starting from
+  // what the container holds: HTML from `jorn build` or a server is taken
+  // over where it fits the first view, and so is anything typed into it
+  // before the program started.
+  const root = rootOf(container, doc);
+  const typed = typedInto(root);
+  const app = program.init({
+    node: root,
+    flags: [{ direct: true, strict, url: view?.location.href, early } satisfies Details, flags ?? null],
+  });
+  restoreTyped(typed);
   const out = app.ports?.[toJorn];
   const into = app.ports?.[fromJorn];
   if (!out?.subscribe || !into?.send) {
@@ -1437,46 +1473,21 @@ function launch(
     }
   };
 
-  // An advanced handler's answer has to be back before its listener
-  // returns. A command from the program can't promise that: after each batch
-  // of commands, a port waits for the event loop before handing over the
-  // next. But `send` runs the program's update before it returns, so the
-  // program answers by reading the fields of `reply` that mean yes.
-  function decide(event: Incoming): Decision {
-    const answer = { preventDefault: false, stopPropagation: false };
-    const reply = {
-      get preventDefault() {
-        return (answer.preventDefault = true);
-      },
-      get stopPropagation() {
-        return (answer.stopPropagation = true);
-      },
-    };
-    if (lost) return answer;
-    tell({ decide: event, reply, seen });
-    return answer;
-  }
-
-  // The last message from the program that's on the page. Events say which
-  // view they came from, so they reach the handlers the page showed.
-  let seen = 0;
-  // A patch didn't fit what's on the page, so patches wait for the whole
-  // view, and events, which can't say which view they came from, are dropped.
-  let lost = false;
-  const doc = (isShadowRoot(container) ? container.host : container).ownerDocument;
+  // The patcher runs instructions and keeps contexts. The program's own
+  // handlers take the events, so this one never gets any.
   const jorn = connect(container, {
-    send: (event, field) => lost || tell(field ? { event, seen, field } : { event, seen }),
-    decide,
+    send: () => {},
     raw: !strict,
     effects,
     answer: (answer) => running && tell(answer),
     context: (value) => running && tell(value),
     internals,
   });
-  const view = doc.defaultView;
   const routes = router(container, (message) => running && tellSafely(message));
-  // One render per animation frame, however many messages arrive before it.
-  const nextFrame =
+  // elm/virtual-dom draws in the next animation frame after the program's
+  // update. A callback asked for after that runs after the drawing, in the
+  // same frame, so instructions find the elements the view just made.
+  const afterDrawing =
     typeof view?.requestAnimationFrame === "function"
       ? (callback: () => void) => view.requestAnimationFrame(callback)
       : (callback: () => void) => setTimeout(callback, 0);
@@ -1484,33 +1495,56 @@ function launch(
 
   function receive(message: FromProgram) {
     if (!running) return;
-    // Instructions can cause events, which belong to the view they run on.
-    if ("seq" in message && Number.isInteger(message.seq)) seen = message.seq;
-    if ("mount" in message) lost = false;
-    else if (lost && ("patches" in message || "handled" in message)) return;
-    try {
-      draw(jorn, routes, message, () => tellSafely({ painted: true }));
-    } catch (error) {
-      // The page and the program disagree about what's on screen, maybe
-      // because another script changed it. The program sends the whole view,
-      // and the calls from this message on, again. If the whole view is what
-      // didn't fit, asking again would only bring the same one back.
-      lost = true;
-      if ("mount" in message) {
-        console.error(`Jorn: the page can't show this view: ${unprefixed(error)}. It waits for the next whole view.`);
-      } else {
-        console.warn(`Jorn: ${unprefixed(error)}. Asking the program for the whole view.`);
-        tellSafely({ remount: true, seen });
+    if ("mount" in message) {
+      jorn.contexts(message.contexts ?? { provide: {}, subscribe: [] });
+      routes.follow(message.routing === true);
+    }
+    if ("title" in message && typeof message.title === "string") routes.title(message.title);
+    if ("patches" in message || "mount" in message) {
+      const instructions = "patches" in message ? (message.instructions ?? []) : [];
+      const painted = message.painted === true;
+      // Form values, states and contexts don't touch the view, so they
+      // happen now, with the update. The rest wait for the drawing.
+      const now = instructions.filter((instruction) => UNDRAWN.has(instruction.effect));
+      const later = instructions.filter((instruction) => !UNDRAWN.has(instruction.effect));
+      if (now.length > 0) jorn.run(now);
+      if (later.length > 0 || painted) {
+        afterDrawing(() => {
+          if (!running) return;
+          jorn.run(later);
+          if (painted) tellSafely({ painted: true });
+        });
       }
     }
-    if ("frame" in message) nextFrame(() => running && tell({ frame: true }));
+    if ("navigate" in message) routes.navigate(message.navigate);
+    // Messages that arrive before the frame are handled together, and
+    // elm/virtual-dom draws once, in the frame after.
+    if ("frame" in message) queueMicrotask(() => running && tellSafely({ frame: true }));
     if ("error" in message && message.error) console.warn(`Jorn: ${message.error}`);
   }
   out.subscribe(receive);
-  for (const message of early) tell(message);
-  // An app with URL routing starts once it knows where the page is, and so
-  // does a component.
-  if (view) tell({ url: view.location.href });
+
+  // Something else changed the nodes the program drew, like a browser
+  // extension, so elm/virtual-dom's next patch doesn't fit and throws, from
+  // its animation frame. The program draws its whole view again.
+  // Once a second at most: a whole view that can't be drawn would fail the
+  // same way again.
+  let redrawing = false;
+  let redrawn = -Infinity;
+  function recover(event: ErrorEvent) {
+    const name = (event.error as { name?: unknown } | null)?.name;
+    if (!running || redrawing || (name !== "TypeError" && name !== "NotFoundError" && name !== "HierarchyRequestError")) return;
+    if (Date.now() - redrawn < 1000) return;
+    redrawn = Date.now();
+    redrawing = true;
+    queueMicrotask(() => {
+      redrawing = false;
+      if (!running) return;
+      console.warn("Jorn: the page's view didn't fit what the program drew last. Drawing it all again.");
+      tellSafely({ redraw: true });
+    });
+  }
+  view?.addEventListener("error", recover);
 
   return {
     /**
@@ -1526,6 +1560,7 @@ function launch(
       running = false;
       routes.follow(false);
       out.unsubscribe(receive);
+      view?.removeEventListener("error", recover);
       jorn.connected(false);
       tell({ shutdown: true });
       jorn.unmount();
@@ -2100,7 +2135,7 @@ const registering = new WeakMap<CustomElementRegistry, Set<string>>();
 // Ask a component's program what its element passes on, without starting it.
 function describe(program: Program, { toJorn = "toJorn", fromJorn = "fromJorn" }: PortNames): Promise<Description> {
   return new Promise((resolve, reject) => {
-    const app = program.init();
+    const app = program.init({ node: NOWHERE, flags: [{} satisfies Details, null] });
     const out = app.ports?.[toJorn];
     const into = app.ports?.[fromJorn];
     if (!out?.subscribe || !into?.send) {
@@ -2426,6 +2461,134 @@ type Router = ReturnType<typeof router>;
 // What both modes do with a message from the program: mount it, or apply
 // its patches and then its instructions, and say so if it asked. A program
 // with URL routing also sets the title and changes the address.
+// The node a program in the page starts on: what the container already holds,
+// if that's one element or one piece of text, like a page from `jorn build`.
+// Comments and blank text around it go. Anything else is cleared away, and
+// the program starts on an empty text node.
+function rootOf(container: Element | ShadowRoot, doc: Document): ChildNode {
+  for (const node of [...container.childNodes]) {
+    if (node.nodeType === 8 || (isTextNode(node) && !node.data.trim() && container.childNodes.length > 1)) node.remove();
+  }
+  const kids = container.childNodes;
+  if (kids.length === 1 && (isElement(kids[0]) || isTextNode(kids[0]))) {
+    // elm/virtual-dom would keep comments inside as text it can't show.
+    if (isElement(kids[0])) removeComments(kids[0], doc);
+    return kids[0];
+  }
+  container.replaceChildren();
+  const empty = doc.createTextNode("");
+  container.appendChild(empty);
+  return empty;
+}
+
+function removeComments(root: Element, doc: Document) {
+  const walker = doc.createTreeWalker(root, 128);
+  const comments: ChildNode[] = [];
+  while (walker.nextNode()) comments.push(walker.currentNode as ChildNode);
+  for (const comment of comments) comment.parentNode?.removeChild(comment);
+}
+
+type Typed = [Element, "value" | "checked" | "selected", unknown][];
+
+// What someone typed, checked or chose before the program started, which
+// the program's first view would otherwise put back to what the HTML says.
+function typedInto(root: ChildNode): Typed {
+  const typed: Typed = [];
+  if (!isElement(root)) return typed;
+  for (const el of [root, ...root.querySelectorAll("input, textarea, select, option")]) {
+    const field = el as HTMLInputElement & HTMLOptionElement;
+    if (el.namespaceURI !== XHTML) continue;
+    if (el.localName === "input" || el.localName === "textarea") {
+      if (field.value !== field.defaultValue) typed.push([el, "value", field.value]);
+      if (el.localName === "input" && field.checked !== field.defaultChecked) typed.push([el, "checked", field.checked]);
+    } else if (el.localName === "option" && field.selected !== field.defaultSelected) {
+      typed.push([el, "selected", field.selected]);
+    }
+  }
+  return typed;
+}
+
+function restoreTyped(typed: Typed) {
+  for (const [el, name, value] of typed) if (el.isConnected) (el as unknown as Record<string, unknown>)[name] = value;
+}
+
+// The two properties a program's view sets through, on every element of the
+// window's.
+function installSetters(view: (Window & typeof globalThis) | null) {
+  const proto = view?.Element?.prototype;
+  if (!proto || Object.hasOwn(proto, RAW_HTML)) return;
+  const pristine = new Map<string, Element>();
+
+  // An element's properties, all together, as the patcher sets them. One the
+  // element won't take, like a read-only one, a file input's value, or one
+  // whose setter throws, stays as it was and is reported, and the rest of the
+  // view still goes on the page. A field's value or checked state is put back
+  // to what the view says when `update` turned the user's change down. A
+  // property the view no longer sets goes back to what a fresh element has,
+  // unless an attribute of the same name says otherwise.
+  Object.defineProperty(proto, PROPERTIES, {
+    configurable: true,
+    set(this: Element & { [PROPERTIES_SET]?: Record<string, unknown> }, wanted: unknown) {
+      // elm/virtual-dom sets it to undefined once the view sets none.
+      const given = (wanted !== null && typeof wanted === "object" ? wanted : {}) as Record<string, unknown>;
+      const before = this[PROPERTIES_SET] ?? {};
+      const el = properties(this);
+      for (const name of Object.keys(before)) {
+        if (Object.hasOwn(given, name) || isPrototypeKey(name) || setsHtml(name)) continue;
+        const key = `${this.namespaceURI} ${this.localName}`;
+        let fresh = pristine.get(key);
+        if (!fresh && !this.localName.includes("-")) {
+          fresh = this.ownerDocument.createElementNS(this.namespaceURI, this.localName);
+          pristine.set(key, fresh);
+        }
+        if (!fresh || !(name in fresh)) continue;
+        const reset = this.hasAttribute(name)
+          ? typeof properties(fresh)[name] === "boolean"
+            ? true
+            : this.getAttribute(name)
+          : properties(fresh)[name];
+        set(this, name, reset);
+      }
+      for (const name of Object.keys(given)) {
+        if (isPrototypeKey(name) || setsHtml(name)) continue;
+        const value = given[name];
+        const live = name === "value" || name === "checked" || name === "selected";
+        if (live ? el[name] === value : Object.hasOwn(before, name) && before[name] === value) continue;
+        set(this, name, value);
+      }
+      this[PROPERTIES_SET] = given;
+    },
+  });
+
+  function set(el: Element, name: string, value: unknown) {
+    try {
+      properties(el)[name] = value;
+    } catch (error) {
+      console.warn(`Jorn: a ${el.localName} element wouldn't take ${JSON.stringify(name)}: ${messageOf(error)}`);
+    }
+  }
+
+  // elm/virtual-dom won't set `innerHTML`, so raw HTML from
+  // `Element.unsafeHtml` and the like comes as this property, which sets it.
+  Object.defineProperty(proto, RAW_HTML, {
+    configurable: true,
+    // After the rest of the change: taking over a page's HTML, elm/virtual-dom
+    // removes the children it doesn't know of after setting this.
+    set(this: Element & { [RAW_HTML_PENDING]?: string }, html: unknown) {
+      if (typeof html !== "string") return;
+      this[RAW_HTML_PENDING] = html;
+      queueMicrotask(() => {
+        if (this[RAW_HTML_PENDING] === html && this.innerHTML !== html) this.innerHTML = html;
+      });
+    },
+  });
+}
+
+const RAW_HTML = "jornRawHtml";
+const PROPERTIES = "jornProperties";
+const PROPERTIES_SET = Symbol("jorn properties");
+const RAW_HTML_PENDING = Symbol("jorn raw HTML");
+
 function draw(jorn: Patcher, routes: Router, message: FromProgram | ToPage, painted: () => void) {
   if ("mount" in message) {
     jorn.mount(message.mount);

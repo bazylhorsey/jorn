@@ -5,16 +5,15 @@
 // Build first: cd client/test/elm && elm make src/RuntimeSpec.elm --output=build/runtime.js
 
 import { JSDOM } from "jsdom";
-import { createRequire } from "node:module";
 import { start } from "../jorn.ts";
+import { loadElm } from "./elm.ts";
 
 const { window } = new JSDOM("<!doctype html><html><body></body></html>");
 const { document } = window;
 const frames = [];
 window.requestAnimationFrame = (callback) => frames.push(callback);
 
-const require = createRequire(import.meta.url);
-const { Elm } = require("./elm/build/runtime.js");
+const Elm = loadElm(new URL("./elm/build/runtime.js", import.meta.url), window);
 
 let failed = 0;
 function check(condition, what, detail = {}) {
@@ -33,10 +32,18 @@ const bigIntProblem = (() => {
   }
 })();
 const tick = () => new Promise((resolve) => setTimeout(resolve, 0));
+// What a callback throws is reported as a browser reports it: as an error
+// event on the window.
+// A program whose view can't be drawn tries again every frame, so this stops
+// after as many frames as any test needs.
 async function flushFrames() {
   await tick();
-  while (frames.length) {
-    frames.shift()();
+  for (let count = 0; frames.length && count < 20; count++) {
+    try {
+      frames.shift()();
+    } catch (error) {
+      window.dispatchEvent(new window.ErrorEvent("error", { error, message: (error as Error).message, cancelable: true }));
+    }
     await tick();
   }
 }
@@ -92,7 +99,7 @@ await tick();
 
 check($("increment")?.textContent === "5", "mounts the initial view with flags", { html: container.innerHTML });
 
-// Several messages before a frame: one diff, one patch message.
+// Several messages before a frame: one render, in one frame.
 sent.length = 0;
 click("increment");
 click("increment");
@@ -102,8 +109,7 @@ check($("increment").textContent === "5", "nothing renders before the frame");
 check(frames.length === 1, "one frame requested for three messages", { frames: frames.length });
 await flushFrames();
 check($("increment").textContent === "8", "the frame renders all three", { got: $("increment").textContent });
-const patchMessages = sent.filter((message) => message.patches);
-check(patchMessages.length === 1, "one patch message", { sent });
+check(sent.filter((message) => "frame" in message).length === 1, "one render asked for", { sent });
 
 // Effects.
 click("open");
@@ -193,12 +199,6 @@ check(JSON.stringify(totals) === JSON.stringify([before + 10]), "and the program
   check($("digits").value === "12a", "and what the user typed stays until update has had it");
   await flushFrames();
   check($("digits").value === "12", "a change update turns down is undone", { value: $("digits").value });
-  const handled = sent.filter((message) => "handled" in message).map((message) => message.handled);
-  check(
-    handled.length === 2 && handled[1] === handled[0] + 1 && sent.findIndex((message) => "handled" in message) > sent.findIndex((message) => message.patches),
-    "the program says which field events it has handled, after each render's patches",
-    { sent },
-  );
   $("refused").click();
   await flushFrames();
   check(!$("refused").checked, "a box update won't tick is unticked again");
@@ -287,7 +287,6 @@ check(totals.length === 1 && container.childNodes.length === 0, "a stopped progr
       inA("field").value = text;
       inA("field").dispatchEvent(new window.Event("input"));
     };
-    const mounts = () => sent.filter((message) => "mount" in message).length;
 
     inA("open").dispatchEvent(new window.Event("click"));
     await flushFrames();
@@ -313,19 +312,15 @@ check(totals.length === 1 && container.childNodes.length === 0, "a stopped progr
     a.ports.add.send(1);
     await flushFrames();
     check(inA("increment")?.textContent === "1", "a patch that doesn't fit brings the whole view back", { html: one.innerHTML });
-    check(mounts() === 1, "asked for once", { sent });
-    check(
-      warnings.some((line) => line.includes("Asking the program for the whole view")),
-      "and the page says so",
-      { warnings },
-    );
+    const redraws = () => warnings.filter((line) => line.includes("Drawing it all again")).length;
+    check(redraws() >= 1, "and the page says so", { warnings });
     inB("increment").dispatchEvent(new window.Event("click"));
     await flushFrames();
     check(inB("increment").textContent === "101", "another program in the same file goes on", { html: other.innerHTML });
 
-    // If the whole view doesn't fit either, asking again would bring the
-    // same one back.
-    sent.length = 0;
+    // If the whole view can't be drawn either, drawing it again would fail
+    // the same way, so the page doesn't keep trying.
+    const redrawsBefore = redraws();
     document.createTextNode = () => {
       throw new window.DOMException("refused", "NotSupportedError");
     };
@@ -338,12 +333,7 @@ check(totals.length === 1 && container.childNodes.length === 0, "a stopped progr
     } finally {
       delete document.createTextNode;
     }
-    check(mounts() === 1, "a whole view that doesn't fit isn't asked for again", { sent: sent.length, mounts: mounts() });
-    check(
-      errors.some((line) => line.includes("the page can't show this view")),
-      "and the page says it waits for the next one",
-      { errors },
-    );
+    check(redraws() - redrawsBefore <= 2, "a whole view that can't be drawn isn't drawn again and again", { warnings });
     inB("increment").dispatchEvent(new window.Event("click"));
     await flushFrames();
     check(inB("increment").textContent === "102", "the other program still goes on", { html: other.innerHTML });

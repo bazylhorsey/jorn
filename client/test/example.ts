@@ -19,6 +19,7 @@ import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import type { AddressInfo } from "node:net";
 import { start, stream } from "../jorn.ts";
+import { loadElm } from "./elm.ts";
 
 const onServer = process.argv[2] === "server";
 
@@ -104,7 +105,7 @@ if (onServer) {
   check(/no view within 20 ms/.test(slow?.message), "render gives up on a program with no view", { error: slow?.message });
 }
 
-const app = onServer ? stream($("#app"), "/socket", options) : start(Elm.Main, $("#app"), options);
+const app = onServer ? stream($("#app"), "/socket", options) : start(loadElm(new URL("../../examples/todos/build/main.js", import.meta.url), window).Main, $("#app"), options);
 await settle();
 if (onServer) {
   const adopted = [...$("#app").querySelectorAll("*")];

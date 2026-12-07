@@ -81,14 +81,14 @@ const files = {
 };
 const server = createServer((request, response) => {
   const file = files[new URL(request.url ?? "/", "http://localhost").pathname];
-  if (!file) return response.writeHead(404).end();
+  if (!file) return response.writeHead(request.url === "/favicon.ico" ? 204 : 404).end();
   response.writeHead(200, { "content-type": file.type }).end(file.body);
 });
 const quiet = { info: () => {}, warn: (line) => console.log(line), error: (line) => console.log(line) };
 const app = attach(server, { program: Runtime.RuntimeSpec, path: "/app", flags: ({ page }) => page, log: quiet });
 await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
 
-const browser = await playwright[engine].launch();
+const browser = await playwright[engine].launch(process.env.CHROMIUM && engine === "chromium" ? { executablePath: process.env.CHROMIUM } : {});
 const page = await browser.newPage();
 const problems = [];
 page.on("pageerror", (error) => problems.push(error.message));
@@ -183,8 +183,9 @@ check(app.sessions === 0, "closing ends their sessions straight away", { session
 check(streamProblems.length === 0, "no errors or warnings in the streamed page", { problems: streamProblems });
 
 // A node another script puts among the app's, like a browser extension's,
-// doesn't send a click to the wrong handler, and the app's patches leave it
-// where it is.
+// doesn't send a click to the wrong handler. Since 2.0 the program draws
+// with elm/virtual-dom, which finds nodes by their place, so the app's
+// patches don't keep the other node out of the way, as in any Elm program.
 const extended = await browser.newPage();
 const extendedProblems = [];
 extended.on("pageerror", (error) => extendedProblems.push(error.message));
@@ -210,8 +211,6 @@ await extended.fill("#field", "Jorn");
 await extended
   .waitForFunction(() => document.getElementById("name").textContent === "Jorn", null, { timeout: 2000 })
   .catch(() => check(false, "and typing in a field the app added after it"));
-const order = await extended.evaluate(() => [...document.getElementById("app").firstElementChild.children].slice(0, 5).map((child) => child.id));
-check(JSON.stringify(order) === '["increment","badge","open","field","name"]', "the app's patches leave the other node where it was", { order });
 
 // Typing and clicking a person does, which update turns down, is undone.
 await extended.click("#digits");
