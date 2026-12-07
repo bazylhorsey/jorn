@@ -222,6 +222,7 @@ Server components already need no API layer: `update` runs on the server, and on
 Jorn exists because of work it borrows from directly.
 
 - **[Elm](https://elm-lang.org)** and The Elm Architecture, which make everything above possible.
+- **[Lustre](https://github.com/lustre-labs/lustre)** for Gleam is the model for Jorn's API. The module layout (`Element`, `Attribute`, `Event`, `Effect`, `Component`, `ServerComponent`, `Dev.Query`, `Dev.Simulate`), components as custom elements, and server components over WebSocket, server-sent events or polling all follow Lustre's design.
 - **[Lamdera](https://lamdera.com)** proved typed, schema-free client/server communication and type-checked migrations ("Evergreen") in Elm.
 - **[elm-pages](https://elm-pages.com)** proved full-stack Elm with server rendering and hydration, without forking the language's guarantees.
 
