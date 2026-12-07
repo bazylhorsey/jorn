@@ -3,7 +3,7 @@
 //
 //   node jorn/cli/jorn.ts build [site] [--out folder] [--elm command] [--minify]
 //   node jorn/cli/jorn.ts dev [site] [--out folder] [--elm command] [--host name] [--port number] [--proxy path=address]
-//   node jorn/cli/jorn.ts codecs [type ...] [--check]
+//   node jorn/cli/jorn.ts codecs [type ...] [--migrations type] [--new-version] [--check]
 //
 // Settings can also go in a `jorn` section of the project's package.json,
 // and flags win over them. Reading both, and the usage, is the command's Elm

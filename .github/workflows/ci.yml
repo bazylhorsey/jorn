@@ -41,7 +41,7 @@ jobs:
         run: |
           npm install --no-save elm@0.19.1-6 elm-test@0.19.1-revision15
           sed -i 's/"elm-version": "0.19.3"/"elm-version": "0.19.1"/' examples/*/elm.json client/test/elm/elm.json server/test/elm/elm.json cli/elm/elm.json
-      - run: npx elm-format --validate src tests examples client/test/elm/src server/test/elm/src cli/elm/src cli/elm/tests cli/test/codecs/src
+      - run: npx elm-format --validate src tests examples client/test/elm/src server/test/elm/src server/test/elm/migrations cli/elm/src cli/elm/tests cli/test/codecs/src
       - run: npx elm make --docs=docs.json
       - run: npx elm-test --fuzz 1000
       - name: An event option around anything but a handler doesn't compile
@@ -168,7 +168,7 @@ jobs:
       - name: The resumable test apps' codecs are up to date
         run: node ../../../cli/jorn.ts codecs --check
         working-directory: server/test/elm
-      - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/ResumableSpec.elm src/ResumableNext.elm src/ResumablePlain.elm src/ResumableChanged.elm --output=build/resumable.js
+      - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/ResumableSpec.elm src/ResumableNext.elm src/ResumablePlain.elm src/ResumableChanged.elm src/ResumableMigrated.elm --output=build/resumable.js
         working-directory: server/test/elm
       - name: Server runtime
         run: node run.ts
@@ -281,7 +281,7 @@ jobs:
         working-directory: examples/chat
       - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/HttpSpec.elm --optimize --output=build/http.js
         working-directory: server/test/elm
-      - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/ResumableSpec.elm src/ResumableNext.elm src/ResumablePlain.elm src/ResumableChanged.elm --output=build/resumable.js
+      - run: $GITHUB_WORKSPACE/node_modules/.bin/elm make src/ResumableSpec.elm src/ResumableNext.elm src/ResumablePlain.elm src/ResumableChanged.elm src/ResumableMigrated.elm --output=build/resumable.js
         working-directory: server/test/elm
       - name: Server runtime
         run: ${{ matrix.run }} run.ts

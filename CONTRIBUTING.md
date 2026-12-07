@@ -58,7 +58,7 @@ If you touch `server/` or `stream`, build `RuntimeSpec.elm`, `RouterSpec.elm` an
 
 ```
 (cd server/test/elm && ../../../node_modules/.bin/elm make src/HttpSpec.elm --optimize --output=build/http.js)
-(cd server/test/elm && node ../../../cli/jorn.ts codecs --check && ../../../node_modules/.bin/elm make src/ResumableSpec.elm src/ResumableNext.elm src/ResumablePlain.elm src/ResumableChanged.elm --output=build/resumable.js)
+(cd server/test/elm && node ../../../cli/jorn.ts codecs --check && ../../../node_modules/.bin/elm make src/ResumableSpec.elm src/ResumableNext.elm src/ResumablePlain.elm src/ResumableChanged.elm src/ResumableMigrated.elm --output=build/resumable.js)
 (cd examples/chat && ../../node_modules/.bin/elm make src/Main.elm --output=build/main.js)
 (cd server/test && node run.ts && node reconnect.ts && node transports.ts && node http.ts && node http-elm.ts && node chat.ts && node resumable.ts)
 (cd client/test && node example.ts server && node routing.ts server)

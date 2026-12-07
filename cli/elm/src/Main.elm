@@ -85,8 +85,14 @@ asked name =
                 (Decode.field "files" (Decode.list file))
 
         "codecs" ->
-            Decode.map3 (\roots files missing -> Codecs.generate roots files missing |> Result.map Codecs.encodeAnswer)
+            Decode.map5
+                (\roots migrations newVersion files missing ->
+                    Codecs.generate { roots = roots, migrations = migrations, newVersion = newVersion, sources = files, missing = missing }
+                        |> Result.map Codecs.encodeAnswer
+                )
                 (Decode.field "roots" (Decode.list Decode.string))
+                (Decode.maybe (Decode.field "migrations" Decode.string))
+                (Decode.oneOf [ Decode.field "newVersion" Decode.bool, Decode.succeed False ])
                 (Decode.field "files"
                     (Decode.list
                         (Decode.map3 Codecs.Source

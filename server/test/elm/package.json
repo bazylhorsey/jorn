@@ -5,6 +5,7 @@
     "codecs": [
       "ResumableTypes",
       "ChangedTypes"
-    ]
+    ],
+    "migrations": "ChangedTypes.Model"
   }
 }

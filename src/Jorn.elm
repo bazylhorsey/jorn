@@ -284,7 +284,12 @@ subscribe again, and to refresh what came from the flags:
 
 If `decoder` can't read a saved model, because the model changed in a way it
 doesn't handle, that page starts over from `init`, and the server logs where
-the decoder failed, without the model.
+the decoder failed, without the model. To carry a model across a change to
+its type, have `jorn codecs --migrations Types.Model` keep the versions of
+`Model`, and give `Codecs.Migrations.encode` and `Codecs.Migrations.decoder`
+as `encode` and `decoder`. A model saved by an older version is then read
+by that version's decoder and goes through a typed migration from each
+version to the next, which you finish and the compiler checks.
 
 In the page, and on a server without `snapshots`, it runs like any
 `application`, and `restore` never runs.

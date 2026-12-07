@@ -3,6 +3,7 @@
     "source-directories": [
         "src",
         "generated",
+        "migrations",
         "../../../src"
     ],
     "elm-version": "0.19.3",

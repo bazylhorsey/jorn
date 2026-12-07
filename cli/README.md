@@ -162,6 +162,51 @@ attach(server, {
 
 To check the SQL against the database too, use a TypeScript tool that does, like [PgTyped](https://pgtyped.dev), which types queries by asking Postgres, or [Kysely](https://kysely.dev), a query builder typed by the schema, in that function. Where the database's row and the Elm type don't line up, TypeScript says so.
 
+### Versions of a model
+
+A model saved by one version of your app has to be read by the next, like a session that [`Jorn.resumable`](../server/README.md#keeping-sessions-across-a-deploy) keeps across a deploy. Once the model's type changes, its old JSON doesn't fit the new decoder. `jorn codecs` can keep each version of the model's types, with a typed migration from each to the next. Name the model in `package.json`, and add `migrations` to `elm.json`'s `source-directories`:
+
+```json
+{ "jorn": { "migrations": "Types.Model" } }
+```
+
+Before you deploy a change to the model, save it as a new version:
+
+```
+npx jorn codecs --new-version
+```
+
+The first time, it copies the types the model reaches into `migrations/V1/`, as modules like `V1.Types`. After the model changes, the next one copies them again, into `migrations/V2/`, and starts a migration between the two, `migrations/V1ToV2.elm`:
+
+```elm
+migrate : V1.Types.Model -> V2.Types.Model
+migrate old =
+    { count = old.count
+    , color = migrateColor old.color
+    , todos = List.map migrateTodo old.todos
+    , filter = Debug.todo "Types.Model.filter is new: give it a value"
+    }
+```
+
+It converts what it can tell: fields and constructors with the same names, through lists, `Maybe`, `Dict`, tuples and the rest, with a function for each custom type, which handles every constructor of the old one. Each new field, changed type and constructor that's gone is a `Debug.todo` for you to fill in. `elm make --optimize` refuses `Debug.todo`, and `jorn codecs` says how many are left, and `--check` fails until there are none. A version and a migration are written once, and then they're yours: `jorn codecs` never changes them. Types with codecs of their own, and packages' types, aren't copied, so their JSON has to stay the same.
+
+`Codecs.Migrations` has `encode`, which saves a model with its version, as `{ "version": 2, "model": ... }`, and `decoder`, which reads a model saved by any version in `migrations/` and runs it through the migrations from that version to this one. A model saved before there were versions is read as version 1. Give them to `Jorn.resumable`:
+
+```elm
+Jorn.resumable
+    { init = init
+    , update = update
+    , view = view
+    , subscriptions = subscriptions
+    , ports = { toJorn = toJorn, fromJorn = fromJorn }
+    , encode = Codecs.Migrations.encode
+    , decoder = Codecs.Migrations.decoder
+    , restore = \_ model -> ( model, Effect.none )
+    }
+```
+
+A version is saved only when you ask for one, since a model changes many times between deploys. Until then, `jorn codecs` says the model has changed since its newest version, `decoder` reads only the version the model is now, and `--check` fails, so a CI that runs it stops a deploy that would leave saved models unread. To stop reading the oldest version, delete it and its migration from `migrations/`, and the models it saved start over.
+
 ## Settings in package.json
 
 Settings you'd otherwise give as flags each time can go in a `jorn` section of the project's `package.json`, and flags win over them:
@@ -174,12 +219,13 @@ Settings you'd otherwise give as flags each time can go in a `jorn` section of t
     "minify": true,
     "port": 8000,
     "proxy": { "/api": "http://localhost:3000/api" },
-    "codecs": ["Main.Model"]
+    "codecs": ["Main.Model"],
+    "migrations": "Types.Model"
   }
 }
 ```
 
-It takes `site`, `out`, `elm`, `minify`, `host`, `port`, `proxy` and `codecs`. `minify` is for `jorn build`, `host`, `port` and `proxy` are for `jorn dev`, and `codecs` is for all three, with types given to `jorn codecs` winning over it. A setting it doesn't know, or one of the wrong type, stops the command with a message.
+It takes `site`, `out`, `elm`, `minify`, `host`, `port`, `proxy`, `codecs` and `migrations`. `minify` is for `jorn build`, `host`, `port` and `proxy` are for `jorn dev`, and `codecs` and `migrations` are for all three, with types given to `jorn codecs` winning over them. Only `jorn codecs --new-version` saves a new version of the model. A setting it doesn't know, or one of the wrong type, stops the command with a message.
 
 ## A site in a folder
 
@@ -195,17 +241,18 @@ import { codecs } from "jorn/codecs";
 import { dev } from "jorn/dev";
 
 await codecs({ types: ["Main.Model"] }); // or { check: true }
+await codecs({ migrations: "Types.Model", newVersion: true });
 
 const { pages, files, warnings } = await build({ site: "src/Site.elm", out: "build" });
 const server = await dev({ site: "src/Site.elm", port: 1234 }); // server.url, server.close()
 ```
 
-It takes `elm`, `minify`, `terser`, `codecs`, `cwd` and `log` too, `dev` takes `host`, `port` and `proxy`, and both throw an `Error` whose message says what went wrong. They don't read `package.json`: the command does.
+It takes `elm`, `minify`, `terser`, `codecs`, `migrations`, `cwd` and `log` too, `dev` takes `host`, `port` and `proxy`, and both throw an `Error` whose message says what went wrong. They don't read `package.json`: the command does.
 
 ## How it's made
 
-The command's logic is Elm, in [elm/](elm): reading its arguments and the `jorn` section of `package.json`, the usage, checking what the site sends, finding files that would collide and planning where each goes, reading which parts of `jorn.js` the site imports, checking `jorn dev`'s proxies, and reading your types and writing their codecs, with [elm-syntax](https://package.elm-lang.org/packages/stil4m/elm-syntax/latest/). [worker.ts](worker.ts) asks it each of those by starting it with the question as its flags, and it answers through a port. A release has it compiled, as `cli/cli.js`. What's left in TypeScript is what needs a computer: reading and writing files, running `elm`, terser and Tailwind, hashing, and `jorn dev`'s server, proxy and file watching.
+The command's logic is Elm, in [elm/](elm): reading its arguments and the `jorn` section of `package.json`, the usage, checking what the site sends, finding files that would collide and planning where each goes, reading which parts of `jorn.js` the site imports, checking `jorn dev`'s proxies, and reading your types and writing their codecs, versions and migrations, with [elm-syntax](https://package.elm-lang.org/packages/stil4m/elm-syntax/latest/). [worker.ts](worker.ts) asks it each of those by starting it with the question as its flags, and it answers through a port. A release has it compiled, as `cli/cli.js`. What's left in TypeScript is what needs a computer: reading and writing files, running `elm`, terser and Tailwind, hashing, and `jorn dev`'s server, proxy and file watching.
 
 ## Tests
 
-[test/dev.ts](test/dev.ts) runs `jorn dev` on a copy of the example site: what it serves, that it stays inside the site, requests, event streams and websockets through a proxy to a server of its own, and rebuilding and reloading after a change, and after a change that doesn't compile. Then it runs the command with a setting it doesn't know, `--help`, a command it doesn't have and a port it can't use, and with settings in `package.json` and a flag. [elm/tests](elm/tests) checks the Elm side on its own: every argument and setting, and its mistakes, the plan and its collisions, the parts of `jorn.js` a site imports, and the proxies, and codecs for many kinds of type and every mistake they stop at. [test/codecs.ts](test/codecs.ts) runs `jorn codecs` on the app in [test/codecs](test/codecs): the code it writes compiles, is as elm-format writes it, and gives back a model with every kind of type it handles, through its JSON; the TypeScript types fit that JSON; and `--check`, removing what it no longer writes, and its mistakes. [test/build.ts](test/build.ts) builds small sites in a project of their own: every kind of page path and asset, hashes, a site in a folder, the mistakes `jorn build` has to stop at without touching the last build, and stylesheets built with Tailwind, whole, utilities only and minified, with no CLI and with a mistake. CI runs it, and builds [examples/site](../examples/site), which [client/test/site.ts](../client/test/site.ts) opens in jsdom. [test/package.ts](test/package.ts) installs the package a release attaches, from `npm run package`, into a copy of the example site, and builds it with the package's own command.
+[test/dev.ts](test/dev.ts) runs `jorn dev` on a copy of the example site: what it serves, that it stays inside the site, requests, event streams and websockets through a proxy to a server of its own, and rebuilding and reloading after a change, and after a change that doesn't compile. Then it runs the command with a setting it doesn't know, `--help`, a command it doesn't have and a port it can't use, and with settings in `package.json` and a flag. [elm/tests](elm/tests) checks the Elm side on its own: every argument and setting, and its mistakes, the plan and its collisions, the parts of `jorn.js` a site imports, and the proxies, codecs for many kinds of type and every mistake they stop at, and the versions of a model: when there's a new one, the migrations it starts between them, what `Codecs.Migrations` reads, and counting what's left to fill in. [test/codecs.ts](test/codecs.ts) runs `jorn codecs` on the app in [test/codecs](test/codecs): the code it writes compiles, is as elm-format writes it, and gives back a model with every kind of type it handles, through its JSON; the TypeScript types fit that JSON; and `--check`, removing what it no longer writes, and its mistakes. Then it saves three versions of the model, checks the migrations it starts and fills them in, and reads a model saved by the first version with the third. [test/build.ts](test/build.ts) builds small sites in a project of their own: every kind of page path and asset, hashes, a site in a folder, the mistakes `jorn build` has to stop at without touching the last build, and stylesheets built with Tailwind, whole, utilities only and minified, with no CLI and with a mistake. CI runs it, and builds [examples/site](../examples/site), which [client/test/site.ts](../client/test/site.ts) opens in jsdom. [test/package.ts](test/package.ts) installs the package a release attaches, from `npm run package`, into a copy of the example site, and builds it with the package's own command.

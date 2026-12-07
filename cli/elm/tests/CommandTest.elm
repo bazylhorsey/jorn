@@ -77,8 +77,24 @@ suite =
             \_ ->
                 run [ "build" ] (section "{ \"codecs\": [\"Main.Model\"] }")
                     |> Expect.equal (Ok "{\"build\":{\"codecs\":[\"Main.Model\"],\"minify\":false}}")
-        , fails "--check is for codecs" [ "build", "--check" ] Nothing "--check is for jorn codecs."
-        , fails "codecs takes no other flags" [ "codecs", "--minify" ] Nothing "jorn codecs takes only types and --check."
+        , test "codecs keeps versions of the model package.json names" <|
+            \_ ->
+                run [ "codecs", "--new-version" ] (section "{ \"codecs\": [\"Shared\"], \"migrations\": \"Types.Model\" }")
+                    |> Expect.equal (Ok "{\"codecs\":{\"types\":[\"Shared\"],\"check\":false,\"migrations\":\"Types.Model\",\"newVersion\":true}}")
+        , test "or the one --migrations names" <|
+            \_ ->
+                run [ "codecs", "--migrations", "Main.Model" ] (section "{ \"migrations\": \"Types.Model\" }")
+                    |> Expect.equal (Ok "{\"codecs\":{\"types\":[],\"check\":false,\"migrations\":\"Main.Model\",\"newVersion\":false}}")
+        , test "build and dev write the migrations' codecs too" <|
+            \_ ->
+                run [ "dev" ] (section "{ \"migrations\": \"Types.Model\" }")
+                    |> Expect.equal (Ok "{\"dev\":{\"migrations\":\"Types.Model\",\"port\":1234,\"proxy\":{}}}")
+        , fails "--new-version needs a model" [ "codecs", "--new-version" ] Nothing "--new-version needs the model to keep versions of"
+        , fails "and doesn't go with --check" [ "codecs", "--new-version", "--check" ] (section "{ \"migrations\": \"Types.Model\" }") "--check writes nothing, so it can't save a new version too."
+        , fails "--check is for codecs" [ "build", "--check" ] Nothing "--check, --migrations and --new-version are for jorn codecs."
+        , fails "and so is --new-version" [ "dev", "--new-version" ] Nothing "--check, --migrations and --new-version are for jorn codecs."
+        , fails "codecs takes no other flags" [ "codecs", "--minify" ] Nothing "jorn codecs takes only types, --migrations, --new-version and --check."
+        , fails "migrations is a name" [ "codecs" ] (section "{ \"migrations\": [\"Types.Model\"] }") "In the jorn section of package.json, migrations has to be a type, like \"Types.Model\"."
         , fails "codecs is a list of names" [ "codecs" ] (section "{ \"codecs\": \"Main.Model\" }") "In the jorn section of package.json, codecs has to be a list of types and modules"
         , fails "a port is a number" [ "dev", "--port", "http" ] Nothing "--port needs a number from 0 to 65535."
         , fails "that fits" [ "dev", "--port", "65536" ] Nothing "--port needs a number from 0 to 65535."
@@ -98,6 +114,7 @@ suite =
                                 , port_ = Just 8000
                                 , proxy = [ ( "/api", "http://localhost:3000/api" ) ]
                                 , codecs = []
+                                , migrations = Nothing
                                 }
                             )
             , test "flags win over them, and proxies from both are kept" <|

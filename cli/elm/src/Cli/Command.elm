@@ -12,7 +12,7 @@ usage : String
 usage =
     """Usage: jorn build [site] [--out folder] [--elm command] [--minify]
        jorn dev [site] [--out folder] [--elm command] [--host name] [--port number] [--proxy path=address]
-       jorn codecs [type ...] [--check]
+       jorn codecs [type ...] [--migrations type] [--new-version] [--check]
 
 build writes the static site that site, a Jorn.Static program, describes
 into a folder any static host can serve as it is. dev builds it, serves it,
@@ -23,6 +23,11 @@ codecs writes JSON encoders and decoders for your types into generated/,
 which elm.json's source-directories has to list, and TypeScript types for
 the same JSON. A type is Module.Type, and a module stands for every type it
 exposes. build and dev write them first, when package.json lists them.
+
+With --migrations, it also keeps versions of a model in migrations/, which
+source-directories has to list too, so that a model saved by an older
+version of the app can still be read: Codecs.Migrations saves it with its
+version, and reads it through the migrations from that version on.
 
   site            the site's Elm file (src/Site.elm if you leave it out)
   --out folder    where the site goes, replacing what's there (build)
@@ -36,15 +41,21 @@ exposes. build and dev write them first, when package.json lists them.
                   dev: send requests under path to another server, like
                   /api=http://localhost:3000/api, websockets too. Give it
                   once for each path.
+  --migrations type
+                  codecs: the model to keep versions of, like Types.Model
+  --new-version   codecs: save the model as a new version, if it changed
+                  since the last one, with a migration from that one to
+                  fill in. Run it before you deploy a change to the model.
   --check         codecs: write nothing, and fail if the files are out of
-                  date, for CI
+                  date, the model changed since its last version, or a
+                  migration has a Debug.todo left, for CI
 
 A stylesheet the site has that imports tailwindcss is built with the
 Tailwind CLI (found like elm: npm install tailwindcss @tailwindcss/cli).
 
 The same settings can go in a "jorn" section of the project's package.json,
-like "jorn": { "port": 8000, "codecs": ["Main.Model"] }, and flags and
-types given to codecs win over them.
+like "jorn": { "port": 8000, "codecs": ["Main.Model"], "migrations":
+"Types.Model" }, and flags and types given to codecs win over them.
 """
 
 
@@ -56,7 +67,7 @@ type Command
     = Help
     | Build Options
     | Dev Options
-    | Codecs { types : List String, check : Bool }
+    | Codecs { types : List String, check : Bool, migrations : Maybe String, newVersion : Bool }
 
 
 {-| What `jorn build` and `jorn dev` are given. What's left out is up to them.
@@ -70,6 +81,7 @@ type alias Options =
     , port_ : Maybe Int
     , proxy : List ( String, String )
     , codecs : List String
+    , migrations : Maybe String
     }
 
 
@@ -84,12 +96,13 @@ type alias Settings =
     , port_ : Maybe Int
     , proxy : List ( String, String )
     , codecs : List String
+    , migrations : Maybe String
     }
 
 
 noSettings : Settings
 noSettings =
-    { site = Nothing, out = Nothing, elm = Nothing, minify = Nothing, host = Nothing, port_ = Nothing, proxy = [], codecs = [] }
+    { site = Nothing, out = Nothing, elm = Nothing, minify = Nothing, host = Nothing, port_ = Nothing, proxy = [], codecs = [], migrations = Nothing }
 
 
 
@@ -104,6 +117,8 @@ type alias Flags =
     , port_ : Maybe String
     , proxy : List String
     , check : Bool
+    , migrations : Maybe String
+    , newVersion : Bool
     , help : Bool
     , positionals : List String
     }
@@ -139,27 +154,42 @@ command args packageJson =
 
 emptyFlags : Flags
 emptyFlags =
-    { out = Nothing, elm = Nothing, minify = False, host = Nothing, port_ = Nothing, proxy = [], check = False, help = False, positionals = [] }
+    { out = Nothing, elm = Nothing, minify = False, host = Nothing, port_ = Nothing, proxy = [], check = False, migrations = Nothing, newVersion = False, help = False, positionals = [] }
 
 
 codecsCommand : List String -> Flags -> Maybe String -> Result String Command
 codecsCommand types flags packageJson =
     if flags.out /= Nothing || flags.elm /= Nothing || flags.minify || flags.host /= Nothing || flags.port_ /= Nothing || not (List.isEmpty flags.proxy) then
-        Err ("jorn codecs takes only types and --check.\n\n" ++ usage)
+        Err ("jorn codecs takes only types, --migrations, --new-version and --check.\n\n" ++ usage)
+
+    else if flags.check && flags.newVersion then
+        Err ("--check writes nothing, so it can't save a new version too.\n\n" ++ usage)
 
     else
         settings packageJson
-            |> Result.map
+            |> Result.andThen
                 (\config ->
-                    Codecs
-                        { types =
-                            if List.isEmpty types then
-                                config.codecs
+                    let
+                        migrations =
+                            orElse config.migrations flags.migrations
+                    in
+                    if flags.newVersion && migrations == Nothing then
+                        Err ("--new-version needs the model to keep versions of: --migrations Types.Model, or \"migrations\": \"Types.Model\" in the jorn section of package.json.\n\n" ++ usage)
 
-                            else
-                                types
-                        , check = flags.check
-                        }
+                    else
+                        Ok
+                            (Codecs
+                                { types =
+                                    if List.isEmpty types then
+                                        config.codecs
+
+                                    else
+                                        types
+                                , check = flags.check
+                                , migrations = migrations
+                                , newVersion = flags.newVersion
+                                }
+                            )
                 )
 
 
@@ -184,10 +214,11 @@ choose name site flags config =
             , port_ = Nothing
             , proxy = []
             , codecs = config.codecs
+            , migrations = config.migrations
             }
     in
-    if flags.check then
-        Err ("--check is for jorn codecs.\n\n" ++ usage)
+    if flags.check || flags.newVersion || flags.migrations /= Nothing then
+        Err ("--check, --migrations and --new-version are for jorn codecs.\n\n" ++ usage)
 
     else if name == "build" then
         if flags.host /= Nothing || flags.port_ /= Nothing || not (List.isEmpty flags.proxy) then
@@ -345,6 +376,12 @@ option name inline rest flags =
         "proxy" ->
             text (\value given -> { given | proxy = given.proxy ++ [ value ] })
 
+        "migrations" ->
+            text (\value given -> { given | migrations = Just value })
+
+        "new-version" ->
+            switch (\given -> { given | newVersion = True })
+
         "minify" ->
             switch (\given -> { given | minify = True })
 
@@ -462,6 +499,9 @@ setting ( key, value ) config =
                 "a list of types and modules, like [\"Main.Model\"]"
                 (\types -> { config | codecs = types })
 
+        "migrations" ->
+            read name "a type, like \"Types.Model\"" (\model -> { config | migrations = Just model })
+
         "proxy" ->
             read (Decode.keyValuePairs Decode.string)
                 "an object from paths to addresses, like { \"/api\": \"http://localhost:3000/api\" }"
@@ -471,7 +511,7 @@ setting ( key, value ) config =
             Err
                 ("The jorn section of package.json has "
                     ++ Encode.encode 0 (Encode.string key)
-                    ++ ", which jorn doesn't know. It takes site, out, elm, minify, host, port, proxy and codecs."
+                    ++ ", which jorn doesn't know. It takes site, out, elm, minify, host, port, proxy, codecs and migrations."
                 )
 
 
@@ -488,8 +528,21 @@ encode given =
         Build options ->
             Encode.object [ ( "build", encodeOptions options [ ( "minify", Encode.bool options.minify ) ] ) ]
 
-        Codecs { types, check } ->
-            Encode.object [ ( "codecs", Encode.object [ ( "types", Encode.list Encode.string types ), ( "check", Encode.bool check ) ] ) ]
+        Codecs { types, check, migrations, newVersion } ->
+            Encode.object
+                [ ( "codecs"
+                  , Encode.object
+                        ([ ( "types", Encode.list Encode.string types ), ( "check", Encode.bool check ) ]
+                            ++ (case migrations of
+                                    Just model ->
+                                        [ ( "migrations", Encode.string model ), ( "newVersion", Encode.bool newVersion ) ]
+
+                                    Nothing ->
+                                        []
+                               )
+                        )
+                  )
+                ]
 
         Dev options ->
             Encode.object
@@ -518,6 +571,13 @@ encodeOptions options more =
 
                 else
                     [ ( "codecs", Encode.list Encode.string options.codecs ) ]
+               )
+            ++ (case options.migrations of
+                    Just model ->
+                        [ ( "migrations", Encode.string model ) ]
+
+                    Nothing ->
+                        []
                )
             ++ more
         )

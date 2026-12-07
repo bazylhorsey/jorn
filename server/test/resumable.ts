@@ -1,12 +1,13 @@
 // Tests for sessions that outlive their server: a `Jorn.resumable` program
 // saved and picked up by `session` on its own, then pages that keep their
 // sessions when `attach` restarts onto a newer version, and what happens when
-// a saved model can't be picked up. The programs use the codecs `jorn codecs`
-// writes, which server/test/elm keeps in generated/.
+// a saved model can't be picked up, or can through a migration. The programs
+// use the codecs `jorn codecs` writes, which server/test/elm keeps in
+// generated/, and the versions of a model it keeps in migrations/.
 //
 // Usage: node server/test/resumable.ts
 // Build first:
-//   cd server/test/elm && elm make src/ResumableSpec.elm src/ResumableNext.elm src/ResumablePlain.elm src/ResumableChanged.elm --output=build/resumable.js
+//   cd server/test/elm && elm make src/ResumableSpec.elm src/ResumableNext.elm src/ResumablePlain.elm src/ResumableChanged.elm src/ResumableMigrated.elm --output=build/resumable.js
 //   cd client/test/elm && elm make src/RouterSpec.elm --output=build/router.js
 
 import { JSDOM } from "jsdom";
@@ -161,6 +162,26 @@ let saved: Snapshot | undefined;
   );
   check(!log.lines.some((line) => line.includes("milk") || line.includes("eggs")), "without what was in the model", { lines: log.lines });
   changed.close();
+}
+
+{
+  // The same change, with the versions of the model that jorn codecs
+  // --migrations keeps, is picked up through the migration from the version
+  // that saved it.
+  const sent: any[] = [];
+  const log = quietLog();
+  const migrated = session(Elm.ResumableMigrated, { flags: 4, send: (message) => sent.push(message), log, restore: saved });
+  check((await migrated.restored) === true, "a model saved by an older version is picked up through its migration");
+  await until(() => sent.some((message) => message.mount), "the session goes on");
+  const mount = sent.find((message) => message.mount)?.mount;
+  check(textIn(mount, "version") === "migrated" && textIn(mount, "count") === "7 (migrated)" && textIn(mount, "inits") === "1", "with the model migrated", { mount });
+  check(
+    JSON.stringify(await migrated.snapshot()) === JSON.stringify({ model: { version: 2, model: { count: "7 (migrated)", inits: 1 } }, url: "" }),
+    "and saved as the version it is now",
+    { snapshot: await migrated.snapshot() },
+  );
+  check(!log.lines.length, "nothing goes wrong", { lines: log.lines });
+  migrated.close();
 }
 
 {

@@ -1,6 +1,9 @@
 module Cli.Codecs exposing
     ( Answer(..)
+    , Files
+    , Request
     , Source
+    , Versions
     , encodeAnswer
     , generate
     )
@@ -33,6 +36,8 @@ module exposes `encodeX` and `xDecoder` uses those instead.
 
 -}
 
+import Cli.ElmType exposing (Decl(..), Ty(..), declRefs, expand, fullName, lowerFirst, quote, refs, unique, wrap)
+import Cli.Migrations as Migrations
 import Dict exposing (Dict)
 import Elm.Parser
 import Elm.Syntax.Declaration as Declaration
@@ -55,23 +60,75 @@ type alias Source =
     }
 
 
+{-| What jorn codecs is asked: the types to write codecs for, and the model
+to keep versions of, if any, with whether to save a new version of it. The
+sources are every Elm file read so far, and `missing` the modules that
+couldn't be found.
+-}
+type alias Request =
+    { roots : List String
+    , migrations : Maybe String
+    , newVersion : Bool
+    , sources : List Source
+    , missing : List String
+    }
+
+
 type Answer
     = Need (List String)
-    | Generated { modules : List ( String, String ), typescript : String }
+    | Generated Files
+
+
+type alias Files =
+    { modules : List ( String, String )
+    , typescript : String
+    , versions : Maybe Versions
+    }
+
+
+{-| The versions of the model: the one this code saves, the newest in
+migrations/, the one this run saved, if any, the new files for migrations/,
+and the migrations with a `Debug.todo` left in them, with how many.
+-}
+type alias Versions =
+    { model : String
+    , version : Int
+    , newest : Maybe Int
+    , saved : Maybe Int
+    , written : List ( String, String )
+    , todos : List ( String, Int )
+    }
 
 
 encodeAnswer : Answer -> Value
 encodeAnswer answer =
+    let
+        files list =
+            Encode.list (\( name, text ) -> Encode.object [ ( "name", Encode.string name ), ( "text", Encode.string text ) ]) list
+    in
     case answer of
         Need modules ->
             Encode.object [ ( "need", Encode.list Encode.string modules ) ]
 
-        Generated files ->
+        Generated generated ->
             Encode.object
-                [ ( "modules"
-                  , Encode.list (\( name, text ) -> Encode.object [ ( "name", Encode.string name ), ( "text", Encode.string text ) ]) files.modules
+                [ ( "modules", files generated.modules )
+                , ( "typescript", Encode.string generated.typescript )
+                , ( "versions"
+                  , case generated.versions of
+                        Nothing ->
+                            Encode.null
+
+                        Just versions ->
+                            Encode.object
+                                [ ( "model", Encode.string versions.model )
+                                , ( "version", Encode.int versions.version )
+                                , ( "newest", Maybe.map Encode.int versions.newest |> Maybe.withDefault Encode.null )
+                                , ( "saved", Maybe.map Encode.int versions.saved |> Maybe.withDefault Encode.null )
+                                , ( "written", files versions.written )
+                                , ( "todos", Encode.list (\( name, count ) -> Encode.object [ ( "name", Encode.string name ), ( "count", Encode.int count ) ]) versions.todos )
+                                ]
                   )
-                , ( "typescript", Encode.string files.typescript )
                 ]
 
 
@@ -81,6 +138,7 @@ encodeAnswer answer =
 
 type alias Parsed =
     { name : String
+    , package : Bool
     , exposing_ : Exposing
     , imports : List Import
     , types : Dict String Raw
@@ -122,11 +180,11 @@ parse source =
                 )
 
         Ok file ->
-            Ok (fromFile source.name file)
+            Ok (fromFile source file)
 
 
-fromFile : String -> File -> Parsed
-fromFile name file =
+fromFile : Source -> File -> Parsed
+fromFile source file =
     let
         declarations =
             List.map Node.value file.declarations
@@ -167,7 +225,8 @@ fromFile name file =
                 )
                 declarations
     in
-    { name = name
+    { name = source.name
+    , package = source.package
     , exposing_ = Module.exposingList (Node.value file.moduleDefinition)
     , imports =
         List.map
@@ -277,19 +336,6 @@ exposesValue parsed name =
 
 
 -- TYPES
-
-
-type Ty
-    = Var String
-    | Ref ( String, String ) (List Ty)
-    | Record (List ( String, Ty ))
-    | Tuple (List Ty)
-
-
-type Decl
-    = Alias (List String) Ty
-    | Custom (List String) (List ( String, List Ty ))
-    | Manual (List String)
 
 
 {-| A step that may have to wait for more modules, or may have found
@@ -503,24 +549,6 @@ mapStep f step =
             Failed problems
 
 
-{-| Every type a type refers to, with the arguments it's given.
--}
-refs : Ty -> List ( String, String )
-refs ty =
-    case ty of
-        Var _ ->
-            []
-
-        Ref key args ->
-            key :: List.concatMap refs args
-
-        Record fields ->
-            List.concatMap (Tuple.second >> refs) fields
-
-        Tuple items ->
-            List.concatMap refs items
-
-
 {-| Every type a type refers to, with the fields that lead to it.
 -}
 located : String -> Ty -> List ( ( String, String ), String )
@@ -537,16 +565,6 @@ located where_ ty =
 
         Tuple items ->
             List.concatMap (located where_) items
-
-
-lowerFirst : String -> String
-lowerFirst name =
-    String.toLower (String.left 1 name) ++ String.dropLeft 1 name
-
-
-fullName : ( String, String ) -> String
-fullName ( module_, name ) =
-    module_ ++ "." ++ name
 
 
 {-| Read one type's declaration.
@@ -716,29 +734,52 @@ rootTypes env root =
 {-| Generate codecs for the roots from the sources read so far, or say which
 modules to read next.
 -}
-generate : List String -> List Source -> List String -> Result String Answer
-generate roots sources missing =
+generate : Request -> Result String Answer
+generate request =
     let
         parsedAll =
             List.foldr
                 (\source -> Result.map2 (\parsed rest -> Dict.insert parsed.name parsed rest) (parse source))
                 (Ok Dict.empty)
-                sources
+                request.sources
     in
-    case parsedAll of
-        Err problem ->
+    case ( parsedAll, modelKey request.migrations ) of
+        ( Err problem, _ ) ->
             Err problem
 
-        Ok modules ->
+        ( _, Err problem ) ->
+            Err problem
+
+        ( Ok modules, Ok model ) ->
             let
                 env =
-                    { modules = modules, missing = Set.fromList missing }
+                    { modules = modules, missing = Set.fromList request.missing }
+
+                versions =
+                    case model of
+                        Just ( rootModule, _ ) ->
+                            Dict.keys modules
+                                |> List.filterMap Migrations.frozenVersion
+                                |> List.filter (\( _, original ) -> original == rootModule)
+                                |> List.map Tuple.first
+                                |> List.sort
+
+                        Nothing ->
+                            []
+
+                modelRoots =
+                    case model of
+                        Just root ->
+                            root :: List.map (\version -> versionOf version root) versions
+
+                        Nothing ->
+                            []
             in
-            if List.isEmpty roots then
+            if List.isEmpty request.roots && model == Nothing then
                 Err "jorn codecs needs types to write codecs for, like jorn codecs Main.Model, or \"codecs\": [\"Main.Model\"] in the jorn section of package.json."
 
             else
-                case combine (List.map (rootTypes env) roots) of
+                case combine (List.map (rootTypes env) request.roots) of
                     Needs more ->
                         Ok (Need (unique more))
 
@@ -746,11 +787,7 @@ generate roots sources missing =
                         Err (String.join "\n\n" problems)
 
                     Done keys ->
-                        let
-                            rootKeys =
-                                List.concat keys
-                        in
-                        case collect env (List.map (\key -> ( key, fullName key )) rootKeys) Dict.empty [] [] of
+                        case collect env (List.map (\key -> ( key, fullName key )) (List.concat keys ++ modelRoots)) Dict.empty [] [] of
                             Needs more ->
                                 Ok (Need (unique more))
 
@@ -758,22 +795,249 @@ generate roots sources missing =
                                 Err (String.join "\n\n" (unique problems))
 
                             Done found ->
-                                Ok (Generated (write modules found))
+                                case model of
+                                    Nothing ->
+                                        let
+                                            codecs =
+                                                write modules found Nothing
+                                        in
+                                        Ok (Generated { modules = codecs.modules, typescript = codecs.typescript, versions = Nothing })
+
+                                    Just root ->
+                                        withVersions request env root versions found
 
 
-unique : List comparable -> List comparable
-unique items =
-    List.foldl
-        (\item ( seen, kept ) ->
-            if Set.member item seen then
-                ( seen, kept )
+{-| The model to keep versions of, which has to be a type.
+-}
+modelKey : Maybe String -> Result String (Maybe ( String, String ))
+modelKey given =
+    case given of
+        Nothing ->
+            Ok Nothing
+
+        Just name ->
+            let
+                parts =
+                    String.split "." name
+
+                typeName =
+                    List.drop (List.length parts - 1) parts |> String.concat
+            in
+            if List.length parts < 2 || String.toUpper (String.left 1 typeName) /= String.left 1 typeName || String.left 1 typeName == "" then
+                Err ("jorn codecs keeps versions of a type, like Types.Model, and " ++ name ++ " isn't one.")
 
             else
-                ( Set.insert item seen, kept ++ [ item ] )
+                Ok (Just ( String.join "." (List.take (List.length parts - 1) parts), typeName ))
+
+
+versionOf : Int -> ( String, String ) -> ( String, String )
+versionOf version ( moduleName, name ) =
+    ( "V" ++ String.fromInt version ++ "." ++ moduleName, name )
+
+
+{-| The versions of the model in migrations/: whether it has changed since
+the newest, saving a new one if asked, and the migrations between them.
+-}
+withVersions : Request -> Env -> ( String, String ) -> List Int -> Dict ( String, String ) Decl -> Result String Answer
+withVersions request env root versions found =
+    let
+        model =
+            fullName root
+
+        current moduleName =
+            Dict.get moduleName env.modules
+                |> Maybe.map (\parsed -> not parsed.package && Migrations.frozenVersion moduleName == Nothing)
+                |> Maybe.withDefault False
+
+        order moduleName =
+            Dict.get moduleName env.modules |> Maybe.map .order |> Maybe.withDefault []
+
+        shapeOf version =
+            let
+                versionPrefix =
+                    "V" ++ String.fromInt version ++ "."
+            in
+            Migrations.shape (String.startsWith versionPrefix) (String.dropLeft (String.length versionPrefix)) found (versionOf version root)
+
+        newest =
+            List.maximum versions
+
+        changed =
+            case newest of
+                Nothing ->
+                    True
+
+                Just version ->
+                    Migrations.shape current identity found root /= shapeOf version
+    in
+    case Dict.get root found of
+        Just (Manual _) ->
+            Err (model ++ " has an encoder and a decoder of its own, so jorn codecs can't keep versions of it. Keep versions of a type it can write codecs for.")
+
+        Just (Alias (_ :: _) _) ->
+            Err (model ++ " takes type variables, so it can't be a model to keep versions of.")
+
+        Just (Custom (_ :: _) _) ->
+            Err (model ++ " takes type variables, so it can't be a model to keep versions of.")
+
+        _ ->
+            if changed && request.newVersion then
+                let
+                    version =
+                        Maybe.withDefault 0 newest + 1
+
+                    frozen =
+                        Migrations.freeze version current order found root
+
+                    parsedFrozen =
+                        List.foldr
+                            (\( name, text ) -> Result.map2 (\parsed rest -> Dict.insert parsed.name parsed rest) (parse { name = name, text = text, package = False }))
+                            (Ok env.modules)
+                            frozen
+                in
+                case parsedFrozen of
+                    Err problem ->
+                        Err ("jorn codecs couldn't read its own copy of " ++ model ++ ". This is a bug in jorn codecs: " ++ problem)
+
+                    Ok modules ->
+                        case collect { env | modules = modules } [ ( versionOf version root, fullName (versionOf version root) ) ] found [] [] of
+                            Needs more ->
+                                Ok (Need (unique more))
+
+                            Failed problems ->
+                                Err (String.join "\n\n" (unique problems))
+
+                            Done withFrozen ->
+                                if Migrations.shape current identity withFrozen root /= Migrations.shape (String.startsWith ("V" ++ String.fromInt version ++ ".")) (String.dropLeft (String.length ("V" ++ String.fromInt version ++ "."))) withFrozen (versionOf version root) then
+                                    Err ("jorn codecs's copy of " ++ model ++ " as version " ++ String.fromInt version ++ " doesn't match it. This is a bug in jorn codecs.")
+
+                                else
+                                    finish request
+                                        modules
+                                        withFrozen
+                                        root
+                                        { model = model
+                                        , version = version
+                                        , newest = Just version
+                                        , saved = Just version
+                                        , written =
+                                            frozen
+                                                ++ (case newest of
+                                                        Just previous ->
+                                                            -- A migration that's there already is
+                                                            -- the app's, and stays as it is.
+                                                            if Dict.member (Migrations.migrationName previous version) env.modules then
+                                                                []
+
+                                                            else
+                                                                [ Migrations.scaffold withFrozen previous version root ]
+
+                                                        Nothing ->
+                                                            []
+                                                   )
+                                        , todos = []
+                                        }
+                                        (versions ++ [ version ])
+
+            else
+                finish request
+                    env.modules
+                    found
+                    root
+                    { model = model
+                    , version =
+                        if changed then
+                            Maybe.withDefault 0 newest + 1
+
+                        else
+                            Maybe.withDefault 0 newest
+                    , newest = newest
+                    , saved = Nothing
+                    , written = []
+                    , todos = []
+                    }
+                    versions
+
+
+{-| The codecs, Codecs.Migrations, and the migrations' `Debug.todo` count,
+once every version the model has is known.
+-}
+finish : Request -> Dict String Parsed -> Dict ( String, String ) Decl -> ( String, String ) -> Versions -> List Int -> Result String Answer
+finish request modules found root versions saved =
+    let
+        texts =
+            Dict.fromList (List.map (\source -> ( source.name, source.text )) request.sources ++ versions.written)
+
+        steps =
+            List.map2 Migrations.migrationName saved (List.drop 1 saved)
+
+        missingSteps =
+            List.filter (\name -> not (Dict.member name texts)) steps
+
+        codecs =
+            write modules found (Just Migrations.frozenVersion)
+    in
+    if List.member "Codecs.Migrations" (List.map Tuple.first codecs.modules) then
+        Err "jorn codecs writes Codecs.Migrations for the versions of the model, and the app's module Migrations needs that name for its codecs. Rename the module."
+
+    else if List.member versions.version saved && not (List.isEmpty missingSteps) then
+        -- Until the model is saved as a new version, after it's changed,
+        -- the migrations aren't used.
+        Err
+            (String.join "\n\n"
+                (List.map
+                    (\name ->
+                        "There's no migration "
+                            ++ name
+                            ++ " in migrations/, to turn a model saved by one version of "
+                            ++ versions.model
+                            ++ " into the next. Write one with migrate : "
+                            ++ stepTypes name root
+                            ++ ", or delete the older version from migrations/ so it isn't read any more."
+                    )
+                    missingSteps
+                )
+            )
+
+    else
+        Ok
+            (Generated
+                { modules = codecs.modules ++ [ ( "Codecs.Migrations", Migrations.writeMigrations { root = root, versions = saved, version = versions.version } ) ]
+                , typescript = codecs.typescript
+                , versions = Just { versions | todos = todoCounts texts steps }
+                }
+            )
+
+
+todoCounts : Dict String String -> List String -> List ( String, Int )
+todoCounts texts steps =
+    List.filterMap
+        (\name ->
+            Dict.get name texts
+                |> Maybe.andThen Migrations.countTodos
+                |> Maybe.andThen
+                    (\count ->
+                        if count > 0 then
+                            Just ( name, count )
+
+                        else
+                            Nothing
+                    )
         )
-        ( Set.empty, [] )
-        items
-        |> Tuple.second
+        steps
+
+
+{-| The type of a migration's `migrate`, from its name, like
+`V1.Types.Model -> V2.Types.Model` for V1ToV2.
+-}
+stepTypes : String -> ( String, String ) -> String
+stepTypes name ( moduleName, typeName ) =
+    case String.split "To" name of
+        [ from, to ] ->
+            from ++ "." ++ moduleName ++ "." ++ typeName ++ " -> " ++ to ++ "." ++ moduleName ++ "." ++ typeName
+
+        _ ->
+            name
 
 
 
@@ -787,8 +1051,8 @@ type alias Ctx =
     }
 
 
-write : Dict String Parsed -> Dict ( String, String ) Decl -> { modules : List ( String, String ), typescript : String }
-write modules found =
+write : Dict String Parsed -> Dict ( String, String ) Decl -> Maybe (String -> Maybe ( Int, String )) -> { modules : List ( String, String ), typescript : String }
+write modules found frozen =
     let
         ordered moduleName =
             Dict.get moduleName modules
@@ -811,7 +1075,18 @@ write modules found =
             List.filter (\moduleName -> not (List.isEmpty (ordered moduleName))) (Dict.keys modules)
     in
     { modules = List.map (\moduleName -> ( "Codecs." ++ moduleName, writeModule found moduleName (ordered moduleName) )) owners
-    , typescript = writeTypeScript found owners ordered
+    , typescript =
+        writeTypeScript found
+            (case frozen of
+                -- The versions of a model in migrations/ are only for
+                -- reading old models, in Elm.
+                Just versionOfModule ->
+                    List.filter (\moduleName -> versionOfModule moduleName == Nothing) owners
+
+                Nothing ->
+                    owners
+            )
+            ordered
     }
 
 
@@ -819,20 +1094,12 @@ write modules found =
 -}
 edges : Dict ( String, String ) Decl -> ( String, String ) -> List ( String, String )
 edges found key =
-    declRefs (Dict.get key found) |> List.filter (\( moduleName, _ ) -> moduleName == Tuple.first key)
+    declRefsOf found key |> List.filter (\( moduleName, _ ) -> moduleName == Tuple.first key)
 
 
-declRefs : Maybe Decl -> List ( String, String )
-declRefs decl =
-    case decl of
-        Just (Alias _ body) ->
-            refs body
-
-        Just (Custom _ constructors) ->
-            List.concatMap (Tuple.second >> List.concatMap refs) constructors
-
-        _ ->
-            []
+declRefsOf : Dict ( String, String ) Decl -> ( String, String ) -> List ( String, String )
+declRefsOf found key =
+    Dict.get key found |> Maybe.map declRefs |> Maybe.withDefault []
 
 
 reaches : Dict ( String, String ) Decl -> ( String, String ) -> ( String, String ) -> Bool
@@ -874,7 +1141,7 @@ writeModule found moduleName decls =
             usedHelpers functions
 
         referenced =
-            List.concatMap (\( name, _ ) -> declRefs (Dict.get ( moduleName, name ) found)) decls
+            List.concatMap (\( name, _ ) -> declRefsOf found ( moduleName, name )) decls
                 |> List.filterMap
                     (\key ->
                         case Dict.get key found of
@@ -1061,25 +1328,9 @@ writeDecoder ctx name decl =
             ""
 
 
-{-| Parentheses around an expression with spaces in it.
--}
-wrap : String -> String
-wrap expression =
-    if String.contains " " expression then
-        "(" ++ expression ++ ")"
-
-    else
-        expression
-
-
 apply : List String -> String
 apply pieces =
     String.join " " pieces
-
-
-quote : String -> String
-quote text =
-    Encode.encode 0 (Encode.string text)
 
 
 {-| A value encoded, for a value that's a name or a field.
@@ -1320,39 +1571,6 @@ decExpr ctx depth ty =
 
                     else
                         call
-
-
-{-| A type through its aliases, as far as they go.
--}
-expand : Dict ( String, String ) Decl -> Ty -> Ty
-expand found ty =
-    case ty of
-        Ref key args ->
-            case Dict.get key found of
-                Just (Alias generics body) ->
-                    expand found (substitute (Dict.fromList (List.map2 Tuple.pair generics args)) body)
-
-                _ ->
-                    ty
-
-        _ ->
-            ty
-
-
-substitute : Dict String Ty -> Ty -> Ty
-substitute given ty =
-    case ty of
-        Var name ->
-            Dict.get name given |> Maybe.withDefault ty
-
-        Ref key args ->
-            Ref key (List.map (substitute given) args)
-
-        Record fields ->
-            Record (List.map (Tuple.mapSecond (substitute given)) fields)
-
-        Tuple items ->
-            Tuple (List.map (substitute given) items)
 
 
 {-| Whether a type's JSON can be `null`, so that a Maybe of it needs the

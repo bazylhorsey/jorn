@@ -13,8 +13,8 @@ app name text =
 {-| The generated Elm, or the problem, or the modules asked for.
 -}
 run : List String -> List Codecs.Source -> List String -> Result String Answer
-run =
-    Codecs.generate
+run roots sources missing =
+    Codecs.generate { roots = roots, migrations = Nothing, newVersion = False, sources = sources, missing = missing }
 
 
 module_ : String -> Result String Answer -> Maybe String
