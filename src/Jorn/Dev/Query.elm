@@ -552,6 +552,9 @@ textContent inline node content =
         Vdom.Raw _ _ _ _ ->
             content
 
+        Vdom.Foreign _ ->
+            content
+
         Vdom.Element namespace tag_ _ attributes kids ->
             if List.member tag_ withoutText then
                 content

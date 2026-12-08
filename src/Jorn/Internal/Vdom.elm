@@ -19,6 +19,7 @@ module Jorn.Internal.Vdom exposing
     , keys
     , map
     , mapAttribute
+    , placeholder
     , rawKeys
     , retag
     , root
@@ -47,6 +48,7 @@ import Dict exposing (Dict)
 import Json.Decode exposing (Decoder)
 import Json.Encode as Encode exposing (Value)
 import Set exposing (Set)
+import VirtualDom
 
 
 type Element msg
@@ -58,6 +60,21 @@ type Element msg
     | Fragment (List (Element msg))
     | Keyed String (Element msg)
     | Memo String (() -> Element msg)
+    | Foreign (VirtualDom.Node msg)
+
+
+
+-- elm/html's Html, drawn only by elm/virtual-dom in the page
+
+
+{-| What a `Foreign` node is everywhere but in a page that draws with
+elm/virtual-dom: on a server, in HTML and in tests, elm/html's `Html` can't
+be looked into, so it's an empty `jorn-html` element. In the page, the
+program draws the `Html` in its place.
+-}
+placeholder : Element msg
+placeholder =
+    Element "" "jorn-html" Normal [] []
 
 
 {-| How an element's tags are written as HTML. Only rendering to a string
@@ -773,6 +790,9 @@ build html =
         Raw _ _ _ _ ->
             Nothing
 
+        Foreign _ ->
+            Nothing
+
 
 buildAll : List (Element msg) -> Maybe (List (Element msg))
 buildAll children =
@@ -831,6 +851,9 @@ toNode html =
 
         Memo _ view ->
             toNode (root (view ()))
+
+        Foreign _ ->
+            toNode placeholder
 
         Element namespace tag _ attributes children ->
             let
@@ -978,6 +1001,9 @@ map f html =
 
         Memo key view ->
             Memo key (\() -> map f (view ()))
+
+        Foreign node ->
+            Foreign (VirtualDom.map f node)
 
 
 mapAttribute : (a -> b) -> Attribute kind a -> Attribute kind b

@@ -132,6 +132,11 @@ node context path element found =
         Fragment _ ->
             node context path (Vdom.root element) found
 
+        -- elm/html's own nodes, drawn as they are. Their handlers give the
+        -- app's messages, which go to `update` like a handler's.
+        Foreign html ->
+            ( VirtualDom.map Fired html, found )
+
 
 {-| The property `jorn.js` sets an element's properties with, all together,
 so that one an element won't take, like a read-only one, is reported and

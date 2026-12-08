@@ -89,6 +89,9 @@ shape mode element =
         Memo _ view ->
             shape mode (Vdom.root (view ()))
 
+        Foreign _ ->
+            shape mode Vdom.placeholder
+
         Element namespace tag closing attributes children ->
             -- The constructors already leave out names a browser would
             -- refuse. This makes sure a name can never break out of its tag.

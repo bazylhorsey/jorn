@@ -168,6 +168,11 @@ stampElement stamp element missing =
         Vdom.Text _ ->
             ( element, missing )
 
+        -- elm/html's own nodes can't be looked into, so their URLs stay as
+        -- they are.
+        Vdom.Foreign _ ->
+            ( element, missing )
+
         Vdom.Fragment children ->
             Tuple.mapFirst Vdom.Fragment (mapWith (stampElement stamp) children missing)
 
