@@ -349,6 +349,76 @@ for (const [name, pages, assets, why] of [
   check(result.said === `Minifying /jorn.js whole, since ${why}`, `and the build says why: ${why}`, result);
 }
 
+// ---- TypeScript ----------------------------------------------------------
+
+// A script the site compiles from TypeScript loses its types, gets the
+// hashes of the site's files in the URLs it quotes, as an inline script
+// does, and counts for what a minified jorn.js keeps.
+await file(
+  "src/start.ts",
+  `import { start } from "/project/jorn.js";
+import type { Program } from "/project/jorn.js";
+
+declare const Elm: { App: Program };
+
+const container: HTMLElement | null = document.getElementById("app");
+if (container) start(Elm.App, container);
+export const sheet: string = "/project/style.css";
+export const away = "/project/gone.js";
+`,
+);
+{
+  const typed = (name) =>
+    file(
+      `src/${name}.elm`,
+      importingSite(
+        name,
+        String.raw`[ Static.page "/" (page [ Html.script [ Attr.type_ "module", Attr.src "/project/start.js" ] [] ]) ]`,
+        String.raw`[ Static.compile "src/App.elm" "/app.js", Static.compile "src/start.ts" "/start.js", Static.copy "assets/style.css" "/style.css" ]`,
+      ),
+    );
+  await typed("Typed");
+  const typedResult = await build({ cwd: project, site: "src/Typed.elm", elm, log: { info() {}, warn() {} } });
+  const script = read("start.js");
+  check(!/import type|declare const|: HTMLElement|: string/.test(script), "a script compiled from TypeScript has no types left", { script });
+  check(script.includes(`from "/project/jorn.js?v=${version("jorn.js")}"`), "its import of jorn.js gets jorn.js's hash", { script });
+  check(script.includes(`"/project/style.css?v=${version("style.css")}"`), "and so does a stylesheet it names", { script });
+  check(script.includes(`"/project/gone.js"`), "a script the site doesn't have is left alone", { script });
+  check(
+    typedResult.warnings.includes("start.js refers to /project/gone.js, which isn't in the site, which is served from /project/."),
+    "and is a warning",
+    { warnings: typedResult.warnings },
+  );
+  check(read("index.html").includes(`src="/project/start.js?v=${version("start.js")}"`), "a page gets the hash of the script as it's served");
+
+  const said = [];
+  await build({ cwd: project, site: "src/Typed.elm", elm, minify: true, terser, log: { info: (line) => said.push(line), warn() {} } });
+  const small = read("start.js");
+  check(small.length < script.length && !small.includes("\n\n"), "--minify minifies it", { before: script.length, after: small.length });
+  check(small.includes(`/project/jorn.js?v=${version("jorn.js")}`), "with the hash of the minified jorn.js", { small });
+  check(said.includes("Compiling src/start.ts to /start.js, minified"), "and the build says so", { said });
+  check(
+    said.includes("Minifying /jorn.js with only what the site imports from it: start"),
+    "minified, jorn.js keeps what the TypeScript imports, and not what it only imports as a type",
+    { said },
+  );
+  check(JSON.stringify(Object.keys(await loadPatcher("Typed")).sort()) === JSON.stringify(["start"]), "so it exports only start");
+
+  // Taking types out can't turn an enum into JavaScript. Bun's transpiler
+  // can, so this is for Node and Deno.
+  if (!(globalThis as { Bun?: unknown }).Bun) {
+    const before = read("index.html");
+    await file("src/start.ts", "enum Mode { Light, Dark }\nexport const mode = Mode.Dark;\n");
+    try {
+      await build({ cwd: project, site: "src/Typed.elm", elm, log: { info() {}, warn() {} } });
+      check(false, "TypeScript that can't lose its types fails");
+    } catch (error) {
+      check(/src\/start\.ts can't have its types taken out/.test(error.message), "TypeScript that can't lose its types fails, saying so", { message: error.message });
+    }
+    check(read("index.html") === before, "and leaves the last build as it was");
+  }
+}
+
 // Sites with mistakes. Each one has to fail with a message that says what's
 // wrong, leave the last build as it was, and leave nothing else behind.
 function site(name, { url = "https://example.com", pages = `[ Static.page "/" empty ]`, assets = "[]", extra = "" } = {}) {
@@ -601,5 +671,5 @@ if (failed > 0) {
   process.exit(1);
 }
 console.log(
-  `jorn build writes every kind of page and asset, and stops at ${mistakes.length + 8} kinds of mistake, minifies with only what the site imports from jorn.js, and builds stylesheets with Tailwind.`,
+  `jorn build writes every kind of page and asset, and stops at ${mistakes.length + 8} kinds of mistake, minifies with only what the site imports from jorn.js, compiles TypeScript, and builds stylesheets with Tailwind.`,
 );
