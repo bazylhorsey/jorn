@@ -19,7 +19,8 @@ go through `Jorn.Attribute.attribute`:
         ]
 
 These are the elements of MathML Core, the part of MathML that browsers
-render. Anything else works through `Jorn.Element.namespaced` with `namespace`.
+render, except `a` and `maction`. Those and anything else work through
+`Jorn.Element.namespaced` with `namespace`.
 
 
 # Namespace

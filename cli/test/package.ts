@@ -49,6 +49,16 @@ for (const file of ["client/jorn.js", "client/jorn.d.ts", "server/jorn.js", "ser
   check(files.includes(file), `the package has ${file}`, { files });
 }
 
+// The package carries Jorn's license and Lustre's, and so does jorn.js, which
+// each release also attaches on its own.
+for (const file of ["LICENSE", "client/jorn.js"]) {
+  const text = await readFile(join(installed, file), "utf8");
+  check(
+    text.includes("Copyright (c) 2026, Bazyl Horsey") && text.includes("Copyright 2022 Hayleigh Thompson") && text.includes("THE SOFTWARE IS PROVIDED \"AS IS\""),
+    `${file} carries both licenses`,
+  );
+}
+
 // Each entry point loads, and exports what it should.
 await writeFile(
   join(project, "load.js"),

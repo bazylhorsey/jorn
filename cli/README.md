@@ -4,10 +4,10 @@ The `jorn` command, for static sites: `jorn build` writes one, and `jorn dev` se
 
 ## Building a site
 
-Each release has the command in its package, `jorn-1.0.2.tgz`. Install it once in the folder with your app's `elm.json`, giving `npm install` the package's address on the release, and run it there:
+Each release has the command in its package, `jorn-1.0.3.tgz`. Install it once in the folder with your app's `elm.json`, giving `npm install` the package's address on the release, and run it there:
 
 ```
-npm install --save-dev https://github.com/bazylhorsey/jorn/releases/download/1.0.2/jorn-1.0.2.tgz
+npm install --save-dev https://github.com/bazylhorsey/jorn/releases/download/1.0.3/jorn-1.0.3.tgz
 npx jorn build
 ```
 
@@ -28,22 +28,46 @@ jorn build [site] [--out folder] [--elm command] [--minify]
 - `site` is the site's Elm file: `src/Site.elm` if you leave it out.
 - `--out` is where the site goes: `build` if you leave it out. It has to be a folder inside this one, since each build replaces it.
 - `--elm` is the `elm` to compile with. By default it's the one npm installed here or in a folder above, or else the one on your PATH.
-- `--minify` minifies the scripts Jorn writes, each compiled Elm program and `jorn.js`, with [terser](https://terser.org), using the settings the [Elm guide recommends](https://elm-lang.org/0.19.1/optimize). That usually takes a compiled program to around a quarter of its size, and `jorn.js` keeps only what the site imports from it, as [Minified jorn.js](#minified-jornjs) explains. It uses the `terser` npm installed here or in a folder above, or else the one on your PATH, so `npm install --save-dev terser` first. Stylesheets and pages are left as they are. It's off by default.
+- `--minify` minifies the scripts Jorn writes, each compiled Elm program or TypeScript module and `jorn.js`, with [terser](https://terser.org), using the settings the [Elm guide recommends](https://elm-lang.org/0.19.1/optimize). That usually takes a compiled program to around a quarter of its size, and `jorn.js` keeps only what the site imports from it, as [Minified jorn.js](#minified-jornjs) explains. It uses the `terser` npm installed here or in a folder above, or else the one on your PATH, so `npm install --save-dev terser` first. Stylesheets and pages are left as they are. It's off by default.
 
 It compiles the site with `elm make --optimize` and runs it in the same process. The site sends every page, already rendered to HTML, and its assets. Then `jorn build`:
 
 1. Checks every path before it writes anything. Two things can't go in one place, even when only the case of their names differs, since some file systems don't tell those apart. Nothing can go outside the site, and nothing it reads can be inside the folder it replaces.
-2. Copies and compiles the assets, writes each `Static.file`, and writes Jorn's script for the page to `/jorn.js`, from the same copy of Jorn as the command, so the page and your Elm code always match. From a clone, that's [client/jorn.ts](../client/jorn.ts) with its types taken out. With `--minify`, it minifies the compiled programs and `jorn.js` as it goes, and leaves out the parts of `jorn.js` the site doesn't import.
+2. Copies and compiles the assets, writes each `Static.file`, and writes Jorn's script for the page to `/jorn.js`, from the same copy of Jorn as the command, so the page and your Elm code always match. From a clone, that's [client/jorn.ts](../client/jorn.ts) with its types taken out. A `Static.compile` of a `.ts` file takes its types out the same way, as [TypeScript](#typescript) explains. With `--minify`, it minifies the compiled programs and `jorn.js` as it goes, and leaves out the parts of `jorn.js` the site doesn't import.
 3. Writes each page: `"/"` to `index.html`, `"/about/"` or `"/about"` to `about/index.html`, and `"/404.html"` to `404.html`.
 4. Adds `?v=` and a hash of the file's contents to every URL in a page that refers to one of the site's scripts or stylesheets (`.js`, `.mjs` or `.css`) from the root. That covers `src` and `href` attributes, and strings in inline scripts and styles, like the `"/jorn.js"` in `import { start } from "/jorn.js"`. A returning visitor never gets new HTML with an old script. Fonts and images keep their URLs, so a preload and the stylesheet that uses the font still agree. A page that refers to a script or stylesheet the site doesn't have gets a warning.
 
 The site is put together next to the output folder, and replaces it only once it's whole, so a build that fails leaves the last one as it was.
 
+To look at the site, serve the folder with any static file server, such as `python3 -m http.server --directory build 8080`.
+
 ## Minified jorn.js
 
-With `--minify`, `jorn.js` keeps only the functions the site imports from it by name, like `start` in `import { start } from "/jorn.js"`, and what they use. A site whose pages only start apps leaves out the code for components and server components, which takes `jorn.js` from about 11 KB to about 7 KB gzipped. `jorn build` reads the scripts in your pages and every `.js`, `.mjs` and HTML file the site copies or writes, and says what it kept.
+With `--minify`, `jorn.js` keeps only the functions the site imports from it by name, like `start` in `import { start } from "/jorn.js"`, and what they use. A site whose pages only start apps leaves out the code for components and server components, which takes `jorn.js` from about 12.5 KB to about 8.6 KB gzipped, with the 1.4 KB of licenses at its top. `jorn build` reads the scripts in your pages, every `.js`, `.mjs` and HTML file the site copies or writes, and every TypeScript module it compiles, and says what it kept. An `import type` from `jorn.js` doesn't count, since it's gone once the types are.
 
 `jorn.js` stays whole when something in the site loads it without naming what it uses, like `import * as Jorn from "/jorn.js"`, `import("/jorn.js")` or a script whose `src` is `jorn.js`, since that could use any of it. Any other mention of `jorn.js` in a script or in a tag's attributes counts the same. It also stays whole when nothing in the site imports from it, since then something else must. A page's text can mention `jorn.js`, and a `<link>` can refer to it, like a `modulepreload`, without changing what it keeps.
+
+## TypeScript
+
+A script of your own, like the `start` call that hands a page to its app, can be TypeScript. `Static.compile` it to a `.js` path, as you would an Elm program:
+
+```elm
+Static.compile "src/start.ts" "/start.js"
+```
+
+```ts
+import { start } from "/jorn.js";
+import type { Program } from "/jorn.js";
+
+declare const Elm: { Main: Program };
+
+const container = document.getElementById("app");
+if (container) start(Elm.Main, container);
+```
+
+`jorn build` takes its types out, the way it does with `client/jorn.ts`, so it needs no compiler and nothing to install, and positions stay where they were. That means it can only use TypeScript that adds types to JavaScript: on Node and Deno, an `enum`, a `namespace` or a parameter property stops the build with a message, leaving the last build alone. Bun's transpiler turns them into JavaScript instead, so keep to types and a site builds the same on all three. It doesn't check the types either. Run `tsc --noEmit` for that, or let your editor. A `.ts` or `.mts` file compiles this way, and a declaration file, `.d.ts`, isn't one to compile. Each file compiles on its own, nothing is bundled, so its imports are ES module imports the browser follows, from URLs.
+
+Its quoted paths from the root get `?v=` and a hash, as strings in a page's inline scripts do, so `"/jorn.js"` in its import loads the `jorn.js` the page was built with. A path to a script or stylesheet the site doesn't have gets a warning. A page that loads the script gets the hash of the file as it's served, with its own URLs in it. With `--minify`, terser minifies it as a module.
 
 ## Tailwind CSS
 
@@ -64,8 +88,6 @@ For a site with CSS of its own, importing only Tailwind's utilities leaves out i
 
 body { margin: 0; }
 ```
-
-To look at it, serve the folder with any static file server, such as `python3 -m http.server --directory build 8080`.
 
 ## Working on a site
 
@@ -204,8 +226,8 @@ It takes `elm`, `minify`, `terser`, `codecs`, `cwd` and `log` too, `dev` takes `
 
 ## How it's made
 
-The command's logic is Elm, in [elm/](elm): reading its arguments and the `jorn` section of `package.json`, the usage, checking what the site sends, finding files that would collide and planning where each goes, reading which parts of `jorn.js` the site imports, checking `jorn dev`'s proxies, and reading your types and writing their codecs, with [elm-syntax](https://package.elm-lang.org/packages/stil4m/elm-syntax/latest/). [worker.ts](worker.ts) asks it each of those by starting it with the question as its flags, and it answers through a port. A release has it compiled, as `cli/cli.js`. What's left in TypeScript is what needs a computer: reading and writing files, running `elm`, terser and Tailwind, hashing, and `jorn dev`'s server, proxy and file watching.
+The command's logic is Elm, in [elm/](elm): reading its arguments and the `jorn` section of `package.json`, the usage, checking what the site sends, finding files that would collide and planning where each goes, reading which parts of `jorn.js` the site imports, adding hashes to the URLs in a script compiled from TypeScript, checking `jorn dev`'s proxies, and reading your types and writing their codecs, with [elm-syntax](https://package.elm-lang.org/packages/stil4m/elm-syntax/latest/). [worker.ts](worker.ts) asks it each of those by starting it with the question as its flags, and it answers through a port. A release has it compiled, as `cli/cli.js`. What's left in TypeScript is what needs a computer: reading and writing files, running `elm`, terser and Tailwind, taking the types out of TypeScript, hashing, and `jorn dev`'s server, proxy and file watching.
 
 ## Tests
 
-[test/dev.ts](test/dev.ts) runs `jorn dev` on a copy of the example site: what it serves, that it stays inside the site, requests, event streams and websockets through a proxy to a server of its own, and rebuilding and reloading after a change, and after a change that doesn't compile. Then it runs the command with a setting it doesn't know, `--help`, a command it doesn't have and a port it can't use, and with settings in `package.json` and a flag. [elm/tests](elm/tests) checks the Elm side on its own: every argument and setting, and its mistakes, the plan and its collisions, the parts of `jorn.js` a site imports, and the proxies, and codecs for many kinds of type and every mistake they stop at. [test/codecs.ts](test/codecs.ts) runs `jorn codecs` on the app in [test/codecs](test/codecs): the code it writes compiles, is as elm-format writes it, and gives back a model with every kind of type it handles, through its JSON; the TypeScript types fit that JSON; and `--check`, removing what it no longer writes, and its mistakes. [test/build.ts](test/build.ts) builds small sites in a project of their own: every kind of page path and asset, hashes, a site in a folder, the mistakes `jorn build` has to stop at without touching the last build, and stylesheets built with Tailwind, whole, utilities only and minified, with no CLI and with a mistake. CI runs it, and builds [examples/site](../examples/site), which [client/test/site.ts](../client/test/site.ts) opens in jsdom. [test/package.ts](test/package.ts) installs the package a release attaches, from `npm run package`, into a copy of the example site, and builds it with the package's own command.
+[test/dev.ts](test/dev.ts) runs `jorn dev` on a copy of the example site: what it serves, that it stays inside the site, requests, event streams and websockets through a proxy to a server of its own, and rebuilding and reloading after a change, and after a change that doesn't compile. Then it runs the command with a setting it doesn't know, `--help`, a command it doesn't have and a port it can't use, and with settings in `package.json` and a flag. [elm/tests](elm/tests) checks the Elm side on its own: every argument and setting, and its mistakes, the plan and its collisions, the parts of `jorn.js` a site imports, the hashes in a compiled script's URLs, the proxies, and codecs for many kinds of type and every mistake they stop at. [test/codecs.ts](test/codecs.ts) runs `jorn codecs` on the app in [test/codecs](test/codecs): the code it writes compiles, is as elm-format writes it, and gives back a model with every kind of type it handles, through its JSON; the TypeScript types fit that JSON; and `--check`, removing what it no longer writes, and its mistakes. [test/build.ts](test/build.ts) builds small sites in a project of their own: every kind of page path and asset, hashes, a site in a folder, the mistakes `jorn build` has to stop at without touching the last build, TypeScript compiled, hashed and minified, and stylesheets built with Tailwind, whole, utilities only and minified, with no CLI and with a mistake. CI runs it, and builds [examples/site](../examples/site), which [client/test/site.ts](../client/test/site.ts) opens in jsdom. [test/package.ts](test/package.ts) installs the package a release attaches, from `npm run package`, into a copy of the example site, and builds it with the package's own command.

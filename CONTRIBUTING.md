@@ -13,7 +13,7 @@ npm install
 ## Before you open a pull request
 
 ```
-npx elm-format --validate src tests cli/elm/src cli/elm/tests
+npx elm-format --validate src tests examples client/test/elm/src server/test/elm/src cli/elm/src cli/elm/tests
 npx elm-test
 npx elm make --docs=docs.json
 ```
@@ -26,7 +26,7 @@ npx tsc -p client
 npx tsc -p tsconfig.test.json
 ```
 
- Each example has its own Elm tests. If you touch `src/` or an example, run them:
+Each example has its own Elm tests. If you touch `src/` or an example, run them:
 
 ```
 (cd examples/todos && ../../node_modules/.bin/elm-test --compiler ../../node_modules/.bin/elm)
@@ -41,8 +41,9 @@ If you touch `client/jorn.ts`, `src/Jorn.elm` or an example, run the browser's t
 (cd client/test/elm && ../../../node_modules/.bin/elm make src/RuntimeSpec.elm --output=build/runtime.js)
 (cd client/test/elm && ../../../node_modules/.bin/elm make src/MemoSpec.elm --output=build/memo.js)
 (cd client/test/elm && ../../../node_modules/.bin/elm make src/RouterSpec.elm --output=build/router.js)
+(cd client/test/elm && ../../../node_modules/.bin/elm make src/ComponentSpec.elm src/ThemeSpec.elm src/PlainSpec.elm src/PrerenderSpec.elm --output=build/components.js)
 (cd examples/todos && ../../node_modules/.bin/elm make src/Main.elm --output=build/main.js)
-(cd client/test && node run.ts && node runtime.ts && node memo.ts && node routing.ts && node example.ts)
+(cd client/test && node run.ts && node runtime.ts && node memo.ts && node routing.ts && node component.ts && node example.ts)
 ```
 
 If you touch `cli/`, `Jorn.Static` or the site example, build the example site with `jorn build`, then run its test and the command's own:
@@ -106,7 +107,7 @@ A release is a tag on `main` named for its version, like `1.2.0`, with no `v`, s
    git push origin 1.2.0
    ```
 
-5. The tag starts the release workflow. It checks that the tag is `package.json`'s version, builds and tests the JavaScript package, and publishes the GitHub release, with the version's part of the changelog as the notes, and the package, and `jorn.js` with its types, attached. Releases here are immutable, so once one is published it takes no more files: don't publish the release yourself, or it won't have them.
+5. The tag starts the release workflow. It checks that the tag is `package.json`'s version, builds and tests the JavaScript package, and publishes the GitHub release, with the version's part of the changelog as the notes, and the package, `jorn.js` with its types, and `LICENSE`, attached. Releases here are immutable, so once one is published it takes no more files: don't publish the release yourself, or it won't have them.
 6. Once the GitHub release is up, the workflow publishes the Elm package from the tag with `elm publish`, which needs no login. A published version can't be taken back. If that job fails, re-run it: it publishes from the same tag.
 
 ## How the code is laid out
@@ -120,7 +121,7 @@ A release is a tag on `main` named for its version, like `1.2.0`, with no `v`, s
 - `server/jorn.ts` is the server runtime. `server/test/run.ts` runs a session on its own, then pages in jsdom against a real server and real sockets. `server/test/reconnect.ts` breaks those connections on purpose, and `server/test/transports.ts` does it over server-sent events and polling.
 - `bench/` has the benchmarks: `bench/run.ts` renders the same table with Jorn and with elm/html in Chromium, and `bench/server.ts` measures what a session of the server runtime costs, which its limits are set by.
 - `server/http.ts` is the `XMLHttpRequest` that elm/http uses on the server. `server/test/http.ts` uses it the way elm/http does, against a local HTTP server, and `server/test/http-elm.ts` runs elm/http itself in a server component.
-- `client/jorn.ts` is the browser patcher. `client/test/run.ts` checks it in jsdom: unit tests for live form state and events, then thousands of random view sequences generated in Elm, checking the DOM after every patch and routing every event back through `Jorn.Internal.Event`. `client/test/runtime.ts` runs a small app through `Jorn.application` and `start`, checking batching and every kind of effect. `client/test/memo.ts` counts how often the rows of a memoized list are built. `client/test/routing.ts` clicks every kind of link in an app with URL routing and runs every navigation effect, in the page and, with `server`, on a server.
+- `client/jorn.ts` is the browser patcher. `client/test/run.ts` checks it in jsdom: unit tests for live form state and events, then thousands of random view sequences generated in Elm, checking the DOM after every patch and routing every event back through `Jorn.Internal.Event`. `client/test/runtime.ts` runs a small app through `Jorn.application` and `start`, checking batching and every kind of effect. `client/test/memo.ts` counts how often the rows of a memoized list are built. `client/test/routing.ts` clicks every kind of link in an app with URL routing and runs every navigation effect, in the page and, with `server`, on a server. `client/test/component.ts` runs components as custom elements and on a server, and `client/test/browser.ts` runs them in a real browser.
 
 ## Style
 

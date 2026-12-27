@@ -8,7 +8,7 @@ module Jorn.Static exposing
 {-| Build an app as a static site: a folder of HTML pages, scripts and
 other files that any static host serves as they are, like GitHub Pages.
 
-A site is a small Elm program of its own, which `jorn build` runs in Node.
+A site is a small Elm program of its own, which `jorn build` compiles and runs.
 It lists the pages, each a whole HTML document, and the files that go next
 to them:
 
@@ -48,7 +48,8 @@ Tailwind CLI on the way, with the classes the views use. Scripts and stylesheets
 like `"/main.js"`, get a hash of their contents added to their URL, so a
 returning visitor never gets new HTML with an old script. That happens in
 `src` and `href` attributes and in quoted paths in inline scripts and
-styles, on the view before it becomes HTML. Raw HTML is left as it is.
+styles, on the view before it becomes HTML, and in quoted paths in the
+scripts it compiles from TypeScript. Raw HTML is left as it is.
 
 A page's HTML is what someone sees before the app's script has loaded, and
 what search engines and link previews read. Each page's function gets the
@@ -383,6 +384,16 @@ copy =
 site. This is how the app gets to the browser:
 
     Static.compile "src/Main.elm" "/main.js"
+
+A `.ts` or `.mts` file is TypeScript: `jorn build` takes its types out, adds
+hashes to the paths it quotes, as it does in a page's inline scripts, and
+writes the module that's left. So a page can start its app from a script
+of your own, with types:
+
+    Static.compile "src/start.ts" "/start.js"
+
+Only types come out, so it can't have an `enum` or a `namespace`, and
+nothing is bundled: its imports are the browser's.
 
 -}
 compile : String -> String -> Asset

@@ -30,8 +30,8 @@ jobs:
         run: |
           awk -v heading="## $TAG " 'index($0, "## ") == 1 { if (notes) exit; notes = index($0, heading) == 1; next } notes' CHANGELOG.md > notes.md
           test -s notes.md
-      - name: Publish the release with the package, and the page's jorn.js with its types
-        run: gh release create "$TAG" jorn-*.tgz dist/client/jorn.js dist/client/jorn.d.ts --verify-tag --title "$TAG" --notes-file notes.md
+      - name: Publish the release with the package, the page's jorn.js with its types, and the licenses
+        run: gh release create "$TAG" jorn-*.tgz dist/client/jorn.js dist/client/jorn.d.ts LICENSE --verify-tag --title "$TAG" --notes-file notes.md
         env:
           GH_TOKEN: ${{ github.token }}
   elm:
@@ -39,8 +39,16 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    env:
+      TAG: ${{ github.ref_name }}
     steps:
       - uses: actions/checkout@v4
+      # elm publish compares the code with the object GitHub's API names for
+      # the tag. For an annotated tag that is the tag object, not its commit,
+      # and checkout fetches only the commit, so the check fails as "local
+      # changes". Fetching the tag brings the tag object along.
+      - name: Fetch the tag object
+        run: git fetch --depth=1 origin "+refs/tags/$TAG:refs/tags/$TAG"
       - uses: actions/setup-node@v4
         with:
           node-version: 22

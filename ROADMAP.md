@@ -8,12 +8,12 @@ Statuses: **done** is available today. **partial** is available with a stated di
 
 | Feature | Status | Notes |
 |---|---|---|
-| Elements with any tag (`element`) and namespaced elements (`namespaced`) | done | SVG and MathML work today through `namespaced`. |
+| Elements with any tag (`element`) and namespaced elements (`namespaced`) | done | For custom elements, and anything the modules below don't have. |
 | Text nodes | done | |
 | `Element.map` | partial | Eager: walks the subtree, but not into memos, which map what they build when they build it. A fully lazy map needs kernel code, which a pure package can't use. |
-| HTML element helpers | done | All standard elements in `Jorn.Element.Html`. Void elements (`br`, `img`, `input`, ...) take only attributes. |
-| SVG element helpers | done | `Jorn.Element.Svg`, and a function for each SVG attribute in `Jorn.Attribute.Svg`. |
-| MathML element helpers | done | `Jorn.Element.MathMl`, the elements of MathML Core. Attributes go through `Attribute.attribute`. |
+| HTML element helpers | done | `Jorn.Element.Html` has the HTML standard's elements, except the new `selectedcontent`. Void elements (`br`, `img`, `input`, ...) take only attributes. |
+| SVG element helpers | done | `Jorn.Element.Svg`, and functions for SVG's attributes in `Jorn.Attribute.Svg`. |
+| MathML element helpers | done | `Jorn.Element.MathMl`, the elements of MathML Core, except `a` and `maction`. Attributes go through `Attribute.attribute`. |
 | `none`, `fragment` and `advanced` | done | Fragments are spliced into their parent before diffing, so they never appear on the wire. |
 | Keyed children | done | `Jorn.Element.Keyed`. Moves DOM nodes instead of rewriting them, with the fewest moves the order allows. |
 | Memoized subtrees | done | `Element.memo`, with JSON values as dependencies, compared by their encoding. While they're the same, the subtree isn't built or diffed, and events inside it don't build it either. |
@@ -25,12 +25,12 @@ Statuses: **done** is available today. **partial** is available with a stated di
 | Feature | Status | Notes |
 |---|---|---|
 | Any attribute (`attribute`) and any property (`property`) | done | |
-| Nothing a view sets runs JavaScript | done | As in elm/html: `on...` attributes and the `innerHTML` and `outerHTML` properties are left out, and `javascript:` and `data:text/html` URLs become `""`, in Elm, so HTML strings, the diff and the wire agree, and again in the patcher. A `script` a view adds never runs. `Element.unsafeRawHtml` is the one way to put unchecked HTML on the page. |
+| Nothing a view sets runs JavaScript | done | As in elm/html: `on...` attributes and the `innerHTML` and `outerHTML` properties are left out, and `javascript:` and `data:text/html` URLs become `""`, in Elm, so HTML strings, the diff and the wire agree, and again in the patcher. A `script` a view adds never runs. `Element.unsafeRawHtml` is the one way to put unchecked HTML on the page. The exception, as in elm/html, is the document in an `iframe`'s `srcdoc`, whose scripts run. |
 | `class` and `classes` | done | Multiple `class` attributes on one element accumulate, and so do `style` attributes. |
 | `id`, `href`, `type_`, `name`, `placeholder`, `for` | done | |
 | `value`, `checked`, `disabled` | done | Encoded so server-rendered HTML and the live DOM agree. |
 | Global attributes (`style`, `title`, `hidden`, `tabindex`, `lang`, `data-*`, ...) | done | `style` declarations accumulate into one attribute, like `class`. `Attribute.none` for conditionals. |
-| Form, media, link, and table attributes | done | Plus `defaultValue`, `defaultChecked` and `defaultSelected` for controls you don't keep in step with your model. |
+| Form, media, link, and table attributes | done | The common ones. Others, like `sandbox`, `srcdoc`, `async`, `defer`, `kind`, `start` and `coords`, go through `attribute`. Plus `defaultValue`, `defaultChecked` and `defaultSelected` for controls you don't keep in step with your model. |
 | ARIA attributes and `role` | done | One function per ARIA attribute, all taking a `String`, plus `aria` for any other. |
 
 ## Events
@@ -82,7 +82,7 @@ Statuses: **done** is available today. **partial** is available with a stated di
 
 ## After 1.0
 
-The full feature set comes first. These build on it, and start once 1.0 is out.
+These build on the 1.0 feature set.
 
 | Feature | Status | Notes |
 |---|---|---|
