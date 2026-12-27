@@ -102,10 +102,10 @@ elm install elm/json
 
 URL routing with `Jorn.Navigation` also needs `elm/url`.
 
-The JavaScript side comes with each [release](https://github.com/bazylhorsey/jorn/releases). `jorn.js` is the script for the page, with its types in `jorn.d.ts`. `jorn-1.0.2.tgz` is a package with that script as `jorn/client`, the server runtime as `jorn/server`, and the `jorn` command, for Node 22.18 or newer, Deno and Bun:
+The JavaScript side comes with each [release](https://github.com/bazylhorsey/jorn/releases). `jorn.js` is the script for the page, with its types in `jorn.d.ts`. `jorn-1.0.3.tgz` is a package with that script as `jorn/client`, the server runtime as `jorn/server`, and the `jorn` command, for Node 22.18 or newer, Deno and Bun:
 
 ```
-npm install https://github.com/bazylhorsey/jorn/releases/download/1.0.2/jorn-1.0.2.tgz
+npm install https://github.com/bazylhorsey/jorn/releases/download/1.0.3/jorn-1.0.3.tgz
 ```
 
 Bun installs it with `bun add` and the same address. Deno runs it once npm has installed it, since Deno can't install a package from an address.
@@ -185,7 +185,7 @@ Jorn is built to work with that direction, not around it. It needs nothing beyon
 
 ## Jorn and Lustre
 
-[Lustre](https://github.com/lustre-labs/lustre) is a web framework for Gleam, and Jorn wouldn't exist without it. Lustre took Elm's architecture and showed that one component can run in the browser, as a custom element or on a server. Jorn brings that back to Elm. The shape of its API comes from Lustre, and parts of it, including `Dev.Query` and `Dev.Simulate`, are derived from Lustre's code (see [Standing on shoulders](#standing-on-shoulders)).
+[Lustre](https://github.com/lustre-labs/lustre) is a web framework for Gleam, and Jorn wouldn't exist without it. Lustre took Elm's architecture and showed that one component can run in the browser, as a custom element or on a server. Jorn brings that back to Elm. Its API follows Lustre's, and parts of its code are derived from Lustre's (see [Standing on shoulders](#standing-on-shoulders)).
 
 Both have a virtual DOM that's plain data, managed effects, server components, custom elements, hydration, memoized views, and tests that run without a browser. These are the main differences from Lustre 5.8, which runs on both Erlang and JavaScript:
 
@@ -253,7 +253,7 @@ Server components already need no API layer: `update` runs on the server, and on
 Jorn exists because of work it borrows from directly.
 
 - **[Elm](https://elm-lang.org)** and The Elm Architecture, which make everything above possible.
-- **[Lustre](https://github.com/lustre-labs/lustre)** for Gleam is the model for Jorn's API. The module layout (`Element`, `Attribute`, `Event`, `Effect`, `Component`, `ServerComponent`, `Dev.Query`, `Dev.Simulate`), components as custom elements, and server components over WebSocket, server-sent events or polling all follow Lustre's design. Parts of Jorn, including `Dev.Query` and `Dev.Simulate`, are derived from Lustre's code, and its copyright and license notice is in [LICENSE](https://github.com/bazylhorsey/jorn/blob/main/LICENSE).
+- **[Lustre](https://github.com/lustre-labs/lustre)** for Gleam is the model for Jorn's API. The module layout (`Element`, `Attribute`, `Event`, `Effect`, `Component`, `ServerComponent`, `Dev.Query`, `Dev.Simulate`), components as custom elements, and server components over WebSocket, server-sent events or polling all follow Lustre's design. The modules that make up that API, and the custom elements in `jorn.js`, are derived from Lustre. The list is in [LICENSE](https://github.com/bazylhorsey/jorn/blob/main/LICENSE), with Lustre's copyright and license notice.
 - **[Lamdera](https://lamdera.com)** proved typed, schema-free client/server communication and type-checked migrations ("Evergreen") in Elm.
 - **[elm-pages](https://elm-pages.com)** proved full-stack Elm with server rendering and hydration, without forking the language's guarantees.
 
@@ -263,4 +263,6 @@ Issues and pull requests are welcome. See [CONTRIBUTING.md](https://github.com/b
 
 ## License
 
-[BSD-3-Clause](https://github.com/bazylhorsey/jorn/blob/main/LICENSE). Parts of Jorn are derived from [Lustre](https://github.com/lustre-labs/lustre), copyright 2022 Hayleigh Thompson, under the MIT License. The same file has its full notice.
+[BSD-3-Clause](https://github.com/bazylhorsey/jorn/blob/main/LICENSE). Parts of Jorn are derived from [Lustre](https://github.com/lustre-labs/lustre), copyright 2022 Hayleigh Thompson, under the MIT License. The same file lists them and has Lustre's full notice.
+
+`jorn.js` carries both licenses in a comment at its top, which `jorn build --minify` keeps, and `jorn build` puts a short notice on each compiled app. If you build with `elm make` or another minifier instead, keep the notices with what you publish: `elm make` leaves comments out of what it compiles.

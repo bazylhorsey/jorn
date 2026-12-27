@@ -30,9 +30,21 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 --------------------------------------------------------------------------------
 
-Parts of Jorn are derived from Lustre (https://github.com/lustre-labs/lustre),
-including Jorn.Dev.Query and Jorn.Dev.Simulate. Lustre is distributed under the
-MIT License:
+Jorn's API follows Lustre's (https://github.com/lustre-labs/lustre), and parts
+of Jorn are derived from Lustre:
+
+  - Jorn.Element, with Jorn.Element.Html, Jorn.Element.Keyed, Jorn.Element.Svg
+    and Jorn.Element.MathMl
+  - Jorn.Attribute, with Jorn.Attribute.Svg
+  - Jorn.Event
+  - Jorn.Effect
+  - Jorn.Component, with Jorn.Internal.Component
+  - Jorn.ServerComponent
+  - Jorn.Dev.Query and Jorn.Dev.Simulate
+  - the custom elements for components and server components in jorn.js
+    (client/jorn.ts), including how they adopt a page's stylesheets
+
+The list may not be complete. Lustre is distributed under the MIT License:
 
 Copyright 2022 Hayleigh Thompson
 
