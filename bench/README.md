@@ -77,6 +77,38 @@ so selecting, swapping or removing one of 1,000 rows takes between a half and
 three quarters of the time it takes without. Creating rows takes a little
 longer, since each memo encodes its dependencies to compare them next time.
 
+## Where the time goes
+
+`profile.ts` runs the same cases with Chromium's CPU profiler on, and splits
+each case's main thread time by the code it was spent in: the view, Jorn's
+diff, building Jorn's nodes, encoding patches, the patcher in `jorn.js`, and
+elm/virtual-dom's diff, rendering and patching.
+
+```sh
+node bench/profile.ts                 # 5 runs of every case
+node bench/profile.ts 3 select swap   # 3 runs of the cases with these in their names
+```
+
+Set `CHROMIUM` to a browser's executable to use it instead of Playwright's,
+with this and with `run.ts`. The profiler adds a cost of its own, so its
+totals run higher than `run.ts`'s.
+
+Median of 5 runs, in milliseconds, of script time only:
+
+| Case | Where Jorn's time goes | Jorn's script | elm/html's script |
+|---|---|--:|--:|
+| create 1,000 rows | building nodes 17, encoding 10, `jorn.js` 20, garbage collection 18 | 86 | 32 |
+| select a row | diff 13, building nodes 4, garbage collection 5 | 27 | 16 |
+| swap rows | diff 29, building nodes 6, garbage collection 7 | 49 | 17 |
+| reverse 1,000 rows | diff 45, `jorn.js` 15, building nodes 7, garbage collection 8 | 81 | 22 |
+
+Passing the patches through the port costs next to nothing: a port takes a
+`Value` as it is, without turning it into a string. What costs is doing the
+work twice in two forms. On creation, Jorn builds its nodes, encodes them and
+then builds the DOM from the encoding, where elm/html builds the DOM from its
+nodes. On a change, Jorn's diff in Elm takes three to nine times as long as
+elm/virtual-dom's in JavaScript.
+
 ## The server
 
 ```sh
