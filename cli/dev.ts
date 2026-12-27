@@ -40,14 +40,16 @@ export type DevOptions = {
   host?: string;
   port?: number;
   proxy?: Record<string, string>;
+  /** Types to write codecs for before each build, as for `build`. */
+  codecs?: string[];
   log?: Log;
 };
 
 /**
  * Build the site, serve it on `host` and `port`, and rebuild and reload on
  * every change to the project's files and its elm.json's source folders.
- * `site`, `out`, `elm`, `cwd` and `log` are as for `build`. Port 0 picks a
- * free one.
+ * `site`, `out`, `elm`, `codecs`, `cwd` and `log` are as for `build`, so
+ * the codecs are written again before each build. Port 0 picks a free one.
  *
  * `proxy` sends requests under each of its paths to the address it gives,
  * with the path swapped for the address's: `{ "/api": "http://localhost:3000/api" }`
@@ -71,6 +73,7 @@ export async function dev({
   host = "localhost",
   port = 1234,
   proxy = {},
+  codecs,
   log = console,
 }: DevOptions = {}): Promise<{ url: string; close: () => Promise<void> }> {
   cwd = resolve(cwd);
@@ -80,7 +83,7 @@ export async function dev({
   const setup = await ask<{ proxies: { from: string; to: string }[]; types: Record<string, string> }>({ ask: "dev", proxy });
   const proxies = setup.proxies.map(({ from, to }) => ({ from, to: new URL(to) }));
   const { types } = setup;
-  const options = { site, out, elm, cwd, log };
+  const options = { site, out, elm, codecs, cwd, log };
   await build(options);
 
   const listeners = new Set<ServerResponse>();

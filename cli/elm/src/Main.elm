@@ -6,6 +6,7 @@ answer comes back through `answer`. What's left in TypeScript is what needs
 a computer: files, processes, hashing and the network.
 -}
 
+import Cli.Codecs as Codecs
 import Cli.Command as Command
 import Cli.Dev as Dev
 import Cli.Plan as Plan
@@ -96,6 +97,20 @@ asked name =
                 (Decode.field "base" Decode.string)
                 (Decode.field "hashes" (Decode.keyValuePairs Decode.string))
                 (Decode.field "text" Decode.string)
+
+        "codecs" ->
+            Decode.map3 (\roots files missing -> Codecs.generate roots files missing |> Result.map Codecs.encodeAnswer)
+                (Decode.field "roots" (Decode.list Decode.string))
+                (Decode.field "files"
+                    (Decode.list
+                        (Decode.map3 Codecs.Source
+                            (Decode.field "name" Decode.string)
+                            (Decode.field "text" Decode.string)
+                            (Decode.field "package" Decode.bool)
+                        )
+                    )
+                )
+                (Decode.field "missing" (Decode.list Decode.string))
 
         "dev" ->
             Decode.map (Dev.proxies >> Result.map Dev.encode)

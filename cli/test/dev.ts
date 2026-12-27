@@ -11,7 +11,7 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
-import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { cp, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer, request, type IncomingHttpHeaders } from "node:http";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
@@ -38,8 +38,9 @@ await cp(join(jorn, "examples/site"), project, {
   filter: (path) => !/[/\\](build|elm-stuff|\.build\.partial)$/.test(path),
 });
 const elmJson = JSON.parse(await readFile(join(project, "elm.json"), "utf8"));
-elmJson["source-directories"] = ["src", join(jorn, "src")];
+elmJson["source-directories"] = ["src", "generated", join(jorn, "src")];
 await writeFile(join(project, "elm.json"), JSON.stringify(elmJson, null, 4));
+await mkdir(join(project, "generated"));
 
 // A server for the proxy to send to, like an app's API: it says what it got,
 // keeps /api/events open, like server-sent events, and echoes what comes over
@@ -82,9 +83,11 @@ const server = await dev({
   port: 0,
   host: "127.0.0.1",
   proxy: { "/api": `${backendUrl}/api`, "/down/": "http://127.0.0.1:1/gone" },
+  codecs: ["Route.Route"],
   log: { info() {}, warn: (line) => warnings.push(line) },
 });
 const base = new URL(server.url);
+check(existsSync(join(project, "generated", "Codecs", "Route.elm")), "writes the codecs before it builds");
 
 // A raw request, so paths like /..%2f reach the server as they are.
 function get(path: string, method = "GET", body?: string, headers: Record<string, string> = {}): Promise<{ status: number; headers: IncomingHttpHeaders; body: string }> {
