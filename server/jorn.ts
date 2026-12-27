@@ -1,4 +1,4 @@
-// Jorn server runtime, for Node.
+// Jorn server runtime, for Node, Deno and Bun.
 //
 // Runs a compiled Jorn program (Jorn.simple, Jorn.application or
 // Jorn.component) on the server, one instance per connected page, and streams

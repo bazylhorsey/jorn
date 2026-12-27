@@ -364,9 +364,9 @@ message now and every time it changes:
 
     Effect.subscribe "theme" (Decode.map ThemeChanged Decode.string)
 
-Only an element above that already provides the key answers, so subscribe
-once it's there, as a component usually is by the time it starts. A
-component that's moved to another place in the page asks again there.
+The nearest element above that provides the key answers. If none does yet, the
+first to start providing it answers then. A component that's moved to another
+place in the page asks again there.
 Subscribing to a key again replaces the decoder.
 
 In server mode the page asks, and sends what it gets to the server as JSON.

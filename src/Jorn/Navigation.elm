@@ -254,7 +254,8 @@ reload =
     navigate "reload" (Encode.bool False)
 
 
-{-| Reload the page without using the browser's cache.
+{-| Reload the page without using the browser's cache, in Firefox. Other
+browsers have no way to ask for that, so there it's the same as `reload`.
 -}
 reloadAndSkipCache : Effect msg
 reloadAndSkipCache =
