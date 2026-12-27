@@ -1,5 +1,11 @@
 # Changelog
 
+## Unreleased
+
+- Every element and attribute in the HTML standard, SVG 2 and MathML Core has a function, apart from the `xlink:` and `xml:` attributes that SVG 2 deprecates. New in `Jorn.Attribute`: `allow`, `allowfullscreen`, `sandbox`, `srcdoc` and `objectData` for frames and objects, `async`, `defer` and `nomodule` for scripts in a page's HTML, `kind`, `srclang` and `default` for tracks, `start` and `reversed` for lists, `low`, `high` and `optimum` for meters, `shape` and `coords` for image maps, `imagesrcset`, `imagesizes` and `color` for links, `label`, `switch`, `wrap`, `itemref`, `headingoffset`, `headingreset`, `customelementregistry`, `shadowrootslotassignment` and `shadowrootcustomelementregistry`. `Jorn.Attribute.Svg` gets `maskType`, `timelinebegin` and `playbackorder`, and `Jorn.Element.MathMl` gets `a` and `maction`.
+- `Jorn.Attribute.MathMl` is new, with MathML's own attributes, like `display`, `stretchy` and `linethickness`.
+- `Html.selectedcontent` shows the selected `option` in the button of a `select` you style yourself. The browser fills it in, and the page now leaves what it put there alone when it takes over HTML or renders the whole view again.
+
 ## 1.0.3 (2026-12-27)
 
 License notices for the code derived from Lustre, which 1.0.2 and earlier left out. The Elm package's API is the same as 1.0.2's.

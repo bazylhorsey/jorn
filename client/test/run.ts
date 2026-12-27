@@ -647,6 +647,16 @@ unit("what the user typed or clicked before the app started stays", () => {
   check(a3 === a2 && a3.value === "notes", "the textarea keeps its typing", { value: a3.value });
 });
 
+unit("what the browser put in a selectedcontent stays", () => {
+  const { container, jorn } = hydrated('<div><selectedcontent class="old"><b>Tea</b></selectedcontent><p><b>x</b></p></div>');
+  const [chosen] = container.firstChild.children;
+  jorn.mount(el("div", {}, [el("selectedcontent"), el("p")]));
+  check(container.innerHTML === "<div><selectedcontent><b>Tea</b></selectedcontent><p></p></div>", "only the attribute goes", { got: container.innerHTML });
+  check(container.firstChild.firstChild === chosen, "adopted");
+  jorn.mount(el("div", {}, [el("selectedcontent"), el("p")]));
+  check(container.firstChild.firstChild.innerHTML === "<b>Tea</b>", "and after another mount");
+});
+
 unit("a view that disagrees with the HTML wins", () => {
   const { container, jorn } = hydrated('<form><input value="a"><input type="checkbox" checked=""></form>');
   const [field, box] = container.firstChild.children;

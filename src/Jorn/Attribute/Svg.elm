@@ -19,7 +19,7 @@ module Jorn.Attribute.Svg exposing
     , markerStart, markerMid, markerEnd, markerHeight, markerWidth
     , markerUnits, orient, refX, refY
     , clip, clipPath, clipRule, clipPathUnits, mask, maskContentUnits
-    , maskUnits
+    , maskUnits, maskType
     , filter, filterUnits, primitiveUnits, in_, in2, result, mode, operator
     , k1, k2, k3, k4, tableValues, amplitude, exponent, intercept, slope
     , baseFrequency, numOctaves, seed, stitchTiles, stdDeviation, edgeMode
@@ -31,7 +31,7 @@ module Jorn.Attribute.Svg exposing
     , pointsAtY, pointsAtZ, z
     , attributeName, attributeType, begin, dur, end, repeatCount, repeatDur
     , restart, from, to, by, values, keyTimes, keySplines, keyPoints, calcMode
-    , additive, accumulate, origin, path
+    , additive, accumulate, origin, path, timelinebegin, playbackorder
     , requiredExtensions, requiredFeatures, systemLanguage
     , version
     )
@@ -47,7 +47,8 @@ its value as a string, written the way SVG writes it, as in elm/svg:
 
 The attributes every element has, like `class`, `id`, `style`, `width`,
 `height` and `href`, are in `Jorn.Attribute`, and `Jorn.Attribute.attribute`
-sets any attribute that isn't here.
+sets any attribute that isn't here. Everything else in SVG 2 is, apart from the
+`xlink:` and `xml:` attributes it deprecates.
 
 
 # Shapes and lines
@@ -113,7 +114,7 @@ For `text`, `tspan` and `textPath`.
 # Clipping and masking
 
 @docs clip, clipPath, clipRule, clipPathUnits, mask, maskContentUnits
-@docs maskUnits
+@docs maskUnits, maskType
 
 
 # Filters
@@ -144,7 +145,7 @@ For `animate`, `animateMotion`, `animateTransform` and `set`.
 
 @docs attributeName, attributeType, begin, dur, end, repeatCount, repeatDur
 @docs restart, from, to, by, values, keyTimes, keySplines, keyPoints, calcMode
-@docs additive, accumulate, origin, path
+@docs additive, accumulate, origin, path, timelinebegin, playbackorder
 
 
 # Conditions
@@ -923,6 +924,14 @@ maskUnits =
     Vdom.Attr "maskUnits"
 
 
+{-| Which part of a `mask` element hides what's under it: how bright it is,
+`"luminance"`, or how opaque, `"alpha"`.
+-}
+maskType : String -> Attribute msg
+maskType =
+    Vdom.Attr "mask-type"
+
+
 {-| The `filter` element this one is drawn through, as `"url(#id)"`.
 -}
 filter : String -> Attribute msg
@@ -1443,6 +1452,22 @@ follows, written like `d`.
 path : String -> Attribute msg
 path =
     Vdom.Attr "path"
+
+
+{-| When an `svg`'s animations start counting time: `"loadend"` or
+`"loadbegin"`. It's in SVG 2, but browsers don't use it yet.
+-}
+timelinebegin : String -> Attribute msg
+timelinebegin =
+    Vdom.Attr "timelinebegin"
+
+
+{-| `"forwardonly"` for an `svg` whose animations shouldn't be wound back, or
+`"all"`. It's in SVG 2, but browsers don't use it yet.
+-}
+playbackorder : String -> Attribute msg
+playbackorder =
+    Vdom.Attr "playbackorder"
 
 
 {-| The extensions the browser must support for the element to show, as URLs
