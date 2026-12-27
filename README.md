@@ -200,7 +200,7 @@ Both have a virtual DOM that's plain data, managed effects, server components, c
 
 Jorn is the better choice when:
 
-- **You already write Elm.** Your models, `update` functions, decoders and commands work as they are, and so do packages that don't render views. Only the views change, from elm/html to Jorn's elements, which look much the same.
+- **You already write Elm.** Your models and decoders carry over as they are, and so do most packages that don't render views. Commands go through `Effect.fromCmd`, and views move from elm/html to Jorn's elements, which look much the same.
 - **Your backend is JavaScript or TypeScript.** `attach` adds Jorn to the HTTP server you already have on Node, Deno or Bun, and `Effect.call` lets `update` use your existing functions and npm packages. CI tests the server on all three.
 - **You want live server apps without writing the connection code.** Reconnecting, resuming a session, checking a page's origin and falling back from websockets are built in and tested.
 - **You're building a content site with interactive parts.** Routing, static builds, hydration and the dev server come from one project and are made to work together.
