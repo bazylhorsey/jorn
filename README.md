@@ -187,31 +187,30 @@ Jorn is built to work with that direction, not around it. It needs nothing beyon
 
 [Lustre](https://github.com/lustre-labs/lustre) is a web framework for Gleam, and Jorn wouldn't exist without it. Lustre took Elm's architecture and showed that one component can run in the browser, as a custom element or on a server. Jorn brings that back to Elm. The shape of its API comes from Lustre, and parts of it, including `Dev.Query` and `Dev.Simulate`, are derived from Lustre's code (see [Standing on shoulders](#standing-on-shoulders)).
 
-Both have a virtual DOM that's plain data, managed effects, server components, custom elements, hydration, memoized views, and tests that run without a browser. This is where Jorn goes further, compared with Lustre 5.8:
+Both have a virtual DOM that's plain data, managed effects, server components, custom elements, hydration, memoized views, and tests that run without a browser. These are the main differences from Lustre 5.8, which runs on both Erlang and JavaScript:
 
 | | Jorn | Lustre |
 |---|---|---|
 | **Putting an app on a server** | `attach(server, { path, program })` handles the connections and sessions. | You connect its runtime to the web server you choose. That's more code, and more control. |
 | **When a connection drops** | The page gets its session back, with the state it had and the updates it missed, if it returns within 30 seconds. You can change how long. | The page reconnects by itself. Keeping its state until then is up to your server code. |
 | **Where websockets are blocked** | Server-sent events and polling carry clicks and typing back to the server too, so the whole app works. | Server-sent events and polling only bring updates to the page. |
-| **Static sites** | `jorn build` writes the pages and the app that takes them over in the browser, and `jorn dev` reloads them as you work. | [`lustre_ssg`](https://github.com/lustre-labs/ssg), a separate package, writes the HTML. It has no dev server, and pairing its pages with an app that hydrates them is up to you. |
+| **Static sites** | `jorn build` writes the pages and the app that takes them over in the browser, and `jorn dev` reloads them as you work. | [`lustre_ssg`](https://github.com/lustre-labs/ssg), a separate package, writes the HTML, and Lustre's dev tools bundle apps and reload them as you work. Pairing the pages with an app that hydrates them is up to you. |
 | **Links from users** | `javascript:` URLs are blanked in links and other attributes that load a URL. | URLs are used as given, so check the ones your users supply. |
-| **Language** | Elm's community packages can't contain JavaScript, so a dependency can't bring in side effects the compiler doesn't see. | Gleam code can call JavaScript and Erlang directly, which reaches more libraries and relies on you to check them. |
+| **Language** | Elm's community packages can't contain JavaScript, and your own code reaches it through ports. | Gleam code can call JavaScript or Erlang directly, whichever it's compiled to. That reaches more libraries, and relies on you to give them the right types. |
 
 Jorn is the better choice when:
 
 - **You already write Elm.** Your models and decoders carry over as they are, and so do most packages that don't render views. Commands go through `Effect.fromCmd`, and views move from elm/html to Jorn's elements, which look much the same.
-- **Your backend is JavaScript or TypeScript.** `attach` adds Jorn to the HTTP server you already have on Node, Deno or Bun, and `Effect.call` lets `update` use your existing functions and npm packages. CI tests the server on all three.
-- **You want live server apps without writing the connection code.** Reconnecting, resuming a session, checking a page's origin, and server-sent events or polling where websockets can't go are built in and tested.
-- **You're building a content site with interactive parts.** Routing, static builds, hydration and the dev server come from one project and are made to work together.
-- **You want the strictest language you can get.** Elm has no `panic`, no `let assert` and no calls into JavaScript from inside a function, so far fewer things can go wrong at runtime.
+- **You want live server apps without writing the connection code.** `attach` adds them to the HTTP server you already have on Node, Deno or Bun. Resuming a session after a dropped connection, checking a page's origin, and carrying clicks and typing where websockets are blocked are built in.
+- **You're building a content site with interactive parts.** `jorn build` writes each page's HTML together with the app that takes it over in the browser, and `jorn dev` reloads them as you work.
+- **You want the compiler to keep `panic` out of production.** Elm's version is `Debug.todo`, and `elm make --optimize`, which `jorn build` uses, won't compile your code while it's in there. Gleam allows `panic` and `let assert` in production, which is handy when you're sure a case can't happen.
 
 Lustre is the better choice when:
 
 - **You want the BEAM.** Its server components can run as Erlang processes, with supervision and preemptive scheduling. Jorn's sessions share one JavaScript thread, so a slow `update` holds up the others.
-- **You want one language for everything.** With Gleam on both sides, a server component can query your database directly and share types with the rest of your backend. In Jorn, that work is JavaScript or TypeScript functions, called with `Effect.call`.
+- **You want one language for everything.** With Gleam on both sides, on Erlang or JavaScript, a server component can query your database directly and share types with the rest of your backend. In Jorn, that work is JavaScript or TypeScript functions, called with `Effect.call`.
 - **Several people share one live component.** One Lustre runtime can serve many pages at once. Jorn runs a session for each page and passes messages between them.
-- **You want something more established.** Lustre has been around for longer, with more packages and people behind it.
+- **You want something more established.** Lustre has been around since 2022, with a community and packages built around it.
 
 The two haven't been benchmarked against each other, so this makes no claim about speed.
 
