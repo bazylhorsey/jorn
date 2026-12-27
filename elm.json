@@ -3,7 +3,7 @@
     "name": "bazylhorsey/jorn",
     "summary": "Pure Elm virtual DOM with a diff and patch protocol for server components",
     "license": "BSD-3-Clause",
-    "version": "1.0.3",
+    "version": "1.1.0",
     "exposed-modules": [
         "Jorn",
         "Jorn.Attribute",

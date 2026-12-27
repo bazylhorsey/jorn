@@ -99,10 +99,10 @@ elm install elm/json
 
 URL routing with `Jorn.Navigation` also needs `elm/url`.
 
-The JavaScript side comes with each [release](https://github.com/bazylhorsey/jorn/releases). `jorn.js` is the script for the page, with its types in `jorn.d.ts`. `jorn-1.0.3.tgz` is a package with that script as `jorn/client`, the server runtime as `jorn/server`, and the `jorn` command, for Node 22.18 or newer, Deno and Bun:
+The JavaScript side comes with each [release](https://github.com/bazylhorsey/jorn/releases). `jorn.js` is the script for the page, with its types in `jorn.d.ts`. `jorn-1.1.0.tgz` is a package with that script as `jorn/client`, the server runtime as `jorn/server`, and the `jorn` command, for Node 22.18 or newer, Deno and Bun:
 
 ```
-npm install https://github.com/bazylhorsey/jorn/releases/download/1.0.3/jorn-1.0.3.tgz
+npm install https://github.com/bazylhorsey/jorn/releases/download/1.1.0/jorn-1.1.0.tgz
 ```
 
 Bun installs it with `bun add` and the same address. Deno runs it once npm has installed it, since Deno can't install a package from an address.
