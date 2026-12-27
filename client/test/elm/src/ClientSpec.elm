@@ -366,10 +366,10 @@ attribute =
                         if advanced then
                             -- No page asks it here, as in server mode, so only
                             -- its options apply, whatever it answers.
-                            Events.advanced name (Decode.succeed { message = (), preventDefault = True, stopPropagation = True })
+                            Events.advanced name (Events.succeed { message = (), preventDefault = True, stopPropagation = True })
 
                         else
-                            Events.on name (Decode.succeed ())
+                            Events.on name (Events.succeed ())
                 in
                 if prevent then
                     Events.preventDefault handler

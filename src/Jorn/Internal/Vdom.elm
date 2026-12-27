@@ -14,6 +14,7 @@ module Jorn.Internal.Vdom exposing
     , facts
     , flatten
     , handler
+    , ignored
     , isScriptUrl
     , keys
     , map
@@ -118,6 +119,15 @@ type alias Handler msg =
 handler : msg -> Handler msg
 handler message =
     { message = message, preventDefault = False, stopPropagation = False }
+
+
+{-| How a handler's decoder fails for an event that it leaves alone on purpose
+(`Event.filterMap`), so what routes the event can tell that from one the decoder
+couldn't read, and say nothing.
+-}
+ignored : String
+ignored =
+    "this handler ignores the event"
 
 
 {-| Event options are static on purpose. A server component has to tell the

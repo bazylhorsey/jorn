@@ -232,7 +232,7 @@ view model =
             [ Html.input
                 [ Attr.id "keys"
                 , Event.advanced "keydown"
-                    (Decode.map
+                    (Event.map
                         (\key ->
                             { message = Pressed key
                             , preventDefault = key == "Enter"
@@ -255,6 +255,21 @@ view model =
         , Html.input [ Attr.id "refused", Attr.type_ "checkbox", Attr.checked False, Event.onCheck Tick ]
         , Html.input [ Attr.id "small", Attr.type_ "radio", Attr.name "size", Attr.checked (model.size == "small"), Event.onClick (Size "small") ]
         , Html.input [ Attr.id "large", Attr.type_ "radio", Attr.name "size", Attr.checked (model.size == "large"), Event.onClick (Size "large") ]
-        , Html.form [ Event.custom "input" (Event.include [ "target.value" ]) (Decode.map Short (Decode.at [ "target", "value" ] Decode.string)) ]
+        , Html.form [ Event.on "input" (Event.map Short Event.targetValue) ]
             [ Html.input [ Attr.id "short", Attr.value model.short ] ]
+        , Html.input
+            [ Attr.id "enter"
+            , Event.on "keydown"
+                (Event.filterMap
+                    (\key ->
+                        if key == "Enter" then
+                            Just (Pressed "only Enter")
+
+                        else
+                            Nothing
+                    )
+                    Event.key
+                )
+            , Event.on "keyup" (Event.map Pressed (Event.field "target" (Decode.field "id" Decode.string)))
+            ]
         ]

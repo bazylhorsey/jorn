@@ -37,13 +37,13 @@ Statuses: **done** is available today. **partial** is available with a stated di
 
 | Feature | Status | Notes |
 |---|---|---|
-| `on` and `custom` | done | Options are static, so the client can decide `preventDefault` instantly without a round trip. An option only takes a handler, so one put around anything else doesn't compile. |
+| `on` and `custom` | done | Each takes an `Event.Decoder`. Options are static, so the client can decide `preventDefault` instantly without a round trip. An option only takes a handler, so one put around anything else doesn't compile. |
 | `onClick`, `onInput`, `onCheck`, `onSubmit` | done | |
 | Submitting a form with its fields | done | `Event.onSubmitFields`, and `Event.formFields` for other handlers. The page collects the fields, so it works the same in server mode. File inputs are left out. |
 | `preventDefault` and `stopPropagation` | done | Static, through `custom`, or decided per event with `advanced` in client mode. In server mode the answer would arrive too late, so only the static options apply. |
-| Mouse, keyboard, focus, blur, and change helpers | done | Keyboard helpers include `key`, so server components get it. |
+| Mouse, keyboard, focus, blur, and change helpers | done | Keyboard helpers read `key`. |
 | Debounce and throttle | done | `Event.debounce` and `Event.throttle`. They run in the page, so dropped events never reach a server. |
-| Only the fields a handler includes, in the page too | done | On a server, handlers get only the fields in their `Event.include`. `start`'s `strict: true` and `Simulate.strict` do the same in the page and in tests, so a decoder that reads a field it doesn't include fails before the app reaches a server. |
+| Handlers that know which fields they read | done | A handler's `Event.Decoder` has the names of its fields, so the page sends a server those and no others, with nothing to list by hand. `start`'s `strict: true` gives handlers JSON in the page too, to catch one that looks inside a part of the page, like `target`. |
 | Emitting custom events from a component | done | `Effect.event`, from the component's element, or from the `<jorn-server-component>` showing it. They bubble out of the shadow root. |
 
 ## Wire protocol and routing

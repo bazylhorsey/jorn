@@ -1442,11 +1442,12 @@ export function connect(
  * Any other ports it declares are the page's, in `ports`, as they would be
  * from `Elm.Main.init`.
  *
- * Handlers get the whole event object, so a decoder can read any field. On a
- * server they get only the fields their `Event.include` names, as JSON. Pass
- * `strict: true` to give them only those here too, for an app that also runs
- * on a server: a decoder that reads a field it doesn't include then fails in
- * the page, where you're working, and not later on the server.
+ * Handlers read their fields off the event itself, and on a server they get
+ * those fields as JSON. That's the same for text and numbers, but nothing is
+ * left of a field that's part of the page, like `target`. Pass `strict: true`
+ * to give handlers JSON here too, for an app that also runs on a server: one
+ * that looks inside such a field then fails in the page, where you're working,
+ * and not later on the server.
  */
 export function start(
   program: Program,

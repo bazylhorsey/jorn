@@ -135,13 +135,13 @@ jorn.patch(patches); // after every update, with the output of Jorn.Patch.encode
 ## Two modes
 
 - **Server mode** (the default). Events are reduced to plain JSON holding only the fields each handler asked for with `include`, so they can go over a socket. `stream` uses this mode.
-- **Client mode**, `connect(container, { send, raw: true })`. Your Elm program runs in the same page, so `event` is the live event object and decoders can read anything on it. `start` uses this mode, unless you pass it `strict: true`. Then it uses server mode's events, so a decoder that reads a field it doesn't include fails in the page as it would on a server. Turn it on for an app that also runs on a server.
+- **Client mode**, `connect(container, { send, raw: true })`. Your Elm program runs in the same page, so `event` is the live event object. `start` uses this mode, unless you pass it `strict: true`. Then it uses server mode's events, so a handler that looks inside a field that's part of the page, like `target`, fails in the page as it would on a server. Turn it on for an app that also runs on a server.
 
 ## API
 
 | | |
 |---|---|
-| `start(program, container, { flags, effects, ports, strict })` | Run a compiled Jorn program in `container`. Returns `{ ports, shutdown() }`, where `ports` are the program's own ports. With `strict: true`, handlers get only the event fields they include, as on a server. |
+| `start(program, container, { flags, effects, ports, strict })` | Run a compiled Jorn program in `container`. Returns `{ ports, shutdown() }`, where `ports` are the program's own ports. With `strict: true`, handlers get the event fields they read as JSON, as on a server. |
 | `stream(container, url, { flags, csrfToken, effects, heartbeat, transport })` | Show a program running on a server in `container`, over a websocket, or with `transport: "sse"` or `"polling"` where websockets can't go. Sends the page's address when it connects. Returns `{ close() }`. |
 | `register(program, name, { effects, ports, strict })` | Define a custom element called `name` for a program made with `Jorn.component`. The options are `start`'s, for every element with that name. Returns a promise that resolves once the element is defined. |
 | `defineServerComponent({ effects })` | Define `<jorn-server-component>`. Only the first call counts. |

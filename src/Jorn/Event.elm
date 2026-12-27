@@ -5,20 +5,18 @@ module Jorn.Event exposing
     , onMouseDown, onMouseUp, onMouseEnter, onMouseLeave, onMouseOver, onMouseOut
     , onKeydown, onKeyup, onKeypress
     , onChange, onFocus, onBlur
-    , preventDefault, stopPropagation, include
+    , preventDefault, stopPropagation
     , debounce, throttle
+    , Decoder, field, succeed, map, map2, map3, map4, map5, andMap, filterMap, oneOf
     , targetValue, targetChecked, key, formFields
     )
 
 {-| Event handlers.
 
 Options are static: the client must decide whether to call `preventDefault`
-the moment the event fires, without waiting on a server. `include` lists the
-event fields a server component needs serialized and sent back, as dotted
-paths like `"target.value"`. In client mode the whole event is available and
-`include` is ignored, unless the page asks for strict events (see `include`).
-To decide `preventDefault` and `stopPropagation` for each event instead, in
-client mode, see `advanced`.
+the moment the event fires, without waiting on a server. To decide
+`preventDefault` and `stopPropagation` for each event instead, in client mode,
+see `advanced`.
 
 An option wraps the handler it applies to:
 
@@ -54,7 +52,7 @@ doesn't compile.
 # Keyboard
 
 Keyboard handlers get the event's `key`, like `"Enter"`, `"a"` or
-`"ArrowUp"`, and include it, so a server component receives it too.
+`"ArrowUp"`.
 
 @docs onKeydown, onKeyup, onKeypress
 
@@ -66,7 +64,7 @@ Keyboard handlers get the event's `key`, like `"Enter"`, `"a"` or
 
 # Options
 
-@docs preventDefault, stopPropagation, include
+@docs preventDefault, stopPropagation
 
 
 # Rate limits
@@ -86,13 +84,22 @@ back: the last event is sent once the user pauses, and at least once per
 
 # Decoders
 
+A handler of your own reads the event with a `Decoder`, which knows the names of
+the fields it reads. A program on a server gets those fields and no others, so
+the same handler works in the page and on a server.
+
+@docs Decoder, field, succeed, map, map2, map3, map4, map5, andMap, filterMap, oneOf
+
+
+# Common fields
+
 @docs targetValue, targetChecked, key, formFields
 
 -}
 
 import Jorn.Attribute exposing (Attr)
 import Jorn.Internal.Vdom as Vdom
-import Json.Decode as Decode exposing (Decoder)
+import Json.Decode as Decode
 
 
 {-| How the client should treat an event before handing it to Elm: options
@@ -116,17 +123,16 @@ type, so options can wrap what it makes too:
 
     onEnter : msg -> Attr listener msg
     onEnter msg =
-        Event.custom "keydown"
-            (Event.include [ "key" ])
-            (Decode.field "key" Decode.string
-                |> Decode.andThen
-                    (\key ->
-                        if key == "Enter" then
-                            Decode.succeed msg
+        Event.on "keydown"
+            (Event.filterMap
+                (\key ->
+                    if key == "Enter" then
+                        Just msg
 
-                        else
-                            Decode.fail "not Enter"
-                    )
+                    else
+                        Nothing
+                )
+                Event.key
             )
 
 If its type says `Attribute msg` instead, what it makes still goes in an
@@ -147,35 +153,44 @@ type alias Listener msg =
     Attr Never msg
 
 
-{-| Handle any event, with a decoder for the event object:
+{-| Handle any event, with a decoder for the fields you want of it:
 
-    Event.on "dragstart" (Decode.succeed DragStarted)
+    Event.on "dragstart" (Event.succeed DragStarted)
 
-A server component gets only the event fields its handler names with
-`include`, so a handler whose decoder reads the event says which fields:
-
-    Event.include [ "clientX", "clientY" ]
-        (Event.on "pointermove"
-            (Decode.map2 Moved
-                (Decode.field "clientX" Decode.float)
-                (Decode.field "clientY" Decode.float)
-            )
+    Event.on "pointermove"
+        (Event.map2 Moved
+            (Event.field "clientX" Decode.float)
+            (Event.field "clientY" Decode.float)
         )
+
+When the decoder can't read an event, no message is sent, and the console, or a
+server's log, says why. To leave some events alone on purpose, use `filterMap`.
 
 -}
 on : String -> Decoder msg -> Attr listener msg
-on name decoder =
-    Vdom.On name (Decode.map Vdom.handler decoder)
+on name (Decoder paths decoder) =
+    including paths (Vdom.On name (Decode.map Vdom.handler decoder))
+
+
+{-| Have the page send a server these fields of the event.
+-}
+including : List String -> Vdom.Attribute listener msg -> Attr listener msg
+including paths handler =
+    if List.isEmpty paths then
+        handler
+
+    else
+        Vdom.Options { defaultOptions | include = paths } handler
 
 
 {-| Handle an event with options, one or several joined with `<<`. This
 opens a menu of your own where the browser would open its own:
 
     Event.custom "contextmenu"
-        (Event.preventDefault << Event.include [ "clientX", "clientY" ])
-        (Decode.map2 OpenMenu
-            (Decode.field "clientX" Decode.float)
-            (Decode.field "clientY" Decode.float)
+        (Event.preventDefault << Event.stopPropagation)
+        (Event.map2 OpenMenu
+            (Event.field "clientX" Decode.float)
+            (Event.field "clientY" Decode.float)
         )
 
 It's the same as putting the options around `on`.
@@ -191,7 +206,7 @@ custom name options decoder =
 submitting a form but let every other key type as usual:
 
     Event.advanced "keydown"
-        (Decode.map
+        (Event.map
             (\key ->
                 { message = KeyPressed key
                 , preventDefault = key == "Enter"
@@ -209,13 +224,12 @@ decides for every event, including the ones that are held back or dropped.
 This needs the program in the same page as the event, so it's for client
 mode. In server mode the program's answer would arrive after the browser has
 already acted on the event, so the page doesn't ask: only the options apply,
-and the message still arrives. As with `on`, a server component only gets
-the event fields its handler asks for with `include`.
+and the message still arrives.
 
 -}
 advanced : String -> Decoder (Handler msg) -> Attr listener msg
-advanced name decoder =
-    Vdom.Options { defaultOptions | advanced = True } (Vdom.On name decoder)
+advanced name (Decoder paths decoder) =
+    Vdom.Options { defaultOptions | advanced = True, include = paths } (Vdom.On name decoder)
 
 
 {-| What a handler made with `advanced` makes of one event: the message, and
@@ -235,36 +249,36 @@ type alias Handler msg =
 -}
 onClick : msg -> Attr listener msg
 onClick msg =
-    on "click" (Decode.succeed msg)
+    on "click" (succeed msg)
 
 
 {-| Fires on `dblclick`.
 -}
 onDoubleClick : msg -> Attr listener msg
 onDoubleClick msg =
-    on "dblclick" (Decode.succeed msg)
+    on "dblclick" (succeed msg)
 
 
 {-| Fires on `input`, each time a control's value changes, with the new
-value. Includes `target.value`.
+value.
 
     Html.input [ Attribute.value model.name, Event.onInput Rename ]
 
 -}
 onInput : (String -> msg) -> Attr listener msg
 onInput tagger =
-    custom "input" (include [ "target.value" ]) (Decode.map tagger targetValue)
+    on "input" (map tagger targetValue)
 
 
 {-| Fires on `change`, with whether a checkbox or radio button is now
-checked. Includes `target.checked`.
+checked.
 
     Html.input [ Attribute.type_ "checkbox", Attribute.checked todo.done, Event.onCheck (SetDone todo.id) ]
 
 -}
 onCheck : (Bool -> msg) -> Attr listener msg
 onCheck tagger =
-    custom "change" (include [ "target.checked" ]) (Decode.map tagger targetChecked)
+    on "change" (map tagger targetChecked)
 
 
 {-| Fires when a form is submitted, by its button or by Enter in one of its
@@ -280,7 +294,7 @@ To get the form's fields with the submission instead, see `onSubmitFields`.
 -}
 onSubmit : msg -> Attr listener msg
 onSubmit msg =
-    custom "submit" preventDefault (Decode.succeed msg)
+    custom "submit" preventDefault (succeed msg)
 
 
 {-| Handle a form's submission with its fields, so you don't need an
@@ -304,21 +318,21 @@ itself.
 -}
 onSubmitFields : (List ( String, String ) -> msg) -> Attr listener msg
 onSubmitFields tagger =
-    custom "submit" (preventDefault << include [ "formFields" ]) (Decode.map tagger formFields)
+    custom "submit" preventDefault (map tagger formFields)
 
 
 {-| Fires on `mousedown`, when a mouse button is pressed over the element.
 -}
 onMouseDown : msg -> Attr listener msg
 onMouseDown msg =
-    on "mousedown" (Decode.succeed msg)
+    on "mousedown" (succeed msg)
 
 
 {-| Fires on `mouseup`, when a mouse button is released over the element.
 -}
 onMouseUp : msg -> Attr listener msg
 onMouseUp msg =
-    on "mouseup" (Decode.succeed msg)
+    on "mouseup" (succeed msg)
 
 
 {-| Fires when the pointer moves onto the element. Unlike `onMouseOver`, it
@@ -326,7 +340,7 @@ doesn't fire again for the element's children.
 -}
 onMouseEnter : msg -> Attr listener msg
 onMouseEnter msg =
-    on "mouseenter" (Decode.succeed msg)
+    on "mouseenter" (succeed msg)
 
 
 {-| Fires when the pointer leaves the element. Unlike `onMouseOut`, it doesn't
@@ -334,7 +348,7 @@ fire for the element's children.
 -}
 onMouseLeave : msg -> Attr listener msg
 onMouseLeave msg =
-    on "mouseleave" (Decode.succeed msg)
+    on "mouseleave" (succeed msg)
 
 
 {-| Fires on `mouseover`, when the pointer moves onto the element or one of
@@ -342,7 +356,7 @@ its children.
 -}
 onMouseOver : msg -> Attr listener msg
 onMouseOver msg =
-    on "mouseover" (Decode.succeed msg)
+    on "mouseover" (succeed msg)
 
 
 {-| Fires on `mouseout`, when the pointer leaves the element or one of its
@@ -350,10 +364,10 @@ children.
 -}
 onMouseOut : msg -> Attr listener msg
 onMouseOut msg =
-    on "mouseout" (Decode.succeed msg)
+    on "mouseout" (succeed msg)
 
 
-{-| Includes `key`.
+{-| Fires on `keydown`, with the key that was pressed.
 
     Html.input [ Event.onKeydown KeyPressed ]
 
@@ -363,14 +377,14 @@ onKeydown =
     keyHandler "keydown"
 
 
-{-| Fires on `keyup`, with the key that was released. Includes `key`.
+{-| Fires on `keyup`, with the key that was released.
 -}
 onKeyup : (String -> msg) -> Attr listener msg
 onKeyup =
     keyHandler "keyup"
 
 
-{-| Includes `key`. Browsers have deprecated `keypress`; prefer `onKeydown`.
+{-| Fires on `keypress`, which browsers have deprecated: prefer `onKeydown`.
 -}
 onKeypress : (String -> msg) -> Attr listener msg
 onKeypress =
@@ -379,18 +393,18 @@ onKeypress =
 
 keyHandler : String -> (String -> msg) -> Attr listener msg
 keyHandler name tagger =
-    custom name (include [ "key" ]) (Decode.map tagger key)
+    on name (map tagger key)
 
 
 {-| Fires when a control's value is committed, for example when a text field
-loses focus or a `select` changes. Includes `target.value`.
+loses focus or a `select` changes.
 
     Html.select [ Event.onChange SortBy ] (List.map viewSortOption sortOptions)
 
 -}
 onChange : (String -> msg) -> Attr listener msg
 onChange tagger =
-    custom "change" (include [ "target.value" ]) (Decode.map tagger targetValue)
+    on "change" (map tagger targetValue)
 
 
 {-| Fires on `focus`, when the element gets focus. It doesn't bubble, so it
@@ -399,7 +413,7 @@ only fires for the element itself: for focus anywhere inside it, use
 -}
 onFocus : msg -> Attr listener msg
 onFocus msg =
-    on "focus" (Decode.succeed msg)
+    on "focus" (succeed msg)
 
 
 {-| Fires on `blur`, when the element loses focus. It doesn't bubble, so it
@@ -408,7 +422,7 @@ only fires for the element itself: for anything inside it, use
 -}
 onBlur : msg -> Attr listener msg
 onBlur msg =
-    on "blur" (Decode.succeed msg)
+    on "blur" (succeed msg)
 
 
 {-| Call `preventDefault` on the event before it reaches Elm, so the browser
@@ -438,27 +452,6 @@ stopPropagation handler =
     Vdom.Options { defaultOptions | stopPropagation = True } (Vdom.retag handler)
 
 
-{-| Send these event fields back to Elm, as dotted paths like `"target.value"`.
-
-The field is copied off the event into plain JSON, keeping its nesting. On a
-server, that's all a handler gets:
-
-    Event.custom "click"
-        (Event.include [ "offsetX", "offsetY" ])
-        (Decode.map2 Clicked (Decode.field "offsetX" Decode.int) (Decode.field "offsetY" Decode.int))
-
-In the page, a handler gets the whole event, so a decoder that reads a field
-its handler doesn't include works there and fails only on a server. For an
-app that runs on a server, catch that early: `start` it in the page with
-`strict: true`, and test it with `Jorn.Dev.Simulate.strict`. Handlers get
-only the fields they include there too.
-
--}
-include : List String -> Listener msg -> Attr listener msg
-include paths handler =
-    Vdom.Options { defaultOptions | include = paths } (Vdom.retag handler)
-
-
 {-| Wait until the events stop for this many milliseconds, then send only the
 last one. For search fields and anything else where only the final value
 matters:
@@ -476,7 +469,7 @@ straight away, and the latest of the ones that arrive in between goes at the
 end of the interval, so the last one is never lost. For scrolling, dragging
 and other streams of events:
 
-    Html.div [ Event.throttle 50 (Event.include [ "clientX", "clientY" ] (Event.on "pointermove" pointerMoved)) ]
+    Html.div [ Event.throttle 50 (Event.on "pointermove" pointerMoved) ]
         [ canvas ]
 
 -}
@@ -490,50 +483,204 @@ defaultOptions =
     Vdom.defaultOptions
 
 
-{-| The `value` of the element the event came from, as `onInput` and
-`onChange` decode it. A handler of your own that uses it includes
-`"target.value"`:
 
-    Event.include [ "target.value" ] (Event.on "focusout" (Decode.map Committed Event.targetValue))
+-- DECODERS
+
+
+{-| Reads fields of an event, and knows which ones. The page looks the names up
+when it draws the handler, and sends a program on a server just those fields.
+
+It's made with `field`, and put together with `map` and the others here, much
+like a decoder from `Json.Decode`. There's no `andThen`, because which fields to
+read can't depend on the event: the page has to know them before one fires. To
+ignore some events, use `filterMap`, and to choose between fields, read both.
+
+-}
+type Decoder a
+    = Decoder (List String) (Decode.Decoder a)
+
+
+{-| Read one field of the event, with a JSON decoder for what's in it. A dotted
+path goes into objects and lists:
+
+    Event.field "offsetX" Decode.float
+
+    Event.field "target.dataset.id" Decode.string
+
+    Event.field "touches.0.clientX" Decode.float
+
+An event from a component of your own has its value in `detail`, and the JSON
+decoder reads all of it:
+
+    Event.on "message-sent"
+        (Event.map MessageSent
+            (Event.field "detail" (Decode.field "text" Decode.string))
+        )
+
+Put the whole path in the name when a field is part of the page, like an
+element. `Event.field "target" (Decode.field "value" Decode.string)` works for
+an app in the page, but an element has no JSON to send a server. `start` with
+`strict: true` gives handlers in the page what a server would get, to find one
+like that.
+
+-}
+field : String -> Decode.Decoder a -> Decoder a
+field path decoder =
+    Decoder [ path ] (Decode.at (String.split "." path) decoder)
+
+
+{-| Read nothing, for a message that doesn't need anything of the event:
+
+    Event.on "dragstart" (Event.succeed DragStarted)
+
+-}
+succeed : a -> Decoder a
+succeed value =
+    Decoder [] (Decode.succeed value)
+
+
+{-| Change what a decoder gives, like into a message:
+
+    Event.on "keydown" (Event.map KeyPressed Event.key)
+
+-}
+map : (a -> b) -> Decoder a -> Decoder b
+map function (Decoder paths decoder) =
+    Decoder paths (Decode.map function decoder)
+
+
+{-| Read two things of the event:
+
+    Event.on "click"
+        (Event.map2 Clicked
+            (Event.field "offsetX" Decode.float)
+            (Event.field "offsetY" Decode.float)
+        )
+
+-}
+map2 : (a -> b -> c) -> Decoder a -> Decoder b -> Decoder c
+map2 function (Decoder pathsA a) (Decoder pathsB b) =
+    Decoder (pathsA ++ pathsB) (Decode.map2 function a b)
+
+
+{-| Read three things of the event.
+-}
+map3 : (a -> b -> c -> d) -> Decoder a -> Decoder b -> Decoder c -> Decoder d
+map3 function a b c =
+    map2 (<|) (map2 function a b) c
+
+
+{-| Read four things of the event.
+-}
+map4 : (a -> b -> c -> d -> e) -> Decoder a -> Decoder b -> Decoder c -> Decoder d -> Decoder e
+map4 function a b c d =
+    map2 (<|) (map3 function a b c) d
+
+
+{-| Read five things of the event. For more, use `andMap`.
+-}
+map5 : (a -> b -> c -> d -> e -> f) -> Decoder a -> Decoder b -> Decoder c -> Decoder d -> Decoder e -> Decoder f
+map5 function a b c d e =
+    map2 (<|) (map4 function a b c d) e
+
+
+{-| Read one thing more, for as many as you need:
+
+    Event.succeed Drag
+        |> Event.andMap (Event.field "clientX" Decode.float)
+        |> Event.andMap (Event.field "clientY" Decode.float)
+        |> Event.andMap (Event.field "shiftKey" Decode.bool)
+
+-}
+andMap : Decoder a -> Decoder (a -> b) -> Decoder b
+andMap value function =
+    map2 (<|) function value
+
+
+{-| Keep some events and ignore the rest, which send no message:
+
+    onEnter : msg -> Attribute msg
+    onEnter msg =
+        Event.on "keydown"
+            (Event.filterMap
+                (\key ->
+                    if key == "Enter" then
+                        Just msg
+
+                    else
+                        Nothing
+                )
+                Event.key
+            )
+
+-}
+filterMap : (a -> Maybe b) -> Decoder a -> Decoder b
+filterMap function (Decoder paths decoder) =
+    Decoder paths
+        (Decode.andThen
+            (\value ->
+                case function value of
+                    Just kept ->
+                        Decode.succeed kept
+
+                    Nothing ->
+                        Decode.fail Vdom.ignored
+            )
+            decoder
+        )
+
+
+{-| The first of these that works, for a field that isn't always there. The page
+sends the fields of all of them.
+
+    Event.oneOf
+        [ Event.map Just (Event.field "relatedTarget.id" Decode.string)
+        , Event.succeed Nothing
+        ]
+
+-}
+oneOf : List (Decoder a) -> Decoder a
+oneOf decoders =
+    Decoder (List.concatMap (\(Decoder paths _) -> paths) decoders)
+        (Decode.oneOf (List.map (\(Decoder _ decoder) -> decoder) decoders))
+
+
+{-| The `value` of the element the event came from, as `onInput` and
+`onChange` read it:
+
+    Event.on "focusout" (Event.map Committed Event.targetValue)
 
 -}
 targetValue : Decoder String
 targetValue =
-    Decode.at [ "target", "value" ] Decode.string
+    field "target.value" Decode.string
 
 
-{-| Whether the element the event came from is checked, as `onCheck` decodes
-it. A handler of your own that uses it includes `"target.checked"`.
+{-| Whether the element the event came from is checked, as `onCheck` reads it.
 -}
 targetChecked : Decoder Bool
 targetChecked =
-    Decode.at [ "target", "checked" ] Decode.bool
+    field "target.checked" Decode.bool
 
 
 {-| The `key` of a keyboard event, like `"Enter"`, `"a"` or `"ArrowUp"`, as
-the keyboard handlers decode it. A handler of your own that uses it includes
-`"key"`:
-
-    Event.custom "keydown" (Event.include [ "key" ]) (Decode.map KeyPressed Event.key)
-
+the keyboard handlers read it.
 -}
 key : Decoder String
 key =
-    Decode.field "key" Decode.string
+    field "key" Decode.string
 
 
 {-| The fields of the form an event came from, as `( name, value )` pairs,
-the way `onSubmitFields` gets them. The page only collects them for a handler
-that includes `"formFields"`:
+the way `onSubmitFields` gets them:
 
-    Event.custom "change"
-        (Event.include [ "formFields" ])
-        (Decode.map FormChanged Event.formFields)
+    Event.on "change" (Event.map FormChanged Event.formFields)
 
-The form is the event's target, or the form the target belongs to.
+The form is the event's target, or the form the target belongs to. The page
+collects them only for a handler that reads them.
 
 -}
 formFields : Decoder (List ( String, String ))
 formFields =
-    Decode.field "formFields"
+    field "formFields"
         (Decode.list (Decode.map2 Tuple.pair (Decode.index 0 Decode.string) (Decode.index 1 Decode.string)))

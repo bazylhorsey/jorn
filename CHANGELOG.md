@@ -2,6 +2,29 @@
 
 ## Unreleased
 
+- **Breaking:** event handlers of your own take an `Event.Decoder` in place of a decoder from `Json.Decode`, and `Event.include` is gone. An `Event.Decoder` is made with `Event.field`, which has the field's name and a JSON decoder for what's in it, so the page knows which fields to send a server, and a handler that works in the page can't fail on a server because one was left out. `Event.map`, `map2` to `map5`, `andMap` and `oneOf` put them together, and `Event.targetValue`, `targetChecked`, `key` and `formFields` are ones to start from. The handlers in `Jorn.Event`, like `onInput`, are the same as before. To move a handler over, name its fields where it reads them:
+
+  ```elm
+  -- before
+  Event.include [ "clientX", "clientY" ]
+      (Event.on "pointermove"
+          (Decode.map2 Moved
+              (Decode.field "clientX" Decode.float)
+              (Decode.field "clientY" Decode.float)
+          )
+      )
+
+  -- after
+  Event.on "pointermove"
+      (Event.map2 Moved
+          (Event.field "clientX" Decode.float)
+          (Event.field "clientY" Decode.float)
+      )
+  ```
+
+  `Decode.at [ "target", "value" ] decoder` becomes `Event.field "target.value" decoder`, and `Decode.succeed` becomes `Event.succeed`.
+- `Event.filterMap` keeps some events and ignores the rest, where a handler used `Decode.andThen` and `Decode.fail`. Ignoring an event no longer logs a warning. `ServerComponent.decodeEvent` gives a new error for it, `Ignored`.
+- **Breaking:** `Simulate.strict` is gone, since handlers in a simulation always get just the fields they read. `start`'s `strict: true` stays, to catch a handler that looks inside a field that's part of the page, like `target`, which has nothing to send a server.
 - Every element and attribute in the HTML standard, SVG 2 and MathML Core has a function, apart from the `xlink:` and `xml:` attributes that SVG 2 deprecates. New in `Jorn.Attribute`: `allow`, `allowfullscreen`, `sandbox`, `srcdoc` and `objectData` for frames and objects, `async`, `defer` and `nomodule` for scripts in a page's HTML, `kind`, `srclang` and `default` for tracks, `start` and `reversed` for lists, `low`, `high` and `optimum` for meters, `shape` and `coords` for image maps, `imagesrcset`, `imagesizes` and `color` for links, `label`, `switch`, `wrap`, `itemref`, `headingoffset`, `headingreset`, `customelementregistry`, `shadowrootslotassignment` and `shadowrootcustomelementregistry`. `Jorn.Attribute.Svg` gets `maskType`, `timelinebegin` and `playbackorder`, and `Jorn.Element.MathMl` gets `a` and `maction`.
 - `Jorn.Attribute.MathMl` is new, with MathML's own attributes, like `display`, `stretchy` and `linethickness`.
 - `Html.selectedcontent` shows the selected `option` in the button of a `select` you style yourself. The browser fills it in, and the page now leaves what it put there alone when it takes over HTML or renders the whole view again.

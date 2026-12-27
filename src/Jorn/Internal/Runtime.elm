@@ -476,6 +476,9 @@ receive config kind live =
                                 Ok msg ->
                                     updateWith config msg pruned
 
+                                Err (Events.Ignored _) ->
+                                    ( pruned, Cmd.none )
+
                                 Err problem ->
                                     ( say "error" (Encode.string (Events.errorToString problem)) pruned, Cmd.none )
 

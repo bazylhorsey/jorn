@@ -224,25 +224,45 @@ app.ports.add.send(1);
 await flushFrames();
 check(totals.length === 1 && container.childNodes.length === 0, "a stopped program ignores its ports", { totals });
 
-// Strict: handlers get only the fields they include, as on a server, so a
-// decoder that reads one it doesn't include fails here too.
+// A handler's decoder says which fields it reads, so an event it ignores
+// passes quietly, and one it can't read says so.
 {
   const warnings = [];
   const warn = console.warn;
   console.warn = (message) => warnings.push(String(message));
+  const key = (id, name, key) => {
+    const event = new window.KeyboardEvent(name, { key, bubbles: true, cancelable: true });
+    $(id).dispatchEvent(event);
+    return event;
+  };
   try {
+    const plain = start(program, container, { flags: 0 });
+    await flushFrames();
+    key("enter", "keydown", "a");
+    key("enter", "keydown", "Enter");
+    key("enter", "keyup", "Enter");
+    await flushFrames();
+    check($("pressed").textContent === "only Enter,enter", "in the page, a handler reads the event itself", { pressed: $("pressed").textContent });
+    check(warnings.length === 0, "and ignoring an event isn't a mistake", { warnings });
+    plain.shutdown();
+
+    // Strict: handlers get their fields as JSON, as on a server, where
+    // nothing is left of a field that's part of the page.
     const strict = start(program, container, { flags: 0, strict: true });
     await flushFrames();
     $("increment").dispatchEvent(new window.Event("click"));
-    const enter = new window.KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true });
-    $("keys").dispatchEvent(enter);
+    const enter = key("keys", "keydown", "Enter");
+    key("enter", "keydown", "a");
     await flushFrames();
     check($("increment").textContent === "1", "a handler that reads nothing works as before", { got: $("increment").textContent });
-    check($("pressed").textContent === "bubbled Enter", "onKeydown includes key, so it gets it", { pressed: $("pressed").textContent });
-    check(!enter.defaultPrevented, "an advanced handler that reads key without including it gets nothing to decide with");
+    check($("pressed").textContent === "Enter,bubbled Enter", "the ones that read key get it", { pressed: $("pressed").textContent });
+    check(enter.defaultPrevented, "and so does the one that decides with it");
+    check(warnings.length === 0, "with nothing to warn about", { warnings });
+    key("enter", "keyup", "Enter");
+    await flushFrames();
     check(
-      warnings.length === 1 && warnings[0].includes('The "keydown" handler failed to decode') && warnings[0].includes("`key`"),
-      "and its event fails to decode, as it would on a server",
+      warnings.length === 1 && warnings[0].includes('The "keyup" handler failed to decode') && warnings[0].includes("`id`"),
+      "a handler that looks inside an element fails, as it would on a server",
       { warnings },
     );
     strict.shutdown();

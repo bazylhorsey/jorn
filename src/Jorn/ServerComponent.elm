@@ -212,17 +212,22 @@ decodeEvent view value =
                 Err (Routing.DecodeFailed name problem) ->
                     Err (HandlerFailed name problem)
 
+                Err (Routing.Ignored name) ->
+                    Err (Ignored name)
+
 
 {-| Why an event didn't become a message: it wasn't an event, nothing is at
-its path, nothing there handles it, or the handler's decoder failed. The
+its path, nothing there handles it, or the handler's decoder failed. Those
 last three usually mean the page and the server are looking at different
-views.
+views. `Ignored` is no mistake: the handler leaves events like this one alone,
+with `Event.filterMap`.
 -}
 type Error
     = NotAnEvent Decode.Error
     | NodeNotFound (List Int)
     | NoHandler (List Int) String
     | HandlerFailed String Decode.Error
+    | Ignored String
 
 
 {-| A description for logs.
@@ -241,3 +246,6 @@ errorToString error =
 
         HandlerFailed name problem ->
             Routing.errorToString (Routing.DecodeFailed name problem)
+
+        Ignored name ->
+            Routing.errorToString (Routing.Ignored name)

@@ -1,6 +1,6 @@
 module Jorn.Dev.Simulate exposing
     ( App, simple, application
-    , Simulation, start, strict
+    , Simulation, start
     , message, event, click, input, typing, change, check, submit
     , model, view, history, Event(..), problem
     )
@@ -30,8 +30,8 @@ with `elm-test` like any other test:
 
 Events go to the first element a `Jorn.Dev.Query` finds, and its handler
 decodes them as it would in the page. An event fires on that element only: it
-doesn't bubble to the elements around it. For an app that runs on a server,
-use `strict`, so handlers get only the fields they include, as they do there.
+doesn't bubble to the elements around it. The handler gets the fields its
+decoder reads and no others, as it does on a server.
 
 Effects aren't run. A simulation can't reach a server, the page or the
 clock, so to see what an effect's answer does, send the message it would
@@ -45,7 +45,7 @@ bring back with `message`.
 
 # Running
 
-@docs Simulation, start, strict
+@docs Simulation, start
 
 
 # Sending
@@ -128,7 +128,6 @@ type alias Running model msg =
     , model : model
     , html : Element msg
     , history : List (Event msg)
-    , strict : Bool
     }
 
 
@@ -149,38 +148,14 @@ start flags (App app) =
         , model = first
         , html = app.view first
         , history = []
-        , strict = False
         }
-
-
-{-| From here on, give each handler only the event fields it asks for with
-`Event.include`, as a server does, instead of every field the event has. In
-the page a handler gets the whole event, so a decoder that reads a field it
-doesn't include works there and fails on a server. Test an app that runs on a
-server this way, and the test fails instead:
-
-    app
-        |> Simulate.start ()
-        |> Simulate.strict
-        |> Simulate.event (Query.element (Query.id "canvas"))
-            "click"
-            [ ( "offsetX", Encode.int 10 ), ( "offsetY", Encode.int 20 ) ]
-
-The helpers in `Jorn.Event` include what they decode, so `input`, `change`,
-`check`, `submit` and the rest work as before. `history` shows the fields
-each handler got.
-
--}
-strict : Simulation model msg -> Simulation model msg
-strict (Simulation simulation) =
-    Simulation { simulation | strict = True }
 
 
 {-| What happened in a simulation, in order:
 
   - `Dispatch`: a message sent with `message`.
-  - `Event`: an event sent to the element `target` finds, with the event
-    object its handler was given.
+  - `Event`: an event sent to the element `target` finds, with the fields its
+    handler reads.
   - `Problem`: something that went wrong, like an event for an element
     that isn't in the view. The simulation carries on, as an app would.
 
@@ -236,25 +211,22 @@ event target name fields (Simulation simulation) =
                 incoming =
                     { path = path, name = name, event = Encode.object fields }
 
-                -- What a server would get: only the fields the handler asks for.
-                included =
-                    if simulation.strict then
-                        Routing.included incoming simulation.html
-
-                    else
-                        Nothing
+                reads =
+                    Routing.included incoming simulation.html
+                        |> Maybe.withDefault []
 
                 data =
-                    case included of
-                        Just paths ->
-                            Routing.pick paths incoming.event
+                    Routing.pick reads incoming.event
 
-                        Nothing ->
-                            incoming.event
+                happened =
+                    Event { target = target, name = name, data = data }
             in
             case Routing.route { incoming | event = data } simulation.html of
                 Ok msg ->
-                    Simulation (step msg (Event { target = target, name = name, data = data }) simulation)
+                    Simulation (step msg happened simulation)
+
+                Err (Routing.Ignored _) ->
+                    Simulation (log happened simulation)
 
                 Err (Routing.DecodeFailed _ error) ->
                     Simulation
@@ -266,9 +238,9 @@ event target name fields (Simulation simulation) =
                                         ++ name
                                         ++ " handler on "
                                         ++ described
-                                        ++ " couldn't decode the event"
-                                        ++ onlyIncluded included
-                                        ++ ": "
+                                        ++ " reads "
+                                        ++ String.join ", " reads
+                                        ++ ", and couldn't decode the event: "
                                         ++ Decode.errorToString error
                                 }
                             )
@@ -377,19 +349,6 @@ didn't work:
 problem : { name : String, message : String } -> Simulation model msg -> Simulation model msg
 problem details (Simulation simulation) =
     Simulation (log (Problem details) simulation)
-
-
-onlyIncluded : Maybe (List String) -> String
-onlyIncluded included =
-    case included of
-        Just [] ->
-            ", which is empty because the handler includes no fields"
-
-        Just paths ->
-            ", which has only the fields the handler includes (" ++ String.join ", " paths ++ ")"
-
-        Nothing ->
-            ""
 
 
 step : msg -> Event msg -> Running model msg -> Running model msg

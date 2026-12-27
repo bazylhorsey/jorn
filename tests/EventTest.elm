@@ -178,7 +178,7 @@ suite =
                     |> Expect.equal (Ok { message = Wrapped (Typed "Enter"), preventDefault = True, stopPropagation = False })
         , test "an advanced handler tells the page to ask, and options still apply" <|
             \_ ->
-                Html.input [ Events.include [ "key" ] (Events.preventDefault (Events.advanced "keydown" (Decode.map (\k -> { message = Typed k, preventDefault = False, stopPropagation = False }) Events.key))) ]
+                Html.input [ Events.preventDefault (Events.advanced "keydown" (Events.map (\k -> { message = Typed k, preventDefault = False, stopPropagation = False }) Events.key)) ]
                     |> Jorn.Patch.encodeElement
                     |> Encode.encode 0
                     |> Expect.equal """{"tag":"input","events":{"keydown":{"preventDefault":true,"include":["key"],"advanced":true}}}"""
@@ -187,7 +187,7 @@ suite =
                 Html.input
                     [ Attribute.id "name"
                     , Events.stopPropagation (Events.debounce 50 (onEnter Clicked))
-                    , Events.custom "blur" (Events.preventDefault << Events.throttle 10) (Decode.succeed Clicked)
+                    , Events.custom "blur" (Events.preventDefault << Events.throttle 10) (Events.succeed Clicked)
                     , if True then
                         Events.onFocus Clicked
 
@@ -220,14 +220,90 @@ suite =
             \_ ->
                 Event.errorToString (NoHandler [ 1, 1 ] "input")
                     |> Expect.equal "No \"input\" handler at path [1,1]"
+        , describe "decoders"
+            [ test "know every field they read, in order and once each" <|
+                \_ ->
+                    [ Events.succeed ""
+                    , Events.key
+                    , Events.map3 (\a b c -> a ++ b ++ c) Events.key (Events.field "code" Decode.string) Events.key
+                    , Events.map4 (\a b c d -> a ++ b ++ c ++ d) (text "a") (text "b") (text "c") (text "d")
+                    , Events.map5 (\a b c d e -> a ++ b ++ c ++ d ++ e) (text "a") (text "b") (text "c") (text "d") (text "e.f")
+                    , Events.succeed (++) |> Events.andMap (text "a") |> Events.andMap (text "b")
+                    , Events.oneOf [ text "a", Events.map (\_ -> "") Events.targetChecked, Events.succeed "" ]
+                    , Events.filterMap (\_ -> Nothing) (text "a")
+                    , Events.map (\_ -> "") Events.formFields
+                    ]
+                        |> List.map reads
+                        |> Expect.equal
+                            [ Just []
+                            , Just [ "key" ]
+                            , Just [ "key", "code" ]
+                            , Just [ "a", "b", "c", "d" ]
+                            , Just [ "a", "b", "c", "d", "e.f" ]
+                            , Just [ "a", "b" ]
+                            , Just [ "a", "target.checked" ]
+                            , Just [ "a" ]
+                            , Just [ "formFields" ]
+                            ]
+            , test "read the same from the whole event as from the fields a server gets" <|
+                \_ ->
+                    let
+                        everything =
+                            """{"a":"1","b":"2","c":"3","d":"4","e":{"f":"5","g":"no"},"touches":[{"id":"t0"},{"id":"t1"}],"key":"k","target":{"value":"v","checked":true},"formFields":[["n","v"]]}"""
+                                |> Decode.decodeString Decode.value
+                                |> Result.withDefault Encode.null
+
+                        agree decoder =
+                            let
+                                input =
+                                    Html.input [ Events.on "x" decoder ]
+
+                                sent =
+                                    Event.pick (reads decoder |> Maybe.withDefault []) everything
+                            in
+                            ( Event.route (incoming [] "x" everything) input, Event.route (incoming [] "x" sent) input )
+                    in
+                    [ Events.map5 (\a b c d e -> a ++ b ++ c ++ d ++ e) (text "a") (text "b") (text "c") (text "d") (text "e.f")
+                    , Events.succeed (\a b c -> a ++ b ++ c) |> Events.andMap (text "a") |> Events.andMap (text "touches.1.id") |> Events.andMap Events.key
+                    , Events.oneOf [ text "missing", text "e.missing", text "b" ]
+                    , Events.map2 (\value fields -> value ++ String.join "," (List.map Tuple.first fields)) Events.targetValue Events.formFields
+                    ]
+                        |> List.map agree
+                        |> Expect.equal ([ "12345", "1t1k", "2", "vn" ] |> List.map (\read -> ( Ok read, Ok read )))
+            , test "ignoring an event isn't failing to read one" <|
+                \_ ->
+                    let
+                        press fields =
+                            Event.route (incoming [] "keydown" (Encode.object fields)) (Html.input [ onEnter Clicked ])
+                    in
+                    ( press [ ( "key", Encode.string "Enter" ) ]
+                    , press [ ( "key", Encode.string "a" ) ]
+                    , case press [] of
+                        Err (DecodeFailed name _) ->
+                            name
+
+                        _ ->
+                            "no failure"
+                    )
+                        |> Expect.equal ( Ok Clicked, Err (Ignored "keydown"), "keydown" )
+            , test "one of several choices ignoring an event is enough to ignore it" <|
+                \_ ->
+                    Html.input [ Events.on "keydown" (Events.oneOf [ Events.filterMap (\_ -> Nothing) Events.key, text "missing" ]) ]
+                        |> Event.route (incoming [] "keydown" (Encode.object [ ( "key", Encode.string "a" ) ]))
+                        |> Expect.equal (Err (Ignored "keydown"))
+            , test "an advanced handler sends the fields it reads too" <|
+                \_ ->
+                    Event.included (incoming [] "keydown" noPayload) enterOrEscape
+                        |> Expect.equal (Just [ "key" ])
+            ]
         , describe "what a server gets"
-            [ test "the fields a handler includes, merged from its options" <|
+            [ test "the fields a handler reads" <|
                 \_ ->
                     [ Event.included (incoming [ 1, 0 ] "input" noPayload) view
                     , Event.included (incoming [ 1, 1 ] "click" noPayload) view
                     , Event.included (incoming [ 1, 1 ] "input" noPayload) view
                     , Event.included (incoming [ 9 ] "click" noPayload) view
-                    , Event.included (incoming [] "keydown" noPayload) (Html.input [ Events.include [ "code" ] (Events.onKeydown Typed) ])
+                    , Event.included (incoming [] "keydown" noPayload) (Html.input [ Events.on "keydown" (Events.map2 (\k code -> Typed (k ++ code)) Events.key (Events.field "code" Decode.string)) ])
                     ]
                         |> Expect.equal [ Just [ "target.value" ], Just [], Nothing, Nothing, Just [ "key", "code" ] ]
             , test "only the included fields, in their nesting" <|
@@ -258,25 +334,38 @@ suite =
 -}
 onEnter : msg -> Attr listener msg
 onEnter msg =
-    Events.custom "keydown"
-        (Events.include [ "key" ])
-        (Events.key
-            |> Decode.andThen
-                (\key ->
-                    if key == "Enter" then
-                        Decode.succeed msg
+    Events.on "keydown"
+        (Events.filterMap
+            (\key ->
+                if key == "Enter" then
+                    Just msg
 
-                    else
-                        Decode.fail "not Enter"
-                )
+                else
+                    Nothing
+            )
+            Events.key
         )
+
+
+{-| A field of text.
+-}
+text : String -> Events.Decoder String
+text path =
+    Events.field path Decode.string
+
+
+{-| The fields a page would send for a handler with this decoder.
+-}
+reads : Events.Decoder String -> Maybe (List String)
+reads decoder =
+    Event.included (incoming [] "x" noPayload) (Html.input [ Events.on "x" decoder ])
 
 
 enterOrEscape : Element Msg
 enterOrEscape =
     Html.input
         [ Events.advanced "keydown"
-            (Decode.map
+            (Events.map
                 (\k ->
                     { message = Typed k
                     , preventDefault = k == "Enter"

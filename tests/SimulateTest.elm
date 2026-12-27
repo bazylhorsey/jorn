@@ -92,7 +92,7 @@ view model =
             [ Html.option [ Attribute.value "free" ] [ Element.text "Free" ]
             , Html.option [ Attribute.value "pro" ] [ Element.text "Pro" ]
             ]
-        , Html.button [ Event.on "click" (Decode.field "detail" Decode.int |> Decode.map (\_ -> Increment)) ] [ Element.text "Needs detail" ]
+        , Html.button [ Event.on "click" (Event.field "detail" Decode.int |> Event.map (\_ -> Increment)) ] [ Element.text "Needs detail" ]
         , if model.saved then
             Html.p [ Attribute.class "saved" ] [ Element.text "Saved" ]
 
@@ -256,8 +256,8 @@ suite =
                         |> problems
                         |> Expect.equal [ ( "LinkNotFollowed", "No href" ) ]
             ]
-        , describe "strict"
-            [ test "a handler gets every field it's sent, without it" <|
+        , describe "event fields"
+            [ test "a handler gets the fields it reads" <|
                 \_ ->
                     form
                         |> Simulate.start ""
@@ -265,29 +265,41 @@ suite =
                         |> Simulate.model
                         |> .count
                         |> Expect.equal 1
-            , test "a handler gets only the fields it includes, as on a server" <|
+            , test "an event the handler ignores is in the history, and isn't a problem" <|
                 \_ ->
                     let
                         simulation =
-                            form
-                                |> Simulate.start ""
-                                |> Simulate.strict
-                                |> Simulate.event (Query.element (Query.tag "button")) "click" [ ( "detail", Encode.int 1 ) ]
+                            Simulate.simple
+                                { init = 0
+                                , update = \_ count -> count + 1
+                                , view =
+                                    \_ ->
+                                        Html.input
+                                            [ Event.on "keydown"
+                                                (Event.filterMap
+                                                    (\key ->
+                                                        if key == "Enter" then
+                                                            Just Increment
+
+                                                        else
+                                                            Nothing
+                                                    )
+                                                    Event.key
+                                                )
+                                            ]
+                                }
+                                |> Simulate.start ()
+                                |> Simulate.event (Query.element (Query.tag "input")) "keydown" [ ( "key", Encode.string "Enter" ) ]
+                                |> Simulate.event (Query.element (Query.tag "input")) "keydown" [ ( "key", Encode.string "a" ) ]
                     in
-                    ( Simulate.model simulation |> .count
-                    , problems simulation |> List.map (Tuple.second >> beforeColon)
-                    )
-                        |> Expect.equal
-                            ( 0
-                            , [ "The click handler on button couldn't decode the event, which is empty because the handler includes no fields" ]
-                            )
-            , test "the helpers include what they decode, and history shows what each handler got" <|
+                    ( Simulate.model simulation, Simulate.history simulation |> List.map describeEvent )
+                        |> Expect.equal ( 1, [ "event keydown on input {\"key\":\"Enter\"}", "event keydown on input {\"key\":\"a\"}" ] )
+            , test "history shows the fields each handler got" <|
                 \_ ->
                     let
                         simulation =
                             form
                                 |> Simulate.start ""
-                                |> Simulate.strict
                                 |> Simulate.typing (Query.element (Query.id "name")) "Jo"
                                 |> Simulate.event (Query.element (Query.id "name")) "keydown" [ ( "key", Encode.string "Enter" ), ( "code", Encode.string "Enter" ) ]
                                 |> Simulate.check (Query.element (Query.id "news")) True
@@ -309,15 +321,14 @@ suite =
                               , "event submit on form {\"formFields\":[[\"name\",\"Jo\"]]}"
                               ]
                             )
-            , test "a problem names the fields the handler got" <|
+            , test "a problem names the fields the handler reads" <|
                 \_ ->
                     form
                         |> Simulate.start ""
-                        |> Simulate.strict
                         |> Simulate.event (Query.element (Query.id "name")) "input" [ ( "data", Encode.string "J" ) ]
                         |> problems
                         |> List.map (Tuple.second >> beforeColon)
-                        |> Expect.equal [ "The input handler on #name couldn't decode the event, which has only the fields the handler includes (target.value)" ]
+                        |> Expect.equal [ "The input handler on #name reads target.value, and couldn't decode the event" ]
             ]
         ]
 

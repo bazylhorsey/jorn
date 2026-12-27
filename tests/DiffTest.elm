@@ -203,7 +203,7 @@ unit =
             \_ ->
                 Jorn.Patch.diff
                     (Html.button [ Events.onClick () ] [])
-                    (Html.button [ Events.on "mouseover" (Decode.succeed ()) ] [])
+                    (Html.button [ Events.on "mouseover" (Events.succeed ()) ] [])
                     |> expectPatches
                         [ RemoveEvent [] "click"
                         , SetEvent [] "mouseover" Vdom.defaultOptions
@@ -217,7 +217,7 @@ unit =
         , test "changed event options are re-sent" <|
             \_ ->
                 Jorn.Patch.diff
-                    (Html.form [ Events.on "submit" (Decode.succeed ()) ] [])
+                    (Html.form [ Events.on "submit" (Events.succeed ()) ] [])
                     (Html.form [ Events.preventDefault (Events.onSubmit ()) ] [])
                     |> expectPatches
                         [ SetEvent [] "submit" { preventDefault = True, stopPropagation = False, include = [], debounce = 0, throttle = 0, advanced = False } ]
@@ -234,9 +234,9 @@ unit =
             \_ ->
                 Jorn.Patch.diff
                     (Html.div [] [])
-                    (Html.div [ Events.include [ "target.value" ] (Events.stopPropagation (Events.onClick ())) ] [])
+                    (Html.div [ Events.stopPropagation (Events.preventDefault (Events.on "click" (Events.map (\_ -> ()) Events.targetValue))) ] [])
                     |> expectPatches
-                        [ SetEvent [] "click" { preventDefault = False, stopPropagation = True, include = [ "target.value" ], debounce = 0, throttle = 0, advanced = False } ]
+                        [ SetEvent [] "click" { preventDefault = True, stopPropagation = True, include = [ "target.value" ], debounce = 0, throttle = 0, advanced = False } ]
         , test "debounce and throttle merge to the longest asked for" <|
             \_ ->
                 Jorn.Patch.diff
@@ -255,7 +255,7 @@ unit =
             \_ ->
                 Jorn.Patch.diff
                     (Html.input [ Events.onKeydown identity ])
-                    (Html.input [ Events.include [ "key" ] (Events.advanced "keydown" (Decode.map (\k -> { message = k, preventDefault = k == "Enter", stopPropagation = False }) Events.key)) ])
+                    (Html.input [ Events.advanced "keydown" (Events.map (\k -> { message = k, preventDefault = k == "Enter", stopPropagation = False }) Events.key) ])
                     |> expectPatches
                         [ SetEvent [] "keydown" { preventDefault = False, stopPropagation = False, include = [ "key" ], debounce = 0, throttle = 0, advanced = True } ]
         , test "an option around something that is not a handler is ignored, though only a handler type-checks" <|
@@ -268,16 +268,16 @@ unit =
                     (Html.div [] [])
                     (Html.div [ Vdom.Options { defaults | preventDefault = True } (Attr.id "x") ] [])
                     |> expectPatches [ SetAttribute [] "id" "x" ]
-        , test "event helpers ask for exactly the fields they decode" <|
+        , test "event helpers ask for exactly the fields they read" <|
             \_ ->
                 node (Html.input [ Events.onKeydown identity, Events.onChange identity, Events.onFocus "f", Events.onMouseEnter "e" ])
                     |> Expect.equal
                         (node
                             (Html.input
-                                [ Events.include [ "key" ] (Events.on "keydown" (Decode.succeed ""))
-                                , Events.include [ "target.value" ] (Events.on "change" (Decode.succeed ""))
-                                , Events.on "focus" (Decode.succeed "")
-                                , Events.on "mouseenter" (Decode.succeed "")
+                                [ Events.on "keydown" (Events.field "key" Decode.string)
+                                , Events.on "change" (Events.field "target.value" Decode.string)
+                                , Events.on "focus" (Events.succeed "")
+                                , Events.on "mouseenter" (Events.succeed "")
                                 ]
                             )
                         )
@@ -717,7 +717,7 @@ wire =
             \_ ->
                 Jorn.Patch.diff
                     (Html.input [])
-                    (Html.input [ Events.advanced "keydown" (Decode.succeed { message = (), preventDefault = True, stopPropagation = False }) ])
+                    (Html.input [ Events.advanced "keydown" (Events.succeed { message = (), preventDefault = True, stopPropagation = False }) ])
                     |> Jorn.Patch.encode
                     |> Encode.encode 0
                     |> Expect.equal
@@ -782,7 +782,7 @@ wire =
                         )
         , test "golden debounce and throttle encoding" <|
             \_ ->
-                Html.input [ Events.debounce 300 (Events.onInput identity), Events.throttle 100 (Events.on "scroll" (Decode.succeed "")) ]
+                Html.input [ Events.debounce 300 (Events.onInput identity), Events.throttle 100 (Events.on "scroll" (Events.succeed "")) ]
                     |> Jorn.Patch.encodeElement
                     |> Encode.encode 0
                     |> Expect.equal
@@ -904,7 +904,7 @@ attribute =
         , Fuzz.map Attr.checked Fuzz.bool
         , Fuzz.map (\items -> Attr.property "config" (Encode.list Encode.int items)) (Fuzz.listOfLengthBetween 0 2 (Fuzz.intRange 0 2))
         , Fuzz.map2
-            (\name opts -> Events.custom name opts (Decode.succeed name))
+            (\name opts -> Events.custom name opts (Events.succeed name))
             (Fuzz.oneOfValues [ "click", "input" ])
             options
         ]

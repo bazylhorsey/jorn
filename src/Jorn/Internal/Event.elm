@@ -53,12 +53,14 @@ decoder =
         (Decode.field "event" Decode.value)
 
 
-{-| Why an event couldn't be turned into a message.
+{-| Why an event didn't become a message. `Ignored` is the one where nothing
+went wrong: the handler leaves events like it alone (`Event.filterMap`).
 -}
 type Error
     = NodeNotFound (List Int)
     | NoHandler (List Int) String
     | DecodeFailed String Decode.Error
+    | Ignored String
 
 
 {-| Find the handler at the event's path and run its decoder on the payload.
@@ -86,7 +88,30 @@ decide incoming element =
 
                 Just ( _, handler ) ->
                     Decode.decodeValue handler incoming.event
-                        |> Result.mapError (DecodeFailed incoming.name)
+                        |> Result.mapError
+                            (\problem ->
+                                if isIgnored problem then
+                                    Ignored incoming.name
+
+                                else
+                                    DecodeFailed incoming.name problem
+                            )
+
+
+{-| Whether a decoder failed because its handler ignores the event. With several
+to choose from, one that read the event and chose to ignore it is enough.
+-}
+isIgnored : Decode.Error -> Bool
+isIgnored problem =
+    case problem of
+        Decode.Failure reason _ ->
+            reason == Vdom.ignored
+
+        Decode.OneOf problems ->
+            List.any isIgnored problems
+
+        _ ->
+            False
 
 
 handlerOn : String -> Element msg -> Maybe ( Vdom.EventOptions, Decoder (Vdom.Handler msg) )
@@ -102,7 +127,7 @@ handlerOn name node =
             Nothing
 
 
-{-| The fields the event's handler includes, as dotted paths: all a page
+{-| The fields the event's handler reads, as dotted paths: all a page
 sends a server of the event. `Nothing` when nothing handles it.
 -}
 included : Incoming -> Element msg -> Maybe (List String)
@@ -250,6 +275,9 @@ errorToString error =
 
         DecodeFailed name decodeError ->
             "The \"" ++ name ++ "\" handler failed to decode: " ++ Decode.errorToString decodeError
+
+        Ignored name ->
+            "The \"" ++ name ++ "\" handler ignored the event"
 
 
 pathToString : List Int -> String
