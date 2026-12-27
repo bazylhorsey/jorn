@@ -174,9 +174,11 @@ export async function build({
         log.info(`Compiling ${step.compile} to /${step.to.join("/")}${minify ? ", minified" : ""}`);
         await elmMake(elmCommand, cwd, step.compile, target);
         if (minify) await minifyScript(terserCommand, target, ["--compress", elmCompress, "--mangle"]);
+        await writeFile(target, elmNotice + (await readFile(target, "utf8")));
       } else if ("patcher" in step) {
         await writeFile(target, patcherText);
         if (minify) await minifyScript(terserCommand, target, ["--module", "--compress", "--mangle"]);
+        await writeFile(target, withNotice(await readFile(target, "utf8"), patcherText));
       } else if (isStylesheet(target) && TAILWIND.test(step.text)) {
         const name = `/${step.to.join("/")}`;
         log.info(`Building ${name} with Tailwind${minify ? ", minified" : ""}`);
@@ -238,8 +240,25 @@ export async function build({
  */
 export async function patcher(): Promise<string> {
   if (existsSync(patcherScript)) return readFile(patcherScript, "utf8");
-  return stripTypes(await readFile(patcherSource, "utf8"), "client/jorn.ts");
+  const typescript = await readFile(patcherSource, "utf8");
+  return withNotice(await stripTypes(typescript, "client/jorn.ts"), typescript);
 }
+
+// The comment at the top of jorn.js, with the licenses it's under. Every copy
+// has to carry it, and Bun's transpiler and minifiers can take comments out.
+const NOTICE = /^\/\*![^]*?\*\/\n/;
+
+function withNotice(script: string, original: string): string {
+  const notice = NOTICE.exec(original)?.[0];
+  if (!notice) throw new Error("jorn.js has lost its license notice.");
+  if (NOTICE.exec(script)?.[0] === notice) return script;
+  return notice + script.replace(notice.trimEnd(), "").trimStart();
+}
+
+// elm make takes comments out too, so a compiled app says what it's under
+// here. Every site has jorn.js, which has the licenses in full.
+const elmNotice = `/*! Includes Jorn, copyright (c) 2026 Bazyl Horsey, BSD-3-Clause, and code derived from Lustre, copyright 2022 Hayleigh Thompson, MIT. The licenses are at the top of jorn.js. */
+`;
 
 /**
  * TypeScript as JavaScript, with its types taken out. Positions stay where
