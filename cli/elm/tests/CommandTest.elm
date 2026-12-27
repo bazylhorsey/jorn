@@ -61,6 +61,25 @@ suite =
         , fails "a switch takes no value" [ "build", "--minify=yes" ] Nothing "Option '--minify' takes no value."
         , fails "--host, --port and --proxy are for dev" [ "build", "--port", "80" ] Nothing "--host, --port and --proxy are for jorn dev."
         , fails "--minify is for build" [ "dev", "--minify" ] Nothing "--minify is for jorn build."
+        , test "codecs takes types and --check" <|
+            \_ ->
+                run [ "codecs", "Main.Model", "Shared", "--check" ] Nothing
+                    |> Expect.equal (Ok "{\"codecs\":{\"types\":[\"Main.Model\",\"Shared\"],\"check\":true}}")
+        , test "codecs takes its types from package.json when it's given none" <|
+            \_ ->
+                run [ "codecs" ] (section "{ \"codecs\": [\"Main.Model\"] }")
+                    |> Expect.equal (Ok "{\"codecs\":{\"types\":[\"Main.Model\"],\"check\":false}}")
+        , test "and the types it's given win over them" <|
+            \_ ->
+                run [ "codecs", "Types" ] (section "{ \"codecs\": [\"Main.Model\"] }")
+                    |> Expect.equal (Ok "{\"codecs\":{\"types\":[\"Types\"],\"check\":false}}")
+        , test "build and dev write the codecs package.json lists" <|
+            \_ ->
+                run [ "build" ] (section "{ \"codecs\": [\"Main.Model\"] }")
+                    |> Expect.equal (Ok "{\"build\":{\"codecs\":[\"Main.Model\"],\"minify\":false}}")
+        , fails "--check is for codecs" [ "build", "--check" ] Nothing "--check is for jorn codecs."
+        , fails "codecs takes no other flags" [ "codecs", "--minify" ] Nothing "jorn codecs takes only types and --check."
+        , fails "codecs is a list of names" [ "codecs" ] (section "{ \"codecs\": \"Main.Model\" }") "In the jorn section of package.json, codecs has to be a list of types and modules"
         , fails "a port is a number" [ "dev", "--port", "http" ] Nothing "--port needs a number from 0 to 65535."
         , fails "that fits" [ "dev", "--port", "65536" ] Nothing "--port needs a number from 0 to 65535."
         , fails "a proxy has a path and an address" [ "dev", "--proxy", "/api" ] Nothing "--proxy needs a path and an address"
@@ -78,6 +97,7 @@ suite =
                                 , host = Nothing
                                 , port_ = Just 8000
                                 , proxy = [ ( "/api", "http://localhost:3000/api" ) ]
+                                , codecs = []
                                 }
                             )
             , test "flags win over them, and proxies from both are kept" <|

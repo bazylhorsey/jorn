@@ -12,11 +12,17 @@ usage : String
 usage =
     """Usage: jorn build [site] [--out folder] [--elm command] [--minify]
        jorn dev [site] [--out folder] [--elm command] [--host name] [--port number] [--proxy path=address]
+       jorn codecs [type ...] [--check]
 
 build writes the static site that site, a Jorn.Static program, describes
 into a folder any static host can serve as it is. dev builds it, serves it,
 and builds it again and reloads the page whenever a file changes. Run either
 in the folder with your app's elm.json.
+
+codecs writes JSON encoders and decoders for your types into generated/,
+which elm.json's source-directories has to list, and TypeScript types for
+the same JSON. A type is Module.Type, and a module stands for every type it
+exposes. build and dev write them first, when package.json lists them.
 
   site            the site's Elm file (src/Site.elm if you leave it out)
   --out folder    where the site goes, replacing what's there (build)
@@ -30,13 +36,15 @@ in the folder with your app's elm.json.
                   dev: send requests under path to another server, like
                   /api=http://localhost:3000/api, websockets too. Give it
                   once for each path.
+  --check         codecs: write nothing, and fail if the files are out of
+                  date, for CI
 
 A stylesheet the site has that imports tailwindcss is built with the
 Tailwind CLI (found like elm: npm install tailwindcss @tailwindcss/cli).
 
 The same settings can go in a "jorn" section of the project's package.json,
-like "jorn": { "port": 8000, "proxy": { "/api": "http://localhost:3000/api" } },
-and flags win over them.
+like "jorn": { "port": 8000, "codecs": ["Main.Model"] }, and flags and
+types given to codecs win over them.
 """
 
 
@@ -48,6 +56,7 @@ type Command
     = Help
     | Build Options
     | Dev Options
+    | Codecs { types : List String, check : Bool }
 
 
 {-| What `jorn build` and `jorn dev` are given. What's left out is up to them.
@@ -60,6 +69,7 @@ type alias Options =
     , host : Maybe String
     , port_ : Maybe Int
     , proxy : List ( String, String )
+    , codecs : List String
     }
 
 
@@ -73,12 +83,13 @@ type alias Settings =
     , host : Maybe String
     , port_ : Maybe Int
     , proxy : List ( String, String )
+    , codecs : List String
     }
 
 
 noSettings : Settings
 noSettings =
-    { site = Nothing, out = Nothing, elm = Nothing, minify = Nothing, host = Nothing, port_ = Nothing, proxy = [] }
+    { site = Nothing, out = Nothing, elm = Nothing, minify = Nothing, host = Nothing, port_ = Nothing, proxy = [], codecs = [] }
 
 
 
@@ -92,6 +103,7 @@ type alias Flags =
     , host : Maybe String
     , port_ : Maybe String
     , proxy : List String
+    , check : Bool
     , help : Bool
     , positionals : List String
     }
@@ -112,6 +124,9 @@ command args packageJson =
 
             else
                 case flags.positionals of
+                    "codecs" :: types ->
+                        codecsCommand types flags packageJson
+
                     [ name ] ->
                         withSettings name Nothing flags packageJson
 
@@ -124,7 +139,28 @@ command args packageJson =
 
 emptyFlags : Flags
 emptyFlags =
-    { out = Nothing, elm = Nothing, minify = False, host = Nothing, port_ = Nothing, proxy = [], help = False, positionals = [] }
+    { out = Nothing, elm = Nothing, minify = False, host = Nothing, port_ = Nothing, proxy = [], check = False, help = False, positionals = [] }
+
+
+codecsCommand : List String -> Flags -> Maybe String -> Result String Command
+codecsCommand types flags packageJson =
+    if flags.out /= Nothing || flags.elm /= Nothing || flags.minify || flags.host /= Nothing || flags.port_ /= Nothing || not (List.isEmpty flags.proxy) then
+        Err ("jorn codecs takes only types and --check.\n\n" ++ usage)
+
+    else
+        settings packageJson
+            |> Result.map
+                (\config ->
+                    Codecs
+                        { types =
+                            if List.isEmpty types then
+                                config.codecs
+
+                            else
+                                types
+                        , check = flags.check
+                        }
+                )
 
 
 withSettings : String -> Maybe String -> Flags -> Maybe String -> Result String Command
@@ -147,9 +183,13 @@ choose name site flags config =
             , host = Nothing
             , port_ = Nothing
             , proxy = []
+            , codecs = config.codecs
             }
     in
-    if name == "build" then
+    if flags.check then
+        Err ("--check is for jorn codecs.\n\n" ++ usage)
+
+    else if name == "build" then
         if flags.host /= Nothing || flags.port_ /= Nothing || not (List.isEmpty flags.proxy) then
             Err ("--host, --port and --proxy are for jorn dev.\n\n" ++ usage)
 
@@ -308,6 +348,9 @@ option name inline rest flags =
         "minify" ->
             switch (\given -> { given | minify = True })
 
+        "check" ->
+            switch (\given -> { given | check = True })
+
         "help" ->
             switch (\given -> { given | help = True })
 
@@ -414,6 +457,11 @@ setting ( key, value ) config =
                 "a number from 0 to 65535"
                 (\number -> { config | port_ = Just number })
 
+        "codecs" ->
+            read (Decode.list name)
+                "a list of types and modules, like [\"Main.Model\"]"
+                (\types -> { config | codecs = types })
+
         "proxy" ->
             read (Decode.keyValuePairs Decode.string)
                 "an object from paths to addresses, like { \"/api\": \"http://localhost:3000/api\" }"
@@ -423,7 +471,7 @@ setting ( key, value ) config =
             Err
                 ("The jorn section of package.json has "
                     ++ Encode.encode 0 (Encode.string key)
-                    ++ ", which jorn doesn't know. It takes site, out, elm, minify, host, port and proxy."
+                    ++ ", which jorn doesn't know. It takes site, out, elm, minify, host, port, proxy and codecs."
                 )
 
 
@@ -439,6 +487,9 @@ encode given =
 
         Build options ->
             Encode.object [ ( "build", encodeOptions options [ ( "minify", Encode.bool options.minify ) ] ) ]
+
+        Codecs { types, check } ->
+            Encode.object [ ( "codecs", Encode.object [ ( "types", Encode.list Encode.string types ), ( "check", Encode.bool check ) ] ) ]
 
         Dev options ->
             Encode.object
@@ -462,5 +513,11 @@ encodeOptions options more =
             , Maybe.map (\out -> ( "out", Encode.string out )) options.out
             , Maybe.map (\elm -> ( "elm", Encode.string elm )) options.elm
             ]
+            ++ (if List.isEmpty options.codecs then
+                    []
+
+                else
+                    [ ( "codecs", Encode.list Encode.string options.codecs ) ]
+               )
             ++ more
         )

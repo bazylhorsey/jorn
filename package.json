@@ -9,6 +9,7 @@
     "./client": "./client/jorn.ts",
     "./server": "./server/jorn.ts",
     "./build": "./cli/build.ts",
+    "./codecs": "./cli/codecs.ts",
     "./dev": "./cli/dev.ts"
   },
   "bin": {
@@ -18,7 +19,7 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "package": "rm -rf dist && tsc -p tsconfig.release.json && cd cli/elm && elm make src/Main.elm --optimize --output=../../dist/cli/cli.js && cd ../.. && cp package.json README.md LICENSE dist && cd dist && npm pkg delete private scripts devDependencies && npm pkg set exports[./client]=./client/jorn.js exports[./server]=./server/jorn.js exports[./build]=./cli/build.js exports[./dev]=./cli/dev.js bin.jorn=cli/jorn.js && npm pack --pack-destination .."
+    "package": "rm -rf dist && tsc -p tsconfig.release.json && cd cli/elm && elm make src/Main.elm --optimize --output=../../dist/cli/cli.js && cd ../.. && cp package.json README.md LICENSE dist && cd dist && npm pkg delete private scripts devDependencies && npm pkg set exports[./client]=./client/jorn.js exports[./server]=./server/jorn.js exports[./build]=./cli/build.js exports[./codecs]=./cli/codecs.js exports[./dev]=./cli/dev.js bin.jorn=cli/jorn.js && npm pack --pack-destination .."
   },
   "dependencies": {
     "ws": "8.23.1"
