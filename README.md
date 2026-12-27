@@ -222,7 +222,7 @@ Server components already need no API layer: `update` runs on the server, and on
 Jorn exists because of work it borrows from directly.
 
 - **[Elm](https://elm-lang.org)** and The Elm Architecture, which make everything above possible.
-- **[Lustre](https://github.com/lustre-labs/lustre)** for Gleam is the model for Jorn's API. The module layout (`Element`, `Attribute`, `Event`, `Effect`, `Component`, `ServerComponent`, `Dev.Query`, `Dev.Simulate`), components as custom elements, and server components over WebSocket, server-sent events or polling all follow Lustre's design.
+- **[Lustre](https://github.com/lustre-labs/lustre)** for Gleam is the model for Jorn's API. The module layout (`Element`, `Attribute`, `Event`, `Effect`, `Component`, `ServerComponent`, `Dev.Query`, `Dev.Simulate`), components as custom elements, and server components over WebSocket, server-sent events or polling all follow Lustre's design. Parts of Jorn, including `Dev.Query` and `Dev.Simulate`, are derived from Lustre's code, and its copyright and license notice is in [LICENSE](https://github.com/bazylhorsey/jorn/blob/main/LICENSE).
 - **[Lamdera](https://lamdera.com)** proved typed, schema-free client/server communication and type-checked migrations ("Evergreen") in Elm.
 - **[elm-pages](https://elm-pages.com)** proved full-stack Elm with server rendering and hydration, without forking the language's guarantees.
 
@@ -232,4 +232,4 @@ Issues and pull requests are welcome. See [CONTRIBUTING.md](https://github.com/b
 
 ## License
 
-[BSD-3-Clause](https://github.com/bazylhorsey/jorn/blob/main/LICENSE)
+[BSD-3-Clause](https://github.com/bazylhorsey/jorn/blob/main/LICENSE). Parts of Jorn are derived from [Lustre](https://github.com/lustre-labs/lustre), copyright 2022 Hayleigh Thompson, under the MIT License. The same file has its full notice.
