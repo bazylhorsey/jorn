@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- `LICENSE` now has Lustre's copyright and MIT license notice, since parts of Jorn, including `Jorn.Dev.Query` and `Jorn.Dev.Simulate`, are derived from it. The README says so too.
 - `Static.compile` takes TypeScript as well as Elm. A `.ts` or `.mts` file is compiled by taking its types out, as `jorn build` already does with `client/jorn.ts`, so a site's own scripts, like the `start` call that hands a page to its app, can have types with nothing to install. Only types come out, so on Node and Deno an `enum` or a `namespace` stops the build with a message, and nothing is bundled. The paths it quotes from the root get `?v=` and a hash, as strings in a page's inline scripts do, so its `import { start } from "/jorn.js"` loads the `jorn.js` the page was built with, and a path the site doesn't have is a warning. `--minify` minifies it as a module, and a minified `jorn.js` keeps what it imports, but not what it only imports as a type.
 
 ## 1.0.2 (2026-12-04)
