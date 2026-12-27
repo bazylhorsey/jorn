@@ -10,7 +10,7 @@ A path is a list of child indices from the root. The root is `[]`. `[1, 0]` is t
 
 Fragments, keys and memos never appear on the wire. Before diffing or encoding, a fragment's children are spliced into its parent's child list, at any depth, and `none` (the empty fragment) disappears. Paths count the spliced children.
 
-A view's root is always a single node. A fragment at the root becomes an empty text node if it has no children, its child if it has one, and otherwise a `jorn-fragment` element with `style="display: contents"` holding the children.
+A view's root is always a single node. A fragment at the root becomes an empty text node if it has no children, and otherwise a `jorn-fragment` element with `style="display: contents"` holding them, even if there's only one.
 
 A memo (`Element.memo`) is encoded as the node it builds, which is always a single node, rooted like a whole view. A memo whose dependencies didn't change gives no patches.
 
@@ -254,7 +254,7 @@ A `client` or `call` instruction that names one of the server's own effects runs
 
 **Gaps.** The numbers count up by one, so a patch or a navigation numbered past the next one means a message went missing on the way. The page reconnects, as after a drop, and the session sends it again. A `mount` needs nothing from before it.
 
-The server closes the socket with 1002 if the first message isn't a `join` for a protocol it speaks, 1007 if a message isn't JSON, 1008 if it won't let the page in or the page sends too many messages (the `painted` messages the server asked for don't count), 1009 if a message is too big, 1013 if it's running as many sessions as it allows, and 1011 if the session can't start. A page doesn't reconnect after 1002, 1007 or 1008.
+The server closes the socket with 1002 if the first message isn't a `join` for a protocol it speaks, 1007 if a message isn't JSON, 1008 if it won't let the page in or the page sends too many messages (the `painted` messages the server asked for don't count), 1009 if a message is too big, 1013 if it's running as many sessions as it allows, and 1011 if the session can't start. A page doesn't reconnect after 1002, 1007 or 1008. A websocket that comes from an origin the server doesn't take is refused before it opens, with HTTP status 403, and so is one to a server that doesn't take websockets, with 404. A browser doesn't tell the page why, so it keeps trying, as when the server can't be reached.
 
 ### Server-sent events and polling
 

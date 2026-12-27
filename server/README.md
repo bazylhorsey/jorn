@@ -39,7 +39,7 @@ Or put it anywhere in a page, or in a Jorn app's view, as an element, with `Jorn
 It's `jorn/server` in the package each release attaches, which brings its one dependency, [ws](https://github.com/websockets/ws). It needs Node 22.18 or newer, Deno or Bun:
 
 ```
-npm install https://github.com/bazylhorsey/jorn/releases/download/1.0.2/jorn-1.0.2.tgz
+npm install https://github.com/bazylhorsey/jorn/releases/download/1.0.3/jorn-1.0.3.tgz
 ```
 
 From a clone of this repository, run `npm install` at its root, and import this file, which Node runs as it is.
@@ -151,7 +151,7 @@ stream(document.getElementById("app"), "/app", { transport: "sse" }); // or "pol
 <jorn-server-component route="/app" transport="polling"></jorn-server-component>
 ```
 
-`attach` takes all three unless you list the ones it should in `transports`, like `transports: ["websocket"]`. A page that asks for another is turned away.
+`attach` takes all three unless you list the ones it should in `transports`, like `transports: ["websocket"]`. A page that asks for server-sent events or polling where they aren't listed is turned away, and stays closed. A websocket that isn't listed is refused before it opens, which looks to the page like a server it can't reach, so it keeps trying: give `stream` a transport your server takes.
 
 `attach` serves all three on the same `path`, and nothing else changes: sessions resume after drops, and the origin check, `authorize` and the limits apply as they do to sockets. The requests go to `path` with a `jorn` parameter, which `attach` answers before your server's own request handlers see them, so attach it once they're in place, as `createServer(handler)` does. A poll waits up to `poll` milliseconds (25 seconds) for something to send. Browsers open at most six HTTP/1.1 connections to a server, and each page's event stream or waiting poll holds one, so serve them over HTTP/2 if people open many pages at once.
 

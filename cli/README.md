@@ -4,10 +4,10 @@ The `jorn` command, for static sites: `jorn build` writes one, and `jorn dev` se
 
 ## Building a site
 
-Each release has the command in its package, `jorn-1.0.2.tgz`. Install it once in the folder with your app's `elm.json`, giving `npm install` the package's address on the release, and run it there:
+Each release has the command in its package, `jorn-1.0.3.tgz`. Install it once in the folder with your app's `elm.json`, giving `npm install` the package's address on the release, and run it there:
 
 ```
-npm install --save-dev https://github.com/bazylhorsey/jorn/releases/download/1.0.2/jorn-1.0.2.tgz
+npm install --save-dev https://github.com/bazylhorsey/jorn/releases/download/1.0.3/jorn-1.0.3.tgz
 npx jorn build
 ```
 
@@ -39,9 +39,11 @@ It compiles the site with `elm make --optimize` and runs it in the same process.
 
 The site is put together next to the output folder, and replaces it only once it's whole, so a build that fails leaves the last one as it was.
 
+To look at the site, serve the folder with any static file server, such as `python3 -m http.server --directory build 8080`.
+
 ## Minified jorn.js
 
-With `--minify`, `jorn.js` keeps only the functions the site imports from it by name, like `start` in `import { start } from "/jorn.js"`, and what they use. A site whose pages only start apps leaves out the code for components and server components, which takes `jorn.js` from about 11 KB to about 7 KB gzipped. `jorn build` reads the scripts in your pages, every `.js`, `.mjs` and HTML file the site copies or writes, and every TypeScript module it compiles, and says what it kept. An `import type` from `jorn.js` doesn't count, since it's gone once the types are.
+With `--minify`, `jorn.js` keeps only the functions the site imports from it by name, like `start` in `import { start } from "/jorn.js"`, and what they use. A site whose pages only start apps leaves out the code for components and server components, which takes `jorn.js` from about 12.5 KB to about 8.6 KB gzipped, with the 1.4 KB of licenses at its top. `jorn build` reads the scripts in your pages, every `.js`, `.mjs` and HTML file the site copies or writes, and every TypeScript module it compiles, and says what it kept. An `import type` from `jorn.js` doesn't count, since it's gone once the types are.
 
 `jorn.js` stays whole when something in the site loads it without naming what it uses, like `import * as Jorn from "/jorn.js"`, `import("/jorn.js")` or a script whose `src` is `jorn.js`, since that could use any of it. Any other mention of `jorn.js` in a script or in a tag's attributes counts the same. It also stays whole when nothing in the site imports from it, since then something else must. A page's text can mention `jorn.js`, and a `<link>` can refer to it, like a `modulepreload`, without changing what it keeps.
 
@@ -86,8 +88,6 @@ For a site with CSS of its own, importing only Tailwind's utilities leaves out i
 
 body { margin: 0; }
 ```
-
-To look at it, serve the folder with any static file server, such as `python3 -m http.server --directory build 8080`.
 
 ## Working on a site
 

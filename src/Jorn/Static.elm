@@ -8,7 +8,7 @@ module Jorn.Static exposing
 {-| Build an app as a static site: a folder of HTML pages, scripts and
 other files that any static host serves as they are, like GitHub Pages.
 
-A site is a small Elm program of its own, which `jorn build` runs in Node.
+A site is a small Elm program of its own, which `jorn build` compiles and runs.
 It lists the pages, each a whole HTML document, and the files that go next
 to them:
 

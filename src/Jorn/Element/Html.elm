@@ -815,7 +815,7 @@ tr =
 
 
 {-| `<button>`. In a form, it submits the form, unless its `type_` is
-`"button"`.
+`"button"` or `"reset"`.
 -}
 button : List (Attribute msg) -> List (Element msg) -> Element msg
 button =

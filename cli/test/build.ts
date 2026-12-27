@@ -224,11 +224,23 @@ check(!existsSync(join(out, "stale.txt")), "a build replaces what was there");
 // With minify, the compiled app and jorn.js shrink and still work, and pages
 // get the hash of the files as they're served.
 const plain = { app: read("app.js").length, jorn: read("jorn.js").length };
+// Jorn's license and Lustre's, which every copy of the code has to carry.
+const licenses = readFileSync(join(jorn, "LICENSE"), "utf8");
+const [bsd, mit] = [licenses.slice(0, licenses.indexOf("\n\n-----")), licenses.slice(licenses.indexOf("Copyright 2022 Hayleigh Thompson"))].map((text) => text.trim());
+function hasNotices(script) {
+  const comment = /^\/\*![^]*?\*\//.exec(script)?.[0].replace(/^ \* ?/gm, "") ?? "";
+  return comment.includes(bsd) && comment.includes(mit);
+}
+const appNotice = /^\/\*! Includes Jorn, copyright .* Bazyl Horsey, .* Lustre, copyright 2022 Hayleigh Thompson, MIT\./;
+check(mit.includes("WITHOUT WARRANTY OF ANY KIND") && hasNotices(read("jorn.js")), "jorn.js carries Jorn's license and Lustre's in full", { top: read("jorn.js").slice(0, 200) });
+check(appNotice.test(read("app.js")), "and the compiled app says what it's under", { top: read("app.js").slice(0, 200) });
 await build({ cwd: project, site: "src/Good.elm", elm, minify: true, terser, log: { info() {}, warn() {} } });
 check(read("app.js").length < plain.app / 2, "minify more than halves the compiled app", { before: plain.app, after: read("app.js").length });
 // Bun's transpiler takes jorn.ts's comments out with its types, where Node
 // leaves them, so it starts smaller there.
 check(read("jorn.js").length < plain.jorn * 0.6, "and shrinks jorn.js", { before: plain.jorn, after: read("jorn.js").length });
+check(hasNotices(read("jorn.js")) && read("jorn.js").split("Hayleigh Thompson").length === 2, "minified, jorn.js carries both licenses, once", { top: read("jorn.js").slice(0, 200) });
+check(appNotice.test(read("app.js")), "and so does the minified app's notice", { top: read("app.js").slice(0, 200) });
 check(read("index.html").includes(`src="/project/app.js?v=${version("app.js")}"`), "a page gets the minified script's hash");
 check(read("style.css") === "body { color: red; }\n", "minify leaves stylesheets alone");
 const { Elm } = createRequire(import.meta.url)(join(out, "app.js"));

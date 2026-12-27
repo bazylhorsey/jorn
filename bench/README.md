@@ -53,18 +53,20 @@ Median main thread time over 10 runs, in milliseconds, in Chromium 158.0.8127.36
 
 ## Reading them
 
-Jorn takes between 1.1 and 1.8 times as long as elm/html. Jorn is a pure Elm
-package: its view is diffed in Elm, the patches cross a port as JSON, and a
-small patcher in the page applies them. elm/html does both in its runtime's
-JavaScript. So each change costs Jorn more, and the difference shows most where
-many elements are created: every new element is built in Elm, encoded, and then
-created in the page.
+Jorn takes between 1.1 and 1.8 times as long as elm/html. With the rows in a
+memo, against elm/html's rows in lazy, it takes between 1.3 and 2.8 times as
+long. Jorn is a pure Elm package: its view is diffed in Elm, the patches cross
+a port as JSON, and a small patcher in the page applies them. elm/html does
+both in its runtime's JavaScript. So each change costs Jorn more, and the
+difference shows most where many elements are created: every new element is
+built in Elm, encoded, and then created in the page.
 
-Where a change touches a few rows, Jorn is within 6 milliseconds of elm/html.
-Attributes that are the same as last time are compared one by one and skipped,
-and children whose keys didn't change at either end of a list are diffed in
-place, so selecting, updating, removing and clearing rows do little more than
-walk the table.
+Without memos, updating every 10th row, selecting, removing and clearing take
+at most 6 milliseconds longer than in elm/html, and swapping two rows takes 17
+longer. Attributes that are the same as last time are compared one by one and
+skipped, and children whose keys didn't change at either end of a list are
+diffed in place, so selecting, updating, removing and clearing rows do little
+more than walk the table.
 
 Keyed children are matched by sorting their keys, and placed with a longest
 increasing run and a Fenwick tree, so reordering n children takes O(n log n),
