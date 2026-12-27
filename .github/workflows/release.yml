@@ -1,18 +1,27 @@
 name: Release
-# Pushing a version's tag, like 1.2.0, releases that version: the GitHub
-# release, then the Elm package. Releases here are immutable, so once one is
-# published it takes no more files: the workflow makes the release with its
-# files already on it.
+# Running this from the Actions page releases the version on main, and tags it.
+# Pushing a version's tag, like 1.2.0, releases that version too. Either way
+# it's the GitHub release, then the Elm package. Releases here are immutable,
+# so once one is published it takes no more files: the workflow makes the
+# release with its files already on it.
 on:
   push:
     tags: ["[0-9]+.[0-9]+.[0-9]+"]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: The version to release, as in package.json. It can't be taken back.
+        required: true
+        type: string
 permissions:
   contents: write
+  actions: read
+concurrency: release
 jobs:
   release:
     runs-on: ubuntu-latest
     env:
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ inputs.version || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -20,12 +29,34 @@ jobs:
           node-version: 22
       - name: Check the tag is package.json's version
         run: test "$(node -p 'require("./package.json").version')" = "$TAG"
+      - name: Check that main can be released
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          fail() { echo "::error::$1"; exit 1; }
+          test "$GITHUB_REF" = refs/heads/main || fail "Releases are made from main, not $GITHUB_REF_NAME."
+          grep -qF "## $TAG " CHANGELOG.md || fail "CHANGELOG.md has no section for $TAG."
+          if gh release view "$TAG" > /dev/null 2>&1; then fail "$TAG is already released."; fi
+          # A run that stopped between tagging and releasing can be run again.
+          tagged=$(git ls-remote origin "refs/tags/$TAG")
+          test -z "$tagged" || test "${tagged%%[[:space:]]*}" = "$GITHUB_SHA" || fail "The tag $TAG already exists, and isn't this commit."
+          ci=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?head_sha=$GITHUB_SHA&event=push" --jq '.workflow_runs[0].conclusion // "not finished"')
+          test "$ci" = success || fail "CI has to pass on this commit first. It's $ci."
+        env:
+          GH_TOKEN: ${{ github.token }}
       - run: npm ci
       - name: Build the package
         run: npm run package
       - name: Install it in an empty project and use it
         run: node package.ts
         working-directory: cli/test
+      # A tag made with the workflow's token doesn't start the workflow again.
+      - name: Tag the commit
+        if: github.event_name == 'workflow_dispatch'
+        run: |
+          test -n "$(git ls-remote origin "refs/tags/$TAG")" ||
+            gh api "repos/$GITHUB_REPOSITORY/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA"
+        env:
+          GH_TOKEN: ${{ github.token }}
       - name: Take the version's part of the changelog for the notes
         run: |
           awk -v heading="## $TAG " 'index($0, "## ") == 1 { if (notes) exit; notes = index($0, heading) == 1; next } notes' CHANGELOG.md > notes.md
@@ -40,9 +71,11 @@ jobs:
     permissions:
       contents: read
     env:
-      TAG: ${{ github.ref_name }}
+      TAG: ${{ inputs.version || github.ref_name }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ env.TAG }}
       # elm publish compares the code with the object GitHub's API names for
       # the tag. For an annotated tag that is the tag object, not its commit,
       # and checkout fetches only the commit, so the check fails as "local
