@@ -641,9 +641,11 @@ export function connect(
       if (dom.innerHTML !== reparsed(dom, node.html)) dom.innerHTML = node.html;
     } else {
       rawHtml.delete(dom);
-      // A textarea's value is its content in HTML, and an attribute in a view.
+      // A textarea's value is its content in HTML, and an attribute in a view,
+      // and the browser copies the selected option into a selectedcontent.
       const children = node.children ?? [];
-      if (!(html && tag === "textarea" && children.length === 0)) adoptChildren(dom, children);
+      const filled = html && (tag === "textarea" || tag === "selectedcontent");
+      if (!(filled && children.length === 0)) adoptChildren(dom, children);
     }
 
     // Live state only where the attribute changed, so what the user typed or

@@ -6,12 +6,16 @@ module Jorn.Element.MathMl exposing
     , msub, msup, msubsup, munder, mover, munderover, mmultiscripts, mprescripts
     , mtable, mtr, mtd
     , semantics, annotation, annotationXml
+    , a, maction
     )
 
-{-| One function per MathML element, each in the MathML namespace. Attributes
-go through `Jorn.Attribute.attribute`:
+{-| One function per MathML element, each in the MathML namespace. MathML's own
+attributes are in `Jorn.Attribute.MathMl`:
 
-    MathMl.math [ Attribute.attribute "display" "block" ]
+    import Jorn.Attribute.MathMl as MathAttr
+    import Jorn.Element.MathMl as MathMl
+
+    MathMl.math [ MathAttr.display "block" ]
         [ MathMl.msup []
             [ MathMl.mi [] [ Element.text "x" ]
             , MathMl.mn [] [ Element.text "2" ]
@@ -19,8 +23,7 @@ go through `Jorn.Attribute.attribute`:
         ]
 
 These are the elements of MathML Core, the part of MathML that browsers
-render, except `a` and `maction`. Those and anything else work through
-`Jorn.Element.namespaced` with `namespace`.
+render. Anything else works through `Jorn.Element.namespaced` with `namespace`.
 
 
 # Namespace
@@ -65,6 +68,11 @@ and the ones before it.
 `annotation` or `annotationXml`.
 
 @docs semantics, annotation, annotationXml
+
+
+# Links and actions
+
+@docs a, maction
 
 -}
 
@@ -292,3 +300,20 @@ annotation =
 annotationXml : List (Attribute msg) -> List (Element msg) -> Element msg
 annotationXml =
     namespaced namespace "annotation-xml"
+
+
+{-| `<a>`, a link around part of an expression. It takes `Attribute.href` and
+the other attributes of a link. It's new, and a browser that doesn't have it yet
+shows the expression without the link.
+-}
+a : List (Attribute msg) -> List (Element msg) -> Element msg
+a =
+    namespaced namespace "a"
+
+
+{-| `<maction>`, an expression with others to switch to. MathML Core has browsers
+show only the first, so to switch between them, choose in your `view` instead.
+-}
+maction : List (Attribute msg) -> List (Element msg) -> Element msg
+maction =
+    namespaced namespace "maction"

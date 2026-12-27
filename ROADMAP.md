@@ -11,9 +11,9 @@ Statuses: **done** is available today. **partial** is available with a stated di
 | Elements with any tag (`element`) and namespaced elements (`namespaced`) | done | For custom elements, and anything the modules below don't have. |
 | Text nodes | done | |
 | `Element.map` | partial | Eager: walks the subtree, but not into memos, which map what they build when they build it. A fully lazy map needs kernel code, which a pure package can't use. |
-| HTML element helpers | done | `Jorn.Element.Html` has the HTML standard's elements, except the new `selectedcontent`. Void elements (`br`, `img`, `input`, ...) take only attributes. |
-| SVG element helpers | done | `Jorn.Element.Svg`, and functions for SVG's attributes in `Jorn.Attribute.Svg`. |
-| MathML element helpers | done | `Jorn.Element.MathMl`, the elements of MathML Core, except `a` and `maction`. Attributes go through `Attribute.attribute`. |
+| HTML element helpers | done | `Jorn.Element.Html` has every element in the HTML standard. Void elements (`br`, `img`, `input`, ...) take only attributes. |
+| SVG element helpers | done | `Jorn.Element.Svg`, and SVG 2's attributes in `Jorn.Attribute.Svg`, apart from the `xlink:` and `xml:` ones it deprecates. |
+| MathML element helpers | done | `Jorn.Element.MathMl`, the elements of MathML Core, and its attributes in `Jorn.Attribute.MathMl`. |
 | `none`, `fragment` and `advanced` | done | Fragments are spliced into their parent before diffing, so they never appear on the wire. |
 | Keyed children | done | `Jorn.Element.Keyed`. Moves DOM nodes instead of rewriting them, with the fewest moves the order allows. |
 | Memoized subtrees | done | `Element.memo`, with JSON values as dependencies, compared by their encoding. While they're the same, the subtree isn't built or diffed, and events inside it don't build it either. |
@@ -30,7 +30,7 @@ Statuses: **done** is available today. **partial** is available with a stated di
 | `id`, `href`, `type_`, `name`, `placeholder`, `for` | done | |
 | `value`, `checked`, `disabled` | done | Encoded so server-rendered HTML and the live DOM agree. |
 | Global attributes (`style`, `title`, `hidden`, `tabindex`, `lang`, `data-*`, ...) | done | `style` declarations accumulate into one attribute, like `class`. `Attribute.none` for conditionals. |
-| Form, media, link, and table attributes | done | The common ones. Others, like `sandbox`, `srcdoc`, `async`, `defer`, `kind`, `start` and `coords`, go through `attribute`. Plus `defaultValue`, `defaultChecked` and `defaultSelected` for controls you don't keep in step with your model. |
+| Form, media, link, and table attributes | done | Every one in the HTML standard, with those of frames, scripts, lists and image maps. Plus `defaultValue`, `defaultChecked` and `defaultSelected` for controls you don't keep in step with your model. |
 | ARIA attributes and `role` | done | One function per ARIA attribute, all taking a `String`, plus `aria` for any other. |
 
 ## Events

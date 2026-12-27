@@ -13,7 +13,7 @@ module Jorn.Element.Html exposing
     , del, ins
     , caption, col, colgroup, table, tbody, td, tfoot, th, thead, tr
     , button, datalist, fieldset, form, input, label, legend, meter, optgroup
-    , option, output, progress, select, textarea
+    , option, output, progress, select, selectedcontent, textarea
     , details, dialog, summary
     , slot, template
     )
@@ -89,7 +89,7 @@ goes inside with `Jorn.Element.Svg` and `Jorn.Element.MathMl`.
 # Forms
 
 @docs button, datalist, fieldset, form, input, label, legend, meter, optgroup
-@docs option, output, progress, select, textarea
+@docs option, output, progress, select, selectedcontent, textarea
 
 
 # Interactive
@@ -911,6 +911,25 @@ with `multiple`.
 select : List (Attribute msg) -> List (Element msg) -> Element msg
 select =
     element "select"
+
+
+{-| `<selectedcontent>`, a copy of what's in the selected `option`, for the
+`button` of a `select` you style yourself. The browser fills it in, so it takes
+no children:
+
+    Html.select [ Event.onChange Chose ]
+        [ Html.button [] [ Html.selectedcontent [] ]
+        , Html.option [ Attribute.value "tea" ] [ teaIcon, Element.text "Tea" ]
+        , Html.option [ Attribute.value "coffee" ] [ coffeeIcon, Element.text "Coffee" ]
+        ]
+
+The button only shows where the browser supports `appearance: base-select` and
+your CSS sets it on the `select`. Other browsers show an ordinary `select`.
+
+-}
+selectedcontent : List (Attribute msg) -> Element msg
+selectedcontent attributes =
+    element "selectedcontent" attributes []
 
 
 {-| `<textarea>`, a text field of several lines.
