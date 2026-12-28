@@ -18,7 +18,10 @@
 // `out` once it's whole. A build that fails leaves the last one where it was.
 //
 // A stylesheet that imports Tailwind CSS is built with the Tailwind CLI on
-// its way into the site, so it holds the classes the views use.
+// its way into the site, so it holds the classes the views use. A script
+// the site compiles from TypeScript has its types taken out, as jorn.js
+// does, and the hashes of the site's files added to the URLs it quotes, as
+// a page's inline scripts do.
 //
 // Minified, jorn.js keeps only what the site's pages and scripts import from
 // it, so a site that only starts apps doesn't ship the code for components
@@ -71,11 +74,15 @@ export type BuildOptions = {
 /** The pages, rendered, the second time the site ran. */
 type Rendered = { pages: { to: string[]; html: string }[]; warnings: string[] };
 
-/** One file of the site: copied, compiled, written, or jorn.js. `scan` says whether it can import from jorn.js. */
-type Step = { to: string[]; scan: boolean } & ({ copy: string; file: string[] } | { compile: string } | { text: string } | { patcher: true });
+/**
+ * One file of the site: copied, compiled, written, or jorn.js. `scan` says
+ * whether it can import from jorn.js, and `typescript` that a source to
+ * compile is TypeScript rather than Elm.
+ */
+type Step = { to: string[]; scan: boolean } & ({ copy: string; file: string[] } | { compile: string; typescript?: true } | { text: string } | { patcher: true });
 
-/** Where each file goes, from the command's Elm side. */
-type Plan = { steps: Step[]; pages: string[][]; summary: string };
+/** Where each file goes, from the command's Elm side, and the path the site is served from. */
+type Plan = { steps: Step[]; pages: string[][]; base: string; summary: string };
 
 /**
  * Build the site that `site`, a Jorn.Static program, describes into `out`.
@@ -83,9 +90,14 @@ type Plan = { steps: Step[]; pages: string[][]; summary: string };
  * with. `elm` is the command to compile with: by default the one npm
  * installed here or in a folder above, or else `elm`.
  *
- * With `minify`, the scripts Jorn writes, each compiled Elm program and
- * jorn.js, are minified with terser, found the same way as elm, or given as
- * `terser`. Hashes are taken after, from the files as they're served.
+ * A source to compile that ends in `.ts` or `.mts` is TypeScript: its
+ * types are taken out, as jorn.js's are, so it may only use TypeScript that
+ * adds types to JavaScript, not enums or namespaces. Its quoted paths from
+ * the root, like `"/jorn.js"` in an import, get the hashes pages' URLs get.
+ *
+ * With `minify`, the scripts Jorn writes, each compiled Elm program or
+ * TypeScript module and jorn.js, are minified with terser, found the same
+ * way as elm, or given as `terser`. Hashes are taken after, from the files as they're served.
  * jorn.js keeps only the functions that the site's pages and scripts import
  * by name, as in `import { start } from "/jorn.js"`, and what those use. It
  * stays whole when a page or script loads it without naming what it uses,
@@ -144,7 +156,7 @@ export async function build({
   if (minify) {
     const files = (await render({})).pages.map(({ to, html }) => ({ to, text: html }));
     for (const step of plan.steps) {
-      if (step.scan) files.push({ to: step.to, text: "copy" in step ? await readFile(source(cwd, step), "utf8") : (step as { text: string }).text });
+      if (step.scan) files.push({ to: step.to, text: await scanned(cwd, step) });
     }
     const trimmed = await ask<{ text: string; note: string }>({ ask: "trim", patcher: patcherText, files });
     patcherText = trimmed.text;
@@ -167,13 +179,19 @@ export async function build({
         } else {
           await copyFile(from, target);
         }
+      } else if ("compile" in step && step.typescript) {
+        log.info(`Compiling ${step.compile} to /${step.to.join("/")}${minify ? ", minified" : ""}`);
+        await writeFile(target, await stripTypes(await readFile(resolve(cwd, step.compile), "utf8"), step.compile));
+        if (minify) await minifyScript(terserCommand, target, ["--module", "--compress", "--mangle"]);
       } else if ("compile" in step) {
         log.info(`Compiling ${step.compile} to /${step.to.join("/")}${minify ? ", minified" : ""}`);
         await elmMake(elmCommand, cwd, step.compile, target);
         if (minify) await minifyScript(terserCommand, target, ["--compress", elmCompress, "--mangle"]);
+        await writeFile(target, elmNotice + (await readFile(target, "utf8")));
       } else if ("patcher" in step) {
         await writeFile(target, patcherText);
         if (minify) await minifyScript(terserCommand, target, ["--module", "--compress", "--mangle"]);
+        await writeFile(target, withNotice(await readFile(target, "utf8"), patcherText));
       } else if (isStylesheet(target) && TAILWIND.test(step.text)) {
         const name = `/${step.to.join("/")}`;
         log.info(`Building ${name} with Tailwind${minify ? ", minified" : ""}`);
@@ -192,13 +210,28 @@ export async function build({
     // The site decides which of its files' URLs get their hash.
     const hashes: Record<string, string> = {};
     for (const step of plan.steps) hashes[step.to.join("/")] = hash(await readFile(join(partial, ...step.to)));
+
+    // Scripts compiled from TypeScript get the hashes in their URLs too,
+    // then a hash of their own, as they're served.
+    const stampWarnings: string[] = [];
+    for (const step of plan.steps) {
+      if (!("compile" in step && step.typescript)) continue;
+      const name = step.to.join("/");
+      const target = join(partial, ...step.to);
+      const stamped = await ask<{ text: string; missing: string[] }>({ ask: "stamp", base: plan.base, hashes, text: await readFile(target, "utf8") });
+      await writeFile(target, stamped.text);
+      hashes[name] = hash(await readFile(target));
+      const servedFrom = plan.base === "/" ? "" : `, which is served from ${plan.base}`;
+      for (const ref of stamped.missing) stampWarnings.push(`${name} refers to ${ref}, which isn't in the site${servedFrom}.`);
+    }
+
     const rendered = await render(hashes);
     for (const page of rendered.pages) {
       const target = join(partial, ...page.to);
       await mkdir(dirname(target), { recursive: true });
       await writeFile(target, page.html);
     }
-    warnings = rendered.warnings;
+    warnings = [...stampWarnings, ...rendered.warnings];
 
     await rm(outDir, { recursive: true, force: true });
     await rename(partial, outDir);
@@ -220,13 +253,38 @@ export async function build({
  */
 export async function patcher(): Promise<string> {
   if (existsSync(patcherScript)) return readFile(patcherScript, "utf8");
-  const source = await readFile(patcherSource, "utf8");
+  const typescript = await readFile(patcherSource, "utf8");
+  return withNotice(await stripTypes(typescript, "client/jorn.ts"), typescript);
+}
+
+// The comment at the top of jorn.js, with the licenses it's under. Every copy
+// has to carry it, and Bun's transpiler and minifiers can take comments out.
+const NOTICE = /^\/\*![^]*?\*\/\n/;
+
+function withNotice(script: string, original: string): string {
+  const notice = NOTICE.exec(original)?.[0];
+  if (!notice) throw new Error("jorn.js has lost its license notice.");
+  if (NOTICE.exec(script)?.[0] === notice) return script;
+  return notice + script.replace(notice.trimEnd(), "").trimStart();
+}
+
+// elm make takes comments out too, so a compiled app says what it's under
+// here. Every site has jorn.js, which has the licenses in full.
+const elmNotice = `/*! Includes Jorn, copyright (c) 2026 Bazyl Horsey, BSD-3-Clause, and code derived from Lustre, copyright 2022 Hayleigh Thompson, MIT. The licenses are at the top of jorn.js. */
+`;
+
+/**
+ * TypeScript as JavaScript, with its types taken out. Positions stay where
+ * they were, so errors point at the same lines. `name` says which file, for
+ * the error when it can't be done.
+ */
+async function stripTypes(source: string, name: string): Promise<string> {
   // Node and Deno take the types out with stripTypeScriptTypes. Bun doesn't
   // have it, but its transpiler does the same.
   const strip = (nodeModule as { stripTypeScriptTypes?: (code: string) => string }).stripTypeScriptTypes;
   if (!strip) {
     const { Bun } = globalThis as { Bun?: { Transpiler: new (options: { loader: "ts" }) => { transformSync(code: string): string } } };
-    if (!Bun) throw new Error("Jorn: client/jorn.ts needs its types taken out, which takes Node 22.13 or newer, Deno or Bun");
+    if (!Bun) throw new Error(`Jorn: ${name} needs its types taken out, which takes Node 22.13 or newer, Deno or Bun`);
     return new Bun.Transpiler({ loader: "ts" }).transformSync(source);
   }
   // Node calls this experimental, and says so the first time it's used.
@@ -235,6 +293,8 @@ export async function patcher(): Promise<string> {
   process.emitWarning = () => {};
   try {
     return strip(source);
+  } catch (error) {
+    throw new Error(`${name} can't have its types taken out: ${(error as Error).message}`);
   } finally {
     process.emitWarning = emitWarning;
   }
@@ -321,6 +381,15 @@ async function planSite(site: string, described: unknown, cwd: string, outDir: s
 // The file a step copies: the source, or a file in the source's folder.
 function source(cwd: string, step: { copy: string; file: string[] }) {
   return join(resolve(cwd, step.copy), ...step.file);
+}
+
+// The text of a file that can import from jorn.js, to read what it imports:
+// what's copied, a TypeScript source without its types, so an `import type`
+// doesn't count, or what's written.
+async function scanned(cwd: string, step: Step): Promise<string> {
+  if ("copy" in step) return readFile(source(cwd, step), "utf8");
+  if ("compile" in step) return stripTypes(await readFile(resolve(cwd, step.compile), "utf8"), step.compile);
+  return (step as { text: string }).text;
 }
 
 function hash(contents: Buffer) {

@@ -4,27 +4,32 @@ module Jorn.Attribute exposing
     , class, classes, id, style, styles, title, lang, dir, data, tabindex, hidden, inert
     , accesskey, autocapitalize, autocorrect, autofocus, contenteditable, draggable
     , enterkeyhint, inputmode, spellcheck, translate, writingsuggestions
+    , headingoffset, headingreset
     , popover, closedby, command, commandfor
-    , itemid, itemprop, itemscope, itemtype
-    , is, nonce
+    , itemid, itemprop, itemref, itemscope, itemtype
+    , is, nonce, customelementregistry
     , href, type_, name, placeholder, for
     , value, checked, disabled
-    , open, target, download, ping, rel, hreflang, referrerpolicy
-    , as_, blocking, integrity
+    , open, target, download, ping, rel, hreflang, referrerpolicy, shape, coords
+    , as_, blocking, integrity, imagesrcset, imagesizes, color
+    , async, defer, nomodule
     , alt, src, srcset, sizes, crossorigin, usemap, ismap, width, height
     , decoding, loading, fetchpriority, autoplay, controls, loop, muted
-    , playsinline, poster, preload
+    , playsinline, poster, preload, kind, srclang, default
+    , allow, allowfullscreen, sandbox, srcdoc, objectData
     , action, method, enctype, acceptCharset, novalidate, autocomplete, accept
     , required, readonly, multiple, min, max, step, minlength, maxlength
     , pattern, size, cols, rows, list, dirname, form, formaction, formenctype
     , formmethod, formnovalidate, formtarget, popovertarget, popovertargetaction
-    , alpha, colorspace
-    , selected
+    , alpha, colorspace, switch, wrap, low, high, optimum
+    , selected, label
     , defaultValue, defaultChecked, defaultSelected
     , httpEquiv, content, charset, media
     , shadowrootmode, shadowrootdelegatesfocus, shadowrootclonable
-    , shadowrootserializable
+    , shadowrootserializable, shadowrootslotassignment
+    , shadowrootcustomelementregistry
     , colspan, rowspan, span, headers, scope, abbr
+    , start, reversed
     , cite, datetime
     , role, aria
     , ariaActivedescendant, ariaAtomic, ariaAutocomplete, ariaBraillelabel
@@ -40,7 +45,8 @@ module Jorn.Attribute exposing
     , ariaSort, ariaValuemax, ariaValuemin, ariaValuenow, ariaValuetext
     )
 
-{-| Attributes and properties.
+{-| Attributes and properties. Every attribute in the HTML standard has a
+function here, apart from `slot`, which is `Component.slot`.
 
 Attributes are strings and show up in server-rendered HTML. Properties are
 JSON values set directly on the DOM object, which is what you want for live
@@ -82,6 +88,11 @@ These work on any element.
 @docs enterkeyhint, inputmode, spellcheck, translate, writingsuggestions
 
 
+# Headings
+
+@docs headingoffset, headingreset
+
+
 # Popovers and commands
 
 @docs popover, closedby, command, commandfor
@@ -89,12 +100,14 @@ These work on any element.
 
 # Microdata
 
-@docs itemid, itemprop, itemscope, itemtype
+@docs itemid, itemprop, itemref, itemscope, itemtype
 
 
 # Other global attributes
 
-@docs is, nonce
+`slot`, `part` and `exportparts` are in `Jorn.Component`.
+
+@docs is, nonce, customelementregistry
 
 
 # Element attributes
@@ -112,19 +125,25 @@ each function for details.
 
 # Links
 
-@docs open, target, download, ping, rel, hreflang, referrerpolicy
+@docs open, target, download, ping, rel, hreflang, referrerpolicy, shape, coords
 
 
 # Resources
 
-@docs as_, blocking, integrity
+@docs as_, blocking, integrity, imagesrcset, imagesizes, color
+@docs async, defer, nomodule
 
 
 # Images and media
 
 @docs alt, src, srcset, sizes, crossorigin, usemap, ismap, width, height
 @docs decoding, loading, fetchpriority, autoplay, controls, loop, muted
-@docs playsinline, poster, preload
+@docs playsinline, poster, preload, kind, srclang, default
+
+
+# Frames and objects
+
+@docs allow, allowfullscreen, sandbox, srcdoc, objectData
 
 
 # Forms
@@ -133,12 +152,12 @@ each function for details.
 @docs required, readonly, multiple, min, max, step, minlength, maxlength
 @docs pattern, size, cols, rows, list, dirname, form, formaction, formenctype
 @docs formmethod, formnovalidate, formtarget, popovertarget, popovertargetaction
-@docs alpha, colorspace
+@docs alpha, colorspace, switch, wrap, low, high, optimum
 
 
 # Selection
 
-@docs selected
+@docs selected, label
 
 
 # Initial values
@@ -156,12 +175,18 @@ For controls you don't want to keep in step with your model.
 # Templates
 
 @docs shadowrootmode, shadowrootdelegatesfocus, shadowrootclonable
-@docs shadowrootserializable
+@docs shadowrootserializable, shadowrootslotassignment
+@docs shadowrootcustomelementregistry
 
 
 # Tables
 
 @docs colspan, rowspan, span, headers, scope, abbr
+
+
+# Lists
+
+@docs start, reversed
 
 
 # Quotes and dates
@@ -605,6 +630,23 @@ writingsuggestions on =
     Vdom.Attr "writingsuggestions" (trueFalse on)
 
 
+{-| How many levels to add to the headings inside the element, from 0 to 8, so an
+`h1` in it counts as an `h2` with `1`. It's new, so check that the browsers you
+need have it.
+-}
+headingoffset : Int -> Attribute msg
+headingoffset n =
+    Vdom.Attr "headingoffset" (String.fromInt n)
+
+
+{-| Start the headings inside the element again from their own levels, whatever
+`headingoffset` the elements around it have. It's as new as `headingoffset`.
+-}
+headingreset : Bool -> Attribute msg
+headingreset =
+    booleanAttributeWith "headingreset" "headingReset"
+
+
 {-| Make the element a popover: `"auto"`, `"manual"` or `"hint"`.
 -}
 popover : String -> Attribute msg
@@ -648,6 +690,14 @@ itemprop =
     Vdom.Attr "itemprop"
 
 
+{-| Ids of elements outside a microdata item that hold more of its properties,
+separated by spaces.
+-}
+itemref : String -> Attribute msg
+itemref =
+    Vdom.Attr "itemref"
+
+
 {-| Encoded the same way as `checked`.
 -}
 itemscope : Bool -> Attribute msg
@@ -676,6 +726,19 @@ stylesheets.
 nonce : String -> Attribute msg
 nonce =
     Vdom.Attr "nonce"
+
+
+{-| Leave the custom elements in the element for a script to define, with a
+registry of its own. The browser reads it from HTML, so it's for a page's
+pre-rendered HTML, and does nothing on an element the page adds.
+-}
+customelementregistry : Bool -> Attribute msg
+customelementregistry on =
+    if on then
+        Vdom.Attr "customelementregistry" ""
+
+    else
+        Vdom.NoAttribute
 
 
 {-| Where a link goes, or where a `link` or `base` points. A `javascript:` URL
@@ -806,6 +869,23 @@ referrerpolicy =
     Vdom.Attr "referrerpolicy"
 
 
+{-| The shape of an `area` in an image map: `"rect"`, `"circle"`, `"poly"`, or
+`"default"` for the whole image.
+-}
+shape : String -> Attribute msg
+shape =
+    Vdom.Attr "shape"
+
+
+{-| Where an `area` is in its image map, as numbers separated by commas: the left,
+top, right and bottom of a `"rect"`, the center and radius of a `"circle"`, or
+each corner of a `"poly"`.
+-}
+coords : String -> Attribute msg
+coords =
+    Vdom.Attr "coords"
+
+
 {-| `as`, on a preload `link`: what kind of resource it is.
 -}
 as_ : String -> Attribute msg
@@ -826,6 +906,55 @@ blocking =
 integrity : String -> Attribute msg
 integrity =
     Vdom.Attr "integrity"
+
+
+{-| For a `link` that preloads an image, the files to choose from, as in
+`srcset`.
+-}
+imagesrcset : String -> Attribute msg
+imagesrcset =
+    Vdom.Attr "imagesrcset"
+
+
+{-| For a `link` that preloads an image, how wide it's shown, as in `sizes`.
+-}
+imagesizes : String -> Attribute msg
+imagesizes =
+    Vdom.Attr "imagesizes"
+
+
+{-| The color of a `link`'s `"mask-icon"`, which Safari shows for a pinned page.
+For the color of text, use `style`. SVG's `color` is in
+`Jorn.Attribute.Svg`, and sets the same attribute.
+-}
+color : String -> Attribute msg
+color =
+    Vdom.Attr "color"
+
+
+{-| Run a `script` as soon as it has loaded, without holding up the page. It's for
+a page's pre-rendered HTML, since a script that a view adds to the page never
+runs.
+-}
+async : Bool -> Attribute msg
+async =
+    booleanAttribute "async"
+
+
+{-| Run a `script` once the page's HTML has been read. A module does that without
+it. Like `async`, it's for pre-rendered HTML.
+-}
+defer : Bool -> Attribute msg
+defer =
+    booleanAttribute "defer"
+
+
+{-| Run a `script` only in browsers too old for modules. Like `async`, it's for
+pre-rendered HTML.
+-}
+nomodule : Bool -> Attribute msg
+nomodule =
+    booleanAttributeWith "nomodule" "noModule"
 
 
 {-| Text that stands in for an image for people who can't see it. `""` for an
@@ -963,6 +1092,71 @@ poster =
 preload : String -> Attribute msg
 preload =
     Vdom.Attr "preload"
+
+
+{-| What a `track` holds: `"subtitles"`, `"captions"`, `"descriptions"`,
+`"chapters"` or `"metadata"`.
+-}
+kind : String -> Attribute msg
+kind =
+    Vdom.Attr "kind"
+
+
+{-| The language of a `track`, like `"en"`. Subtitles need one.
+-}
+srclang : String -> Attribute msg
+srclang =
+    Vdom.Attr "srclang"
+
+
+{-| Show this `track` unless the user's settings choose another.
+-}
+default : Bool -> Attribute msg
+default =
+    booleanAttribute "default"
+
+
+{-| What the page in an `iframe` may use, like `"camera; fullscreen"`.
+-}
+allow : String -> Attribute msg
+allow =
+    Vdom.Attr "allow"
+
+
+{-| Whether the page in an `iframe` can fill the screen.
+-}
+allowfullscreen : Bool -> Attribute msg
+allowfullscreen =
+    booleanAttributeWith "allowfullscreen" "allowFullscreen"
+
+
+{-| Limit what the page in an `iframe` can do. `""` allows nothing, and each word
+allows one thing: `"allow-forms allow-scripts"`. With both `allow-scripts` and
+`allow-same-origin`, a page from your own origin can take the limits off.
+-}
+sandbox : String -> Attribute msg
+sandbox =
+    Vdom.Attr "sandbox"
+
+
+{-| A whole document to show in an `iframe`, as HTML. Its scripts run, with this
+page's origin unless there's a `sandbox`, so for HTML that comes from outside,
+add one:
+
+    Html.iframe [ Attribute.sandbox "", Attribute.srcdoc message.html ] []
+
+-}
+srcdoc : String -> Attribute msg
+srcdoc =
+    Vdom.Attr "srcdoc"
+
+
+{-| The file an `object` shows, which HTML calls `data`. A `javascript:` URL
+becomes `""` (see `attribute`). For `data-*` attributes, see `data`.
+-}
+objectData : String -> Attribute msg
+objectData =
+    Vdom.Attr "data"
 
 
 {-| The address a form is submitted to.
@@ -1188,12 +1382,59 @@ colorspace =
     Vdom.Attr "colorspace"
 
 
+{-| Show a checkbox as a switch, in browsers that have them. Safari does, and
+others show a checkbox.
+-}
+switch : Bool -> Attribute msg
+switch =
+    booleanAttribute "switch"
+
+
+{-| Whether a form gets a `textarea`'s text with the line breaks it's shown with:
+`"hard"` adds them, which needs `cols`, and `"soft"` doesn't.
+-}
+wrap : String -> Attribute msg
+wrap =
+    Vdom.Attr "wrap"
+
+
+{-| Below this, a `meter`'s value counts as low.
+-}
+low : String -> Attribute msg
+low =
+    Vdom.Attr "low"
+
+
+{-| Above this, a `meter`'s value counts as high.
+-}
+high : String -> Attribute msg
+high =
+    Vdom.Attr "high"
+
+
+{-| The best value for a `meter`. The browser colors it by whether its value is in
+the same part of the range, below `low`, above `high` or between, as this
+is.
+-}
+optimum : String -> Attribute msg
+optimum =
+    Vdom.Attr "optimum"
+
+
 {-| Whether an `option` is selected. Sent as an attribute and kept in step
 with the live selection, like `checked`.
 -}
 selected : Bool -> Attribute msg
 selected =
     booleanAttribute "selected"
+
+
+{-| The text of an `optgroup`, or of an `option` in place of what's in it, or the
+name of a `track` in the player's menu.
+-}
+label : String -> Attribute msg
+label =
+    Vdom.Attr "label"
 
 
 {-| The value a control starts with, without controlling it afterwards: what
@@ -1279,6 +1520,27 @@ shadowrootserializable =
     booleanAttributeWith "shadowrootserializable" "shadowRootSerializable"
 
 
+{-| How the shadow root's slots get their children: `"named"`, the default, by the
+`slot` attribute, or `"manual"`, by a script. It's new, so check that the
+browsers you need have it.
+-}
+shadowrootslotassignment : String -> Attribute msg
+shadowrootslotassignment =
+    Vdom.Attr "shadowrootslotassignment"
+
+
+{-| Leave the custom elements in the shadow root for a script to define, with a
+registry of its own.
+-}
+shadowrootcustomelementregistry : Bool -> Attribute msg
+shadowrootcustomelementregistry on =
+    if on then
+        Vdom.Attr "shadowrootcustomelementregistry" ""
+
+    else
+        Vdom.NoAttribute
+
+
 {-| How many columns a table cell spans.
 -}
 colspan : Int -> Attribute msg
@@ -1319,6 +1581,20 @@ scope =
 abbr : String -> Attribute msg
 abbr =
     Vdom.Attr "abbr"
+
+
+{-| The number an `ol` starts from.
+-}
+start : Int -> Attribute msg
+start n =
+    Vdom.Attr "start" (String.fromInt n)
+
+
+{-| Number an `ol` downwards.
+-}
+reversed : Bool -> Attribute msg
+reversed =
+    booleanAttribute "reversed"
 
 
 {-| Where a quotation in a `blockquote` or `q`, or a change in a `del` or

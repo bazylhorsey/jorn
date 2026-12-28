@@ -40,7 +40,7 @@ planned pages assets =
                     , ( ".", { found | folder = True, holdsOut = True } )
                     ]
                 )
-                (Dict.fromList [ ( "src/App.elm", found ) ])
+                (Dict.fromList [ ( "src/App.elm", found ), ( "src/start.ts", found ), ( "src/types.d.ts", found ) ])
             )
 
 
@@ -68,6 +68,22 @@ suite =
                             , [ [ "index.html" ] ]
                             )
                         )
+        , test "TypeScript compiles by taking its types out, and can import from jorn.js" <|
+            \_ ->
+                planned home "[{\"compile\":\"src/start.ts\",\"to\":[\"start.js\"]},{\"compile\":\"src/App.elm\",\"to\":[\"app.js\"]}]"
+                    |> Result.map (\made -> Encode.encode 0 (Plan.encodePlan made))
+                    |> Expect.equal
+                        (Ok
+                            ("{\"steps\":[{\"to\":[\"start.js\"],\"scan\":true,\"compile\":\"src/start.ts\",\"typescript\":true}"
+                                ++ ",{\"to\":[\"app.js\"],\"scan\":false,\"compile\":\"src/App.elm\"}"
+                                ++ ",{\"to\":[\"jorn.js\"],\"scan\":false,\"patcher\":true}]"
+                                ++ ",\"pages\":[[\"index.html\"]],\"base\":\"/\",\"summary\":\"1 page and 3 other files\"}"
+                            )
+                        )
+        , test "which a declaration file isn't" <|
+            \_ ->
+                List.map Plan.typeScript [ "src/start.ts", "src/Start.MTS", "src/types.d.ts", "src/App.elm", "src/start.tsx" ]
+                    |> Expect.equal [ True, True, False, False, False ]
         , test "two things can't go in one place, even in another case" <|
             \_ ->
                 planned "[{\"path\":\"/ABOUT\",\"to\":[\"ABOUT\",\"index.html\"]}]" "[{\"text\":\"x\",\"path\":\"/about/index.html\",\"to\":[\"about\",\"index.html\"]}]"

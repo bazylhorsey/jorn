@@ -2,12 +2,14 @@ module ElementTest exposing (suite)
 
 import Expect
 import Jorn.Attribute as Attribute
+import Jorn.Attribute.MathMl as MathAttr
 import Jorn.Attribute.Svg as SvgAttr
 import Jorn.Element as Element
 import Jorn.Element.Html as Html
 import Jorn.Element.MathMl as MathMl
 import Jorn.Element.Svg as Svg
 import Jorn.Internal.Vdom as Vdom
+import Json.Encode as Encode
 import Test exposing (Test, describe, test)
 
 
@@ -51,6 +53,63 @@ suite =
             \_ ->
                 shape (MathMl.annotationXml [] [])
                     |> Expect.equal (Just ( MathMl.namespace, "annotation-xml", Vdom.Normal ))
+        , test "a MathML link is in the MathML namespace, and blanks a javascript: URL" <|
+            \_ ->
+                MathMl.math []
+                    [ MathMl.a [ Attribute.href "/x" ] []
+                    , MathMl.a [ Attribute.href "javascript:alert(1)" ] []
+                    , MathMl.maction [ MathAttr.actiontype "toggle", MathAttr.selection 2 ] []
+                    ]
+                    |> Element.toString
+                    |> Expect.equal "<math><a href=\"/x\"></a><a href=\"\"></a><maction actiontype=\"toggle\" selection=\"2\"></maction></math>"
+        , test "MathML's yes and no are written out both ways" <|
+            \_ ->
+                MathMl.math [ MathAttr.display "block", MathAttr.displaystyle False ]
+                    [ MathMl.mo [ MathAttr.stretchy False, MathAttr.largeop True, MathAttr.lspace "0.2em" ] [] ]
+                    |> Element.toString
+                    |> Expect.equal "<math display=\"block\" displaystyle=\"false\"><mo largeop=\"true\" lspace=\"0.2em\" stretchy=\"false\"></mo></math>"
+        , test "a list counts from a number, or down" <|
+            \_ ->
+                Html.div [] [ Html.ol [ Attribute.start 3, Attribute.reversed True ] [], Html.ol [ Attribute.reversed False ] [] ]
+                    |> Element.toString
+                    |> Expect.equal "<div><ol reversed=\"\" start=\"3\"></ol><ol></ol></div>"
+        , test "a boolean attribute that's off resets its property, by the property's name" <|
+            \_ ->
+                [ Attribute.allowfullscreen False, Attribute.nomodule False, Attribute.headingreset False, Attribute.default False ]
+                    |> Expect.equal
+                        (List.map (\name -> Attribute.property name (Encode.bool False)) [ "allowFullscreen", "noModule", "headingReset", "default" ])
+        , test "attributes only the HTML parser reads have no property to reset" <|
+            \_ ->
+                Html.div []
+                    [ Html.div [ Attribute.customelementregistry True ] []
+                    , Html.template [ Attribute.shadowrootmode "open", Attribute.shadowrootcustomelementregistry True ] []
+                    , Html.div [ Attribute.customelementregistry False, Attribute.shadowrootcustomelementregistry False ] []
+                    ]
+                    |> Expect.equal
+                        (Html.div []
+                            [ Html.div [ Attribute.attribute "customelementregistry" "" ] []
+                            , Html.template [ Attribute.attribute "shadowrootmode" "open", Attribute.attribute "shadowrootcustomelementregistry" "" ] []
+                            , Html.div [ Attribute.none, Attribute.none ] []
+                            ]
+                        )
+        , test "an iframe's document is escaped into its attribute" <|
+            \_ ->
+                Html.iframe [ Attribute.sandbox "", Attribute.srcdoc "<p title=\"a\">b & c</p>" ] []
+                    |> Element.toString
+                    |> Expect.equal "<iframe sandbox=\"\" srcdoc=\"&lt;p title=&quot;a&quot;&gt;b &amp; c&lt;/p&gt;\"></iframe>"
+        , test "an object's data is a URL, and an attribute of its own" <|
+            \_ ->
+                Html.div []
+                    [ Html.object [ Attribute.objectData "/plan.pdf", Attribute.data "id" "7" ] []
+                    , Html.object [ Attribute.objectData "javascript:alert(1)" ] []
+                    ]
+                    |> Element.toString
+                    |> Expect.equal "<div><object data=\"/plan.pdf\" data-id=\"7\"></object><object data=\"\"></object></div>"
+        , test "selectedcontent has no children, and an end tag" <|
+            \_ ->
+                Html.select [] [ Html.button [] [ Html.selectedcontent [ Attribute.class "chosen" ] ] ]
+                    |> Element.toString
+                    |> Expect.equal "<select><button><selectedcontent class=\"chosen\"></selectedcontent></button></select>"
         , test "Html.math and MathMl.math agree" <|
             \_ ->
                 shape (Html.math [] []) |> Expect.equal (shape (MathMl.math [] []))
