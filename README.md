@@ -4,7 +4,7 @@
 
 Jorn is an attempt to build the web framework that doesn't make you choose. Most options today win on one axis by giving up another. Jorn's bet is that with the right language, you can have all of them at once.
 
-> **Status: 1.0.** Jorn has the feature set it set out to have: functions for HTML, SVG and MathML elements and most of their attributes, plus a way to write any other, keyed lists, fragments, memoized subtrees, effects, an app runtime with URL routing, server-side rendering and hydration, static site builds, a dev server, and tests that query views and simulate apps without a browser. Apps run in the browser, as static sites, or on a server, in Node, Deno or Bun, that streams them to the page over websockets, server-sent events or polling, reconnects, catches up, and lets `update` call your server code. Components package an app as a custom element any page or framework can use. All of it is a pure Elm virtual DOM with a tested wire protocol and patcher. The rest of this page describes where it's going. See the [roadmap](https://github.com/bazylhorsey/jorn/blob/main/ROADMAP.md).
+> **Status: 1.1.** Jorn has the feature set it set out to have: functions for every element and attribute in the HTML standard, SVG 2 and MathML Core, plus a way to write any other, keyed lists, fragments, memoized subtrees, effects, an app runtime with URL routing, server-side rendering and hydration, static site builds, a dev server, and tests that query views and simulate apps without a browser. Apps run in the browser, as static sites, or on a server, in Node, Deno or Bun, that streams them to the page over websockets, server-sent events or polling, reconnects, catches up, and lets `update` call your server code. Components package an app as a custom element any page or framework can use. All of it is a pure Elm virtual DOM with a tested wire protocol and patcher. The rest of this page describes where it's going. See the [roadmap](https://github.com/bazylhorsey/jorn/blob/main/ROADMAP.md).
 
 ## What it looks like
 
@@ -99,10 +99,10 @@ elm install elm/json
 
 URL routing with `Jorn.Navigation` also needs `elm/url`.
 
-The JavaScript side comes with each [release](https://github.com/bazylhorsey/jorn/releases). `jorn.js` is the script for the page, with its types in `jorn.d.ts`. `jorn-1.0.3.tgz` is a package with that script as `jorn/client`, the server runtime as `jorn/server`, and the `jorn` command, for Node 22.18 or newer, Deno and Bun:
+The JavaScript side comes with each [release](https://github.com/bazylhorsey/jorn/releases). `jorn.js` is the script for the page, with its types in `jorn.d.ts`. `jorn-1.1.0.tgz` is a package with that script as `jorn/client`, the server runtime as `jorn/server`, and the `jorn` command, for Node 22.18 or newer, Deno and Bun:
 
 ```
-npm install https://github.com/bazylhorsey/jorn/releases/download/1.0.3/jorn-1.0.3.tgz
+npm install https://github.com/bazylhorsey/jorn/releases/download/1.1.0/jorn-1.1.0.tgz
 ```
 
 Bun installs it with `bun add` and the same address. Deno runs it once npm has installed it, since Deno can't install a package from an address.
@@ -130,7 +130,7 @@ It's not a good choice, yet or at all, for:
 
 **On a server, a few things change.** Handlers get only the event fields they ask for with `Event.include`, which the ones in `Jorn.Event` already do. Commands use the server's clock, time zone and network, so `Time.here` gives the server's zone and HTTP URLs must be absolute. `Browser.Dom`, `Browser.Events` and `elm/file` need a page: `Browser.Events` subscriptions never fire there, and `Browser.Dom` and `elm/file` stop the server's process. Jorn's own effects do those jobs from the page: `Effect.focus`, `Effect.scrollIntoView`, and `Effect.call` for anything else. [server/README.md](https://github.com/bazylhorsey/jorn/blob/main/server/README.md#commands-on-the-server) has the whole list.
 
-After 1.0, Jorn widens this (see the [roadmap](#roadmap)): generated encoders for apps in the browser that talk to a server, sessions that survive a deploy, and typed SQL.
+After 1.0, Jorn widens this (see the [roadmap](#roadmap)). `jorn codecs` writes JSON encoders and decoders for your own types, with TypeScript types for the server code on the other end ([cli/README.md](https://github.com/bazylhorsey/jorn/blob/main/cli/README.md#codecs-for-your-types)). Next come sessions that survive a deploy.
 
 ## The problem, in plain terms
 
@@ -241,9 +241,10 @@ On the server, a small JavaScript runtime runs each connected user's session as 
 | v0.4 | URL routing, static site builds, and messaging a running app from JavaScript | **Done** |
 | v0.5 | Static sites: server-side rendering with hydration, minified builds, a dev server that reloads the page, and querying and simulating apps in tests | **Done** |
 | v1.0 | The full feature set: components as custom elements (shadow DOM, slots, forms, lifecycle and contexts), calling server code from `update`, server components over server-sent events and polling, the server on Deno and Bun as well as Node, a dev server for apps on a server with Tailwind CSS in builds, the JavaScript written in TypeScript, and the Elm package registry | **Done** |
-| After 1.0 | Generated encoders for types shared by the browser and the server, sessions kept across deploys with typed migrations, and typed SQL queries | Future work |
+| v1.1 | A function for every HTML, SVG and MathML element and attribute, and codecs generated from your types | **Done** |
+| After 1.1 | Sessions kept across deploys with typed migrations, and typed SQL queries | Future work |
 
-Server components already need no API layer: `update` runs on the server, and only events and patches cross the network. After 1.0, generated encoders bring the same to apps running in the browser, and typed migrations let a deploy keep every session. Those finish the "no API layer" and "deploys that don't drop anyone" parts of the claim above, once the full feature set is done. Throughout, the aim is for Jorn to be as fast as Elm allows, and [`bench/`](https://github.com/bazylhorsey/jorn/blob/main/bench/README.md) measures how close it is to elm/html. Feature-by-feature status is in [ROADMAP.md](https://github.com/bazylhorsey/jorn/blob/main/ROADMAP.md).
+Server components already need no API layer: `update` runs on the server, and only events and patches cross the network. Apps running in the browser get JSON codecs generated from their Elm types, and TypeScript types of the same JSON for the server code they talk to. After 1.1, typed migrations will let a deploy keep every session. Those finish the "no API layer" and "deploys that don't drop anyone" parts of the claim above, once the full feature set is done. Throughout, the aim is for Jorn to be as fast as Elm allows, and [`bench/`](https://github.com/bazylhorsey/jorn/blob/main/bench/README.md) measures how close it is to elm/html. Feature-by-feature status is in [ROADMAP.md](https://github.com/bazylhorsey/jorn/blob/main/ROADMAP.md).
 
 ## Standing on shoulders
 

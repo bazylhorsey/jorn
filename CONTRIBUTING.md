@@ -100,7 +100,7 @@ A release is a tag on `main` named for its version, like `1.2.0`, with no `v`, s
    ```
 
 3. Give `package.json` the same version, with `npm version 1.2.0 --no-git-tag-version`, and add the release to `CHANGELOG.md`, under a heading with its version and date. Commit, and push.
-4. Tag that commit, and push the tag:
+4. Once CI has passed on `main`, open the Release workflow on the Actions page, press Run workflow, and type the version. It checks that the version is `package.json`'s and isn't released yet, and tags the commit once the package builds and its tests pass. Or tag the commit yourself, and push the tag:
 
    ```
    git tag 1.2.0

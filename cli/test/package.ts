@@ -59,6 +59,13 @@ for (const file of ["LICENSE", "client/jorn.js"]) {
   );
 }
 
+// The jorn command's compiled Elm has other packages' code in it, so their
+// licenses come with it.
+const licenses = await readFile(join(installed, "cli/LICENSES"), "utf8");
+const { direct, indirect } = JSON.parse(await readFile(join(jorn, "cli/elm/elm.json"), "utf8")).dependencies;
+const unlicensed = Object.keys({ ...direct, ...indirect }).filter((name) => !licenses.includes(`\n${name} (https://github.com/${name})\n`));
+check(unlicensed.length === 0, "cli/LICENSES has the license of every Elm package the command is made with", { unlicensed });
+
 // Each entry point loads, and exports what it should.
 await writeFile(
   join(project, "load.js"),
