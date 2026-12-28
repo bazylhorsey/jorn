@@ -10,6 +10,7 @@ import Cli.Codecs as Codecs
 import Cli.Command as Command
 import Cli.Dev as Dev
 import Cli.Plan as Plan
+import Cli.Stamp as Stamp
 import Cli.Trim as Trim
 import Dict
 import Json.Decode as Decode exposing (Decoder)
@@ -83,6 +84,19 @@ asked name =
                 )
                 (Decode.field "patcher" Decode.string)
                 (Decode.field "files" (Decode.list file))
+
+        "stamp" ->
+            Decode.map3
+                (\base hashes text ->
+                    let
+                        stamped =
+                            Stamp.stamp base (Dict.fromList hashes) text
+                    in
+                    Ok (Encode.object [ ( "text", Encode.string stamped.text ), ( "missing", Encode.list Encode.string stamped.missing ) ])
+                )
+                (Decode.field "base" Decode.string)
+                (Decode.field "hashes" (Decode.keyValuePairs Decode.string))
+                (Decode.field "text" Decode.string)
 
         "codecs" ->
             Decode.map3 (\roots files missing -> Codecs.generate roots files missing |> Result.map Codecs.encodeAnswer)

@@ -2,9 +2,19 @@
 
 ## Unreleased
 
-- `jorn codecs` writes JSON encoders and decoders for your own types, as plain Elm in `generated/Codecs/`, and TypeScript types for the same JSON in `generated/codecs.d.ts` (#56). It reads your Elm with elm-syntax, so there's nothing to annotate: give it types like `Main.Model`, or modules, and it covers everything they refer to, packages' types included. Anything that can't be encoded, like a function, a command or an opaque type, stops it with the path to the field that holds it, and a module can supply its own `encodeX` and `xDecoder` for a type. `--check` fails when the files are out of date, for CI. Types listed under `codecs` in `package.json` are written by `jorn build` and `jorn dev` before they build. The package has it as `jorn/codecs`. cli/README.md has the JSON for each kind of type, and how a server effect's function takes the TypeScript types.
-
 - Sessions that survive a deploy (#45). A program made with the new `Jorn.resumable` gives an `encode` and a `decoder` for its model, which `jorn codecs` writes, and a `restore`, which a session picked up after a restart runs in place of `init`, with its new flags, to start again what was in flight. `attach` takes `snapshots`, a store with `get`, `set` and `delete`, like a `Map` or the new `fileSnapshots(folder)`, and `close` saves each resumable session's model there before it ends them. A page that reconnects to the next server, which may run a newer version, gets its session back, with its model read by the new version's decoder, and the snapshot is deleted. A model the decoder can't read starts over from `init`, and the log says where the decoder failed. `session` takes `restore` and has `snapshot()` and `restored`, for hosts that move the messages themselves. Calling `close` again gives the same promise. A program now hears `fresh` or `restore` from its host when it starts (see PROTOCOL.md), and the wire protocol is unchanged.
+
+## 1.1.0 (2026-12-27)
+
+A function for every HTML, SVG and MathML element and attribute, JSON codecs written from your own types, and the license notices for the code derived from Lustre, which 1.0.2 and earlier left out. The Elm package's API only has additions.
+
+- Every element and attribute in the HTML standard, SVG 2 and MathML Core has a function, apart from the `xlink:` and `xml:` attributes that SVG 2 deprecates. New in `Jorn.Attribute`: `allow`, `allowfullscreen`, `sandbox`, `srcdoc` and `objectData` for frames and objects, `async`, `defer` and `nomodule` for scripts in a page's HTML, `kind`, `srclang` and `default` for tracks, `start` and `reversed` for lists, `low`, `high` and `optimum` for meters, `shape` and `coords` for image maps, `imagesrcset`, `imagesizes` and `color` for links, `label`, `switch`, `wrap`, `itemref`, `headingoffset`, `headingreset`, `customelementregistry`, `shadowrootslotassignment` and `shadowrootcustomelementregistry`. `Jorn.Attribute.Svg` gets `maskType`, `timelinebegin` and `playbackorder`, and `Jorn.Element.MathMl` gets `a` and `maction`.
+- `Jorn.Attribute.MathMl` is new, with MathML's own attributes, like `display`, `stretchy` and `linethickness`.
+- `Html.selectedcontent` shows the selected `option` in the button of a `select` you style yourself. The browser fills it in, and the page now leaves what it put there alone when it takes over HTML or renders the whole view again.
+- `jorn codecs` writes JSON encoders and decoders for your own types, as plain Elm in `generated/Codecs/`, and TypeScript types for the same JSON in `generated/codecs.d.ts` (#56). It reads your Elm with elm-syntax, so there's nothing to annotate: give it types like `Main.Model`, or modules, and it covers everything they refer to, packages' types included. Anything that can't be encoded, like a function, a command or an opaque type, stops it with the path to the field that holds it, and a module can supply its own `encodeX` and `xDecoder` for a type. `--check` fails when the files are out of date, for CI. Types listed under `codecs` in `package.json` are written by `jorn build` and `jorn dev` before they build. The package has it as `jorn/codecs`. cli/README.md has the JSON for each kind of type, and how a server effect's function takes the TypeScript types.
+- Every copy of Jorn carries Lustre's copyright and MIT license notice, since parts of Jorn are derived from it. `LICENSE` has it in full, with a list of those parts: the modules whose API follows Lustre's, and the custom elements in `jorn.js`. `jorn.js` has both licenses at its top, `jorn build` keeps them there when it minifies, and puts a short notice on each compiled app. Each release has `LICENSE` attached too. The `jorn` command's package has the licenses of the Elm packages compiled into it, in `cli/LICENSES`.
+- `Static.compile` takes TypeScript as well as Elm. A `.ts` or `.mts` file is compiled by taking its types out, as `jorn build` already does with `client/jorn.ts`, so a site's own scripts, like the `start` call that hands a page to its app, can have types with nothing to install. Only types come out, so on Node and Deno an `enum` or a `namespace` stops the build with a message, and nothing is bundled. The paths it quotes from the root get `?v=` and a hash, as strings in a page's inline scripts do, so its `import { start } from "/jorn.js"` loads the `jorn.js` the page was built with, and a path the site doesn't have is a warning. `--minify` minifies it as a module, and a minified `jorn.js` keeps what it imports, but not what it only imports as a type.
+- The docs are checked against the code, and against the source and docs of the projects they mention. The README no longer says that Elm programs can't crash, that all Elm state is plain data, or that Jorn would be first to do what Lamdera already does, says which of its goals are still ahead, and describes Livewire, Hotwire, LiveView and Lamdera as they work. The module docs correct when `Component.onFormDisabled` fires, that a component gets the page's styles by default, that `Effect.subscribe` can come before its provider, and that only Firefox skips the cache for `Navigation.reloadAndSkipCache`. `register` is in client/README.md.
 
 ## 1.0.2 (2026-12-04)
 
@@ -61,7 +71,7 @@ The full feature set: components as custom elements, server components over webs
 
 ### Elements, attributes and docs
 
-- `Jorn.Attribute.Svg` has a function for each SVG attribute, and `Attribute.cite` is new.
+- `Jorn.Attribute.Svg` has functions for SVG's attributes, and `Attribute.cite` is new.
 - Every exposed value has docs, the main functions have examples, and CONTRIBUTING.md has the release steps, with `elm diff` (#33).
 - The README describes 1.0, and server/README.md what changes when an app runs on a server: the server's clock and time zone, absolute URLs for HTTP, and `Browser.Dom`, `Browser.Events` and elm/file, which need a page. `Browser.Dom` tasks, `File.Select` and `File.Download` throw on a server and stop the Node process, so the README points to the effects that do those jobs from the page.
 
@@ -75,7 +85,7 @@ The full feature set: components as custom elements, server components over webs
 
 ### Performance
 
-- Keyed lists skip the children that are the same at both ends, appending and removing at the end take one patch, and reordering takes as few moves as there can be, in O(n log n). An element's unchanged attributes are skipped. `bench/` compares Jorn with elm/html in Chromium, where Jorn went from 1.4 to 4.5 times elm/html's time to 1.1 to 1.8 times.
+- Keyed lists skip the children that are the same at both ends, appending and removing at the end take one patch, and reordering takes as few moves as there can be, in O(n log n). An element's unchanged attributes are skipped. `bench/` compares Jorn with elm/html in Chromium, where Jorn went from 1.4 to 4.5 times elm/html's time to 1.1 to 1.8 times, without memos.
 
 ### JavaScript
 
@@ -138,7 +148,7 @@ Views and events: memoized subtrees, and handlers that decide `preventDefault` a
 
 View additions: MathML elements, raw HTML, rendering a view to an HTML string, and form submits with their fields.
 
-- `Jorn.Element.MathMl` has a function for every MathML Core element, in the MathML namespace (#14).
+- `Jorn.Element.MathMl` has functions for MathML Core's elements, except `a` and `maction`, in the MathML namespace (#14).
 - `Element.unsafeRawHtml` makes an element whose content is a string of HTML, for content like rendered Markdown (#12). The HTML is set as the element's `innerHTML` without being escaped. The element's own attributes and handlers diff as usual, and new HTML replaces the old as a whole, with a new `set-html` patch. A raw node has `html` in place of `children` on the wire, and the patcher refuses any patch aimed inside it.
 - `Event.onSubmitFields` handles a form's submission with its fields, as `( name, value )` pairs in the order the browser would submit them, including the button that submitted it (#52). The page collects them, so a server component gets them too, and `Event.formFields` decodes them for any handler that includes `"formFields"`. File inputs are left out.
 - `Element.toString` renders a view as HTML, written the way the browser's `innerHTML` writes the mounted view (#15). `toDocumentString` adds `<!doctype html>`, and `toReadableString` indents it for tests and debugging. Text and attribute values are escaped, handlers and properties are left out except the default values the browser reflects into attributes, and tag or attribute names the browser would refuse are dropped. The client tests check every random view's string against jsdom's serialization of the mounted view.

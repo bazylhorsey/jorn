@@ -1,4 +1,4 @@
-module Cli.Plan exposing (Copy, Description, Facts, Plan, Rendered, Source(..), Step, StepKind(..), description, encodePlan, encodeRendered, encodeSources, plan, rendered, sources)
+module Cli.Plan exposing (Copy, Description, Facts, Plan, Rendered, Source(..), Step, StepKind(..), description, encodePlan, encodeRendered, encodeSources, plan, rendered, sources, typeScript)
 
 {-| What `jorn build` does with what a site sends: checks that it's a site,
 then checks every source against what's on disk and that no two things go
@@ -12,11 +12,13 @@ import Regex
 
 
 {-| What a site sent about itself, the first time it ran. Its paths are
-already checked, and turned into file names.
+already checked, and turned into file names. `base` is the path the site is
+served from, like `"/"` or `"/project/"`.
 -}
 type alias Description =
     { pages : List { path : String, to : List String }
     , assets : List Asset
+    , base : String
     }
 
 
@@ -60,7 +62,7 @@ type StepKind
 
 
 {-| One file of the site. `scan` says whether it can import from jorn.js:
-HTML and scripts that are copied or written.
+HTML and scripts that are copied or written, and TypeScript that's compiled.
 -}
 type alias Step =
     { to : List String, kind : StepKind, scan : Bool }
@@ -69,6 +71,7 @@ type alias Step =
 type alias Plan =
     { steps : List Step
     , pages : List (List String)
+    , base : String
     }
 
 
@@ -79,9 +82,10 @@ description : String -> Value -> Result String Description
 description site message =
     answer site
         (Decode.field "site"
-            (Decode.map2 Description
+            (Decode.map3 Description
                 (Decode.field "pages" (Decode.list (Decode.map2 (\path to -> { path = path, to = to }) (Decode.field "path" Decode.string) names)))
                 (Decode.field "assets" (Decode.list asset))
+                (Decode.oneOf [ Decode.field "base" Decode.string, Decode.succeed "/" ])
                 |> Decode.andThen (\found -> Decode.field "url" Decode.string |> Decode.map (\_ -> found))
             )
         )
@@ -320,12 +324,12 @@ plan out copies compiles found =
                     (\page -> Result.andThen (\claimed -> claim page.to ("the page " ++ page.path) claimed))
                     (Ok claims)
                     found.pages
-                    |> Result.map (\_ -> { steps = List.reverse steps, pages = List.map .to found.pages })
+                    |> Result.map (\_ -> { steps = List.reverse steps, pages = List.map .to found.pages, base = found.base })
             )
 
 
 {-| Whether a file can import from jorn.js: copied or written HTML, SVG and
-scripts. Compiled Elm programs can't.
+scripts, and compiled TypeScript. Compiled Elm programs can't.
 -}
 scannable : StepKind -> List String -> Bool
 scannable kind to =
@@ -336,8 +340,25 @@ scannable kind to =
         TextStep _ ->
             canImport (String.join "/" to)
 
-        _ ->
+        CompileStep from ->
+            typeScript from
+
+        Patcher ->
             False
+
+
+{-| Whether a source to compile is TypeScript, which `jorn build` compiles
+by taking its types out, rather than an Elm program. A declaration file,
+`.d.ts`, has only types, so it isn't one.
+-}
+typeScript : String -> Bool
+typeScript from =
+    let
+        name =
+            String.toLower from
+    in
+    (String.endsWith ".ts" name || String.endsWith ".mts" name)
+        && not (String.endsWith ".d.ts" name || String.endsWith ".d.mts" name)
 
 
 canImport : String -> Bool
@@ -404,6 +425,7 @@ encodePlan made =
     Encode.object
         [ ( "steps", Encode.list encodeStep made.steps )
         , ( "pages", Encode.list (Encode.list Encode.string) made.pages )
+        , ( "base", Encode.string made.base )
         , ( "summary", Encode.string (count (List.length made.pages) "page" ++ " and " ++ count (List.length made.steps) "other file") )
         ]
 
@@ -418,7 +440,13 @@ encodeStep step =
                         [ ( "copy", Encode.string from ), ( "file", Encode.list Encode.string file ) ]
 
                     CompileStep from ->
-                        [ ( "compile", Encode.string from ) ]
+                        ( "compile", Encode.string from )
+                            :: (if typeScript from then
+                                    [ ( "typescript", Encode.bool True ) ]
+
+                                else
+                                    []
+                               )
 
                     TextStep text ->
                         [ ( "text", Encode.string text ) ]

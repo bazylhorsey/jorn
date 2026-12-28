@@ -44,9 +44,10 @@ theme, go down as contexts (see `Effect.provide` and `Effect.subscribe`).
 
 # Shadow DOM
 
-A component's view goes in its element's shadow root, so the page's styles
-don't reach it and its own don't leak out. These change how the shadow root
-is made.
+A component's view goes in its element's shadow root, so its own styles don't
+leak out. The page's styles would stop there too, so the shadow root gets a
+copy of the page's stylesheets, unless `adoptStyles` says not to. These change
+how the shadow root is made.
 
 @docs openShadowRoot, adoptStyles, delegatesFocus
 
@@ -263,10 +264,10 @@ onFormRestore =
     OnFormRestore
 
 
-{-| A message for when a `<fieldset>` around the component is disabled or
-enabled. Its own `disabled` attribute is an attribute like any other: listen
-for it with `onAttributeChange`. Only for a component that's
-`formAssociated`.
+{-| A message for when the component is disabled or enabled, by its own
+`disabled` attribute or by a `<fieldset>` around it. Only for a component
+that's `formAssociated`: any other can listen for the attribute with
+`onAttributeChange`.
 -}
 onFormDisabled : (Bool -> msg) -> Option msg
 onFormDisabled =

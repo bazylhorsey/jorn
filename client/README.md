@@ -97,6 +97,24 @@ The page only applies patches and sends events back: `update`, `view` and comman
 
 It disconnects when it's removed, and moving it, for example in a keyed list, keeps the connection. Its `transport` attribute is `websocket`, the default, `sse` or `polling`, as for `stream`. Changing its `route`, `flags`, `csrf-token` or `transport` reconnects. Events from `Effect.event` bubble out of it, so the page or an enclosing Jorn app can listen for them.
 
+## Components as elements
+
+`register` defines a custom element for a component made with `Jorn.component`, under a name of your choice:
+
+```html
+<my-counter count="5"></my-counter>
+
+<script type="module">
+  import { register } from "./jorn.js";
+
+  await register(Elm.Counter, "my-counter", {
+    effects: { copy: (text) => navigator.clipboard.writeText(text) },
+  });
+</script>
+```
+
+Every element with that name runs its own copy of the program from when it's first added to the page, with its view in the element's shadow root. The attributes, properties, lifecycle and form callbacks that the component listens for become messages (see the `Jorn.Component` module). The program describes itself before the element is defined, so `register` returns a promise, which resolves once it is. Elements already in the page start then, and one that `Component.prerender` wrote takes over the view in it. The promise rejects if the program isn't a component, and `register` throws if the name isn't a custom element's or is taken.
+
 ## Hosting a program yourself
 
 `connect` is the lower level: it applies what you give it and reports events, and you move the messages. `start` and `stream` are built on it.
@@ -125,11 +143,14 @@ jorn.patch(patches); // after every update, with the output of Jorn.Patch.encode
 |---|---|
 | `start(program, container, { flags, effects, ports, strict })` | Run a compiled Jorn program in `container`. Returns `{ ports, shutdown() }`, where `ports` are the program's own ports. With `strict: true`, handlers get only the event fields they include, as on a server. |
 | `stream(container, url, { flags, csrfToken, effects, heartbeat, transport })` | Show a program running on a server in `container`, over a websocket, or with `transport: "sse"` or `"polling"` where websockets can't go. Sends the page's address when it connects. Returns `{ close() }`. |
+| `register(program, name, { effects, ports, strict })` | Define a custom element called `name` for a program made with `Jorn.component`. The options are `start`'s, for every element with that name. Returns a promise that resolves once the element is defined. |
 | `defineServerComponent({ effects })` | Define `<jorn-server-component>`. Only the first call counts. |
-| `connect(container, { send, decide, raw, effects, answer })` | Take over `container`. The root of your view is its child from here on, and the first mount adopts what it holds. `effects` maps names to the functions `Effect.client` and `Effect.call` can call, and `answer` gets each call's answer for the program, as `{ call, value }`, `{ call, error }` or `{ call, missing }`. `decide`, for a program in the same page, answers handlers made with `Event.advanced` with `{ preventDefault, stopPropagation }`, before it returns. |
+| `connect(container, { send, decide, raw, effects, answer, context, internals, forms })` | Take over `container`, an element or a shadow root. The root of your view is its child from here on, and the first mount adopts what it holds. `effects` maps names to the functions `Effect.client` and `Effect.call` can call, and `answer` gets each call's answer for the program, as `{ call, value }`, `{ call, error }` or `{ call, missing }`. `decide`, for a program in the same page, answers handlers made with `Event.advanced` with `{ preventDefault, stopPropagation }`, before it returns. `context` gets the value of each context the program subscribes to, as `{ context: { key, value } }`. `internals` are a component's `ElementInternals`, for its form value and states, and `forms: false` is for a host that takes no part in forms. |
 | `.mount(node)` | Render a whole tree. Whatever the container holds, like server-rendered HTML or an earlier mount, is adopted: nodes that fit the view are kept, and the rest is made to match. |
 | `.patch(patches)` | Apply patches strictly in order. Throws on a patch that doesn't fit the page, which means the page and the server have drifted apart. |
 | `.run(instructions)` | Run patcher instructions from `Jorn.Effect` (focus, scroll, custom events, named effects and calls), in order. Call it after the patches they came with. One that throws, or one this page doesn't know, doesn't stop the rest. |
+| `.contexts({ provide, subscribe })` | Provide and subscribe to exactly these contexts, as the `contexts` of a whole view says. |
+| `.connected(yes)` | The container was added to the page or moved in it (`true`), or taken out (`false`). What it subscribes to is asked for again from where it is. |
 | `.handled(field)` | The program has handled every field event numbered up to `field`, and its view since is on the page. Fields whose changes it turned down show what the view says again. `start` and `stream` call it for you. |
 | `.nodeAt(path)` | The DOM node at a path, or `null`. |
 | `.unmount()` | Empty the container. |
@@ -149,4 +170,4 @@ jorn.patch(patches); // after every update, with the output of Jorn.Patch.encode
 
 ## Tests
 
-`test/run.ts` runs in jsdom: unit tests for live form state and events, then thousands of random view sequences generated in Elm, checking the DOM after every patch and routing every event back through the event router. `test/runtime.ts` runs a small app through `Jorn.application` and `start`. `test/routing.ts` clicks every kind of link in an app with URL routing and runs every navigation effect, in the page or, with `server`, on a server. `test/browser.ts` runs components and server components in a real browser, Chromium, Firefox or WebKit, with Playwright. See [CONTRIBUTING.md](../CONTRIBUTING.md) for how to run them.
+`test/run.ts` runs in jsdom: unit tests for live form state and events, then thousands of random view sequences generated in Elm, checking the DOM after every patch and routing every event back through the event router. `test/runtime.ts` runs a small app through `Jorn.application` and `start`. `test/routing.ts` clicks every kind of link in an app with URL routing and runs every navigation effect, in the page or, with `server`, on a server. `test/memo.ts` counts how often the rows of a memoized list are built, `test/component.ts` runs components as elements and on a server, and `test/example.ts` and `test/site.ts` use the example apps. `test/browser.ts` runs components and server components in a real browser, Chromium, Firefox or WebKit, with Playwright. See [CONTRIBUTING.md](../CONTRIBUTING.md) for how to run them.
